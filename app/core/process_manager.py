@@ -12,10 +12,12 @@ from zoneinfo import ZoneInfo
 from typing import Set, List, Deque, Dict, Any, Optional
 from fastapi import WebSocket
 from app.config import settings
+from app.core.database import db
 from app.core.fs_utils import atomic_write_text
+from app.core.instance_context import ScopedManagerProxy, get_current_instance_id
 from app.core.security import build_sanitized_subprocess_env, verify_session_token
 from app.core.activity_manager import activity_manager
-from app.core.server_properties import ensure_initial_server_properties
+from app.core.server_properties import ensure_initial_server_properties, update_server_properties_port
 import logging
 
 logger = logging.getLogger("dockraft.process_manager")
@@ -42,7 +44,8 @@ AIKAR_FLAGS = [
 ]
 
 class ProcessManager:
-    def __init__(self):
+    def __init__(self, instance_id: Optional[str] = None):
+        self.instance_id: str = instance_id or get_current_instance_id()
         self.process: Optional[asyncio.subprocess.Process] = None
         self.status: str = "OFFLINE"  # OFFLINE, STARTING, RUNNING, STOPPING
         self.connected_websockets: Dict[WebSocket, str] = {}
@@ -135,8 +138,10 @@ class ProcessManager:
                     pass
 
                 is_mc = False
-                # Must be located in or reference data_dir (or /server_data in Docker)
-                in_data_dir = (data_dir_str in p_cwd) or (data_dir_str in cmd_str) or ("/server_data" in p_cwd) or ("/server_data" in cmd_str)
+                # Must be located in or reference this instance's data_dir
+                in_data_dir = (data_dir_str in p_cwd) or (data_dir_str in cmd_str)
+                if not in_data_dir and (self.instance_id == "default" and str(settings._default_data_dir) == "/server_data"):
+                    in_data_dir = ("/server_data" in p_cwd) or ("/server_data" in cmd_str)
 
                 # Filter out Minecraft game clients (e.g., CurseForge, Prism, Lunar, client instances)
                 is_client = any(cl in cmd_str or cl in p_cwd for cl in ["curseforge", "prism", "lunar", "instances", "tlauncher", "technic", "modcitos"])
@@ -150,7 +155,7 @@ class ProcessManager:
                     if in_data_dir:
                         if any(k in cmd_str for k in ["server.jar", "paper", "purpur", "fabric", "forge", "neoforge", "quilt", "quilt-server-launch", "paperclip", "nogui", "spigot", "server"]):
                             is_mc = True
-                    elif ("/server_data" in p_cwd) or ("/server_data" in cmd_str):
+                    elif (self.instance_id == "default" and str(settings._default_data_dir) == "/server_data") and (("/server_data" in p_cwd) or ("/server_data" in cmd_str)):
                         is_mc = True
 
                 if is_mc:
@@ -390,10 +395,15 @@ class ProcessManager:
             server_type_display = "minecraft-bedrock" if server_type == "bedrock" else "minecraft-java"
             online_players_count = len(self.online_players)
 
+        inst_row = db.get_instance(self.instance_id) if settings.multi_instance else None
         return {
+            "instance_id": self.instance_id,
             "status": status,
             "is_installed": is_installed,
             "instance_name": settings.get_instance_label(),
+            "display_address": (inst_row.get("display_address", "") if inst_row else ""),
+            "mc_port": (int(inst_row["mc_port"]) if inst_row and inst_row.get("mc_port") else settings.get_configured_mc_port()),
+            "suspended": bool(inst_row.get("suspended", 0)) if inst_row else False,
             "server_name": server_name,
             "server_type": server_type,
             "server_type_display": server_type_display,
@@ -802,6 +812,10 @@ class ProcessManager:
 
     async def start_server(self) -> Dict[str, Any]:
         """Starts the configured Minecraft server."""
+        inst_row = db.get_instance(self.instance_id) if settings.multi_instance else None
+        if inst_row and inst_row.get("suspended"):
+            return {"status": "error", "message": "Esta instancia está suspendida por el administrador y no puede iniciarse."}
+
         rogue = self.find_running_server_processes()
         if rogue or self.get_status() != "OFFLINE":
             pid_info = f" (PID {rogue[0].pid})" if rogue else ""
@@ -849,6 +863,12 @@ class ProcessManager:
             instance_dir=settings.instance_dir,
             sync_initial_defaults=False,
         )
+        if self.instance_id != "default" and inst_row and inst_row.get("mc_port"):
+            update_server_properties_port(
+                settings.data_dir / "server.properties",
+                int(inst_row["mc_port"]),
+                server_type=server_type,
+            )
 
         # Auto-heal any missing required mod dependencies in mods/ before launching JVM
         if str(server_type).lower() in ("fabric", "quilt", "neoforge", "forge") and (settings.data_dir / "mods").is_dir():
@@ -900,8 +920,15 @@ class ProcessManager:
 
         # Build command line
         cmd: List[str] = []
-        env = build_sanitized_subprocess_env()
+        env = build_sanitized_subprocess_env({"DOCKRAFT_INSTANCE_ID": self.instance_id})
         cpu_cores = int(cfg.get("cpu_cores", 0) or 0)
+        is_client_owned = False
+        if settings.multi_user and inst_row and inst_row.get("owner_id"):
+            owner = db.get_user_by_id(int(inst_row["owner_id"]))
+            is_client_owned = bool(owner and owner.get("role") != "admin")
+        if is_client_owned and inst_row and inst_row.get("max_cpu_cores"):
+            max_cores = int(inst_row["max_cpu_cores"])
+            cpu_cores = max_cores if cpu_cores <= 0 else min(cpu_cores, max_cores)
 
         if server_type == "bedrock":
             # Bedrock Native Binary
@@ -933,6 +960,12 @@ class ProcessManager:
                 min_ram = "1G"
             if not _ram_re.match(max_ram):
                 max_ram = "2G"
+            if is_client_owned and inst_row and inst_row.get("max_ram_mb"):
+                cap_mb = int(inst_row["max_ram_mb"])
+                if self.parse_memory_to_mb(max_ram) > cap_mb:
+                    max_ram = f"{cap_mb}M"
+                if self.parse_memory_to_mb(min_ram) > cap_mb:
+                    min_ram = f"{cap_mb}M"
             jvm_args = [f"-Xms{min_ram}", f"-Xmx{max_ram}"]
             if cpu_cores > 0:
                 jvm_args.append(f"-XX:ActiveProcessorCount={cpu_cores}")
@@ -974,6 +1007,12 @@ class ProcessManager:
                 min_ram = "1G"
             if not _ram_re.match(max_ram):
                 max_ram = "2G"
+            if is_client_owned and inst_row and inst_row.get("max_ram_mb"):
+                cap_mb = int(inst_row["max_ram_mb"])
+                if self.parse_memory_to_mb(max_ram) > cap_mb:
+                    max_ram = f"{cap_mb}M"
+                if self.parse_memory_to_mb(min_ram) > cap_mb:
+                    min_ram = f"{cap_mb}M"
 
             cmd = [java_bin, f"-Xms{min_ram}", f"-Xmx{max_ram}"]
 
@@ -1298,4 +1337,4 @@ class ProcessManager:
                 pass
             return {"status": "error", "message": str(e)}
 
-process_manager = ProcessManager()
+process_manager = ScopedManagerProxy("process_manager")

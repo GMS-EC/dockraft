@@ -3,7 +3,7 @@
 {% block title %}{{ instance_name ~ ' — Dockraft' if instance_name else 'Dockraft — Panel de Control para Minecraft' }}{% endblock %}
 
 {% block content %}
-  <div class="app-shell">
+  <div class="app-shell" id="app-shell" data-view-mode="{{ view_mode or 'hub' }}">
     <!-- Top / Sidebar Navigation Header -->
     {% include "components/header.html" %}
 
@@ -23,6 +23,7 @@
         {% include "tabs/files.html" %}
         {% include "tabs/settings.html" %}
         {% include "tabs/installer.html" %}
+        {% include "tabs/admin.html" %}
       </main>
 
       <!-- Panel Footer -->
@@ -38,6 +39,7 @@
   <!-- Server-Side Hydrated Initial State for Instant Zero-Delay UI -->
   <script type="application/json" id="server-initial-stats">{{ stats_json | safe if stats_json else 'null' }}</script>
   <script type="application/json" id="server-initial-config">{{ cfg_json | safe if cfg_json else 'null' }}</script>
+  <script type="application/json" id="dockraft-initial-context">{{ dockraft_ctx_json | safe if dockraft_ctx_json else 'null' }}</script>
 
   <!-- Modular Dockraft Scripts -->
   <!-- Per-module i18n dictionaries (registered into I18n before init) -->
@@ -51,6 +53,7 @@
   <script src="/static/js/i18n-ext/i18n-installer.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/i18n-ext/i18n-metrics.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/i18n-ext/i18n-app.js?v={{ app_version }}&_t={{ asset_v }}"></script>
+  <script src="/static/js/i18n-ext/i18n-admin.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/app.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/console.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/metrics.js?v={{ app_version }}&_t={{ asset_v }}"></script>
@@ -62,4 +65,5 @@
   <script src="/static/js/logs.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/files.js?v={{ app_version }}&_t={{ asset_v }}"></script>
   <script src="/static/js/settings.js?v={{ app_version }}&_t={{ asset_v }}"></script>
+  <script src="/static/js/admin.js?v={{ app_version }}&_t={{ asset_v }}"></script>
 {% endblock %}

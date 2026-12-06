@@ -309,6 +309,57 @@ const Metrics = {
         }
       }
     }
+
+    // Network & Playit Tunnel KPI
+    const netVal = document.getElementById('metric-kpi-net-val');
+    const netTot = document.getElementById('metric-kpi-net-total');
+    const netConns = document.getElementById('metric-kpi-net-conns');
+    const tunBadge = document.getElementById('metric-kpi-tunnel-badge');
+    if (netVal) {
+      const rx = Number(s.net_rx_kbps || 0).toFixed(1);
+      const tx = Number(s.net_tx_kbps || 0).toFixed(1);
+      netVal.textContent = `↓ ${rx} · ↑ ${tx} KB/s`;
+    }
+    if (netTot) {
+      const rxM = Number(s.net_rx_total_mb || 0).toFixed(1);
+      const txM = Number(s.net_tx_total_mb || 0).toFixed(1);
+      netTot.textContent = `RX ${rxM} MB · TX ${txM} MB`;
+    }
+    if (netConns) {
+      netConns.textContent = `${s.net_connections || 0} conn`;
+    }
+    if (tunBadge) {
+      if (!s.tunnel_address) {
+        tunBadge.textContent = this._t('t_metric_tunnel_none', 'Sin túnel');
+        tunBadge.style.background = 'rgba(148, 163, 184, 0.15)';
+        tunBadge.style.color = '#94a3b8';
+      } else if (s.tunnel_reachable === true) {
+        tunBadge.textContent = `${s.tunnel_latency_ms != null ? s.tunnel_latency_ms + ' ms' : 'Online'}`;
+        tunBadge.style.background = 'rgba(16, 185, 129, 0.15)';
+        tunBadge.style.color = '#10b981';
+      } else if (s.tunnel_reachable === false) {
+        tunBadge.textContent = this._t('t_metric_tunnel_down', 'Sin respuesta');
+        tunBadge.style.background = 'rgba(248, 81, 73, 0.15)';
+        tunBadge.style.color = '#f85149';
+      } else {
+        tunBadge.textContent = '...';
+        tunBadge.style.background = 'rgba(148, 163, 184, 0.15)';
+        tunBadge.style.color = '#94a3b8';
+      }
+    }
+  },
+
+  async pingTunnel() {
+    try {
+      const res = await fetch('/api/playit/ping', { method: 'POST' });
+      const data = await window.readApiJson(res);
+      if (this.summary) {
+        this.summary.tunnel_address = data.address || this.summary.tunnel_address;
+        this.summary.tunnel_reachable = data.reachable;
+        this.summary.tunnel_latency_ms = data.latency_ms;
+        this.updateKPIs();
+      }
+    } catch (_) {}
   },
 
   redraw() {

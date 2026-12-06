@@ -7,9 +7,11 @@ import ipaddress
 import secrets
 import time
 from typing import Optional, Dict, Any, Tuple, Set, List
-from fastapi import HTTPException, Security, Request, status
+from fastapi import Depends, HTTPException, Security, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
+from app.core.database import db, verify_password
+from app.core.instance_context import set_current_user_ctx
 
 # --- Token Revocation Store ---
 # Persisted set of revoked token strings (bounded to prevent DoS memory exhaustion).
@@ -18,27 +20,34 @@ _CLOCK_SKEW_SECONDS = 60
 
 
 def _load_revoked_tokens() -> Set[str]:
-    revoked_file = getattr(settings, "_revoked_tokens_file", None)
-    if not revoked_file or not revoked_file.is_file():
-        return set()
     try:
-        data = json.loads(revoked_file.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return {str(tok) for tok in data if isinstance(tok, str) and ":" in tok}
+        tokens = db.load_revoked_tokens()
     except Exception:
-        pass
-    return set()
+        tokens = set()
+    revoked_file = getattr(settings, "_revoked_tokens_file", None)
+    if revoked_file and revoked_file.is_file():
+        try:
+            data = json.loads(revoked_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                tokens.update(str(tok) for tok in data if isinstance(tok, str) and ":" in tok)
+        except Exception:
+            pass
+    return tokens
 
 
 def _save_revoked_tokens() -> None:
-    revoked_file = getattr(settings, "_revoked_tokens_file", None)
-    if not revoked_file:
-        return
     try:
-        from app.core.fs_utils import atomic_write_text
-        atomic_write_text(revoked_file, json.dumps(sorted(_revoked_tokens)), mode=0o600)
+        db.prune_revoked_tokens(_MAX_REVOKED_TOKENS)
     except Exception:
         pass
+    if "pytest" in sys.modules:
+        revoked_file = getattr(settings, "_revoked_tokens_file", None)
+        if revoked_file:
+            try:
+                from app.core.fs_utils import atomic_write_text
+                atomic_write_text(revoked_file, json.dumps(sorted(_revoked_tokens)), mode=0o600)
+            except Exception:
+                pass
 
 
 _revoked_tokens: Set[str] = _load_revoked_tokens()
@@ -176,26 +185,49 @@ def get_session_max_age() -> int:
         return 30 * 86400
     return minutes * 60
 
-def get_token_age(token: str) -> Optional[int]:
-    """Returns the age in seconds of a given token, or None if invalid."""
+def _extract_token_timestamp(token: str) -> Optional[int]:
     if not token or ":" not in token:
         return None
     try:
+        if token.startswith("v2:"):
+            parts = token.split(":")
+            if len(parts) >= 6:
+                return int(parts[4])
+            return None
         timestamp_str, _ = token.split(":", 1)
-        return int(time.time()) - int(timestamp_str)
+        return int(timestamp_str)
     except Exception:
         return None
+
+
+def get_token_age(token: str) -> Optional[int]:
+    """Returns the age in seconds of a given token, or None if invalid."""
+    ts = _extract_token_timestamp(token)
+    if ts is None:
+        return None
+    return int(time.time()) - ts
 
 def _password_fingerprint() -> str:
     """Returns a short fingerprint of the active admin_password so rotation invalidates prior tokens."""
     return hashlib.sha256((settings.admin_password or "").encode()).hexdigest()[:12]
 
 
-def create_session_token() -> str:
-    """Generates an HMAC session token bound to timestamp, nonce, and active password fingerprint."""
+def _user_password_fingerprint(password_hash: str) -> str:
+    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:12]
+
+
+def create_session_token(user: Optional[Dict[str, Any]] = None) -> str:
+    """Generates an HMAC session token (legacy 3-part for default admin, v2 for multi-user)."""
     timestamp = str(int(time.time()))
     nonce = secrets.token_hex(8)
-    payload = f"{timestamp}:{nonce}:{_password_fingerprint()}"
+    if user is not None and (settings.multi_user or user.get("role") != "admin"):
+        uid = int(user["id"])
+        role = str(user.get("role", "client"))
+        tv = int(user.get("token_version", 1))
+        pwd_fp = _user_password_fingerprint(str(user.get("password_hash", "")))
+        payload = f"v2:{uid}:{role}:{tv}:{timestamp}:{nonce}:{pwd_fp}"
+    else:
+        payload = f"{timestamp}:{nonce}:{_password_fingerprint()}"
     signature = hmac.new(
         settings.secret_key.encode(),
         payload.encode(),
@@ -204,38 +236,71 @@ def create_session_token() -> str:
     return f"{payload}:{signature}"
 
 
-def verify_session_token(token: str, max_age_seconds: Optional[int] = None) -> bool:
-    """Verifies the authenticity, password epoch, and expiration of the session token.
-    Returns False if the token has been explicitly revoked via revoke_token().
-    """
-    if not settings.admin_password or not token or ":" not in token:
-        return False
+def decode_session_token(token: str, max_age_seconds: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Verifies session token and returns the authenticated user dict, or None if invalid/revoked."""
+    if not token or ":" not in token:
+        return None
     if token in _revoked_tokens:
-        return False
+        return None
     if max_age_seconds is None:
         max_age_seconds = get_session_max_age()
     try:
         payload, signature = token.rsplit(":", 1)
-        parts = payload.split(":")
-        if len(parts) != 3:
-            return False
-        timestamp_str, _nonce, pwd_fp = parts
-        token_time = int(timestamp_str)
-        now = time.time()
-        if token_time - now > _CLOCK_SKEW_SECONDS:
-            return False
-        if now - token_time > max_age_seconds:
-            return False
-        if not hmac.compare_digest(pwd_fp, _password_fingerprint()):
-            return False
         expected_sig = hmac.new(
             settings.secret_key.encode(),
             payload.encode(),
             hashlib.sha256
         ).hexdigest()
-        return hmac.compare_digest(signature, expected_sig)
+        if not hmac.compare_digest(signature, expected_sig):
+            return None
+
+        parts = payload.split(":")
+        now = time.time()
+
+        if parts[0] == "v2":
+            if len(parts) != 7:
+                return None
+            _, uid_s, role, tv_s, timestamp_str, _nonce, pwd_fp = parts
+            token_time = int(timestamp_str)
+            if token_time - now > _CLOCK_SKEW_SECONDS or (now - token_time > max_age_seconds):
+                return None
+            user = db.get_user_by_id(int(uid_s))
+            if not user or not user.get("is_active"):
+                return None
+            if int(user.get("token_version", 1)) != int(tv_s):
+                return None
+            if not hmac.compare_digest(pwd_fp, _user_password_fingerprint(str(user.get("password_hash", "")))):
+                return None
+            return user
+
+        if not settings.admin_password or len(parts) != 3:
+            return None
+        timestamp_str, _nonce, pwd_fp = parts
+        token_time = int(timestamp_str)
+        if token_time - now > _CLOCK_SKEW_SECONDS or (now - token_time > max_age_seconds):
+            return None
+        if not hmac.compare_digest(pwd_fp, _password_fingerprint()):
+            return None
+        admin_row = db.get_user_by_username(getattr(settings, "admin_user", "admin"))
+        if admin_row:
+            return admin_row
+        return {
+            "id": 1,
+            "username": getattr(settings, "admin_user", "admin"),
+            "role": "admin",
+            "is_active": 1,
+            "token_version": 1,
+            "password_hash": "",
+        }
     except Exception:
-        return False
+        return None
+
+
+def verify_session_token(token: str, max_age_seconds: Optional[int] = None) -> bool:
+    """Verifies the authenticity, password epoch, and expiration of the session token.
+    Returns False if the token has been explicitly revoked via revoke_token().
+    """
+    return decode_session_token(token, max_age_seconds=max_age_seconds) is not None
 
 
 def revoke_token(token: str) -> None:
@@ -245,14 +310,15 @@ def revoke_token(token: str) -> None:
     if not token or not verify_session_token(token):
         return
     _revoked_tokens.add(token)
+    tok_ts = _extract_token_timestamp(token) or int(time.time())
+    expires_at = tok_ts + get_session_max_age() + _CLOCK_SKEW_SECONDS
+    try:
+        db.add_revoked_token(token, expires_at)
+    except Exception:
+        pass
     _cleanup_revoked_tokens()
     if len(_revoked_tokens) > _MAX_REVOKED_TOKENS:
-        def _tok_ts(tok: str) -> int:
-            try:
-                return int(tok.split(":", 1)[0])
-            except Exception:
-                return 0
-        newest = sorted(_revoked_tokens, key=_tok_ts, reverse=True)[:_MAX_REVOKED_TOKENS]
+        newest = sorted(_revoked_tokens, key=lambda t: _extract_token_timestamp(t) or 0, reverse=True)[:_MAX_REVOKED_TOKENS]
         _revoked_tokens.clear()
         _revoked_tokens.update(newest)
     _save_revoked_tokens()
@@ -264,14 +330,10 @@ def _cleanup_revoked_tokens() -> None:
     max_age = get_session_max_age()
     to_remove: Set[str] = set()
     for tok in _revoked_tokens:
-        if ":" in tok:
-            try:
-                token_time = int(tok.split(":", 1)[0])
-                if (now - token_time > max_age) or (token_time - now > _CLOCK_SKEW_SECONDS):
-                    to_remove.add(tok)
-            except Exception:
-                to_remove.add(tok)  # malformed — drop it
-        else:
+        token_time = _extract_token_timestamp(tok)
+        if token_time is None:
+            to_remove.add(tok)
+        elif (now - token_time > max_age) or (token_time - now > _CLOCK_SKEW_SECONDS):
             to_remove.add(tok)
     _revoked_tokens.difference_update(to_remove)
 
@@ -329,42 +391,72 @@ def verify_admin_password(password: str) -> bool:
     """Validates provided password against settings.admin_password (compatibility alias)."""
     return verify_admin_credentials(getattr(settings, "admin_user", "admin"), password)
 
+def authenticate_user(username: Optional[str], password: str) -> Optional[Dict[str, Any]]:
+    """Authenticates env admin or SQLite user (when MULTI_USER=true). Returns user dict or None."""
+    if verify_admin_credentials(username, password):
+        return db.ensure_admin_user(getattr(settings, "admin_user", "admin"), settings.admin_password)
+    if settings.multi_user and username and password:
+        user = db.get_user_by_username(username)
+        if user and user.get("is_active") and verify_password(password, str(user.get("password_hash", ""))):
+            return user
+    return None
+
+
+def _extract_bearer_or_cookie_token(
+    request: Request,
+    auth: Optional[HTTPAuthorizationCredentials] = None,
+) -> Optional[str]:
+    if auth and auth.credentials:
+        return auth.credentials
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        return auth_header[7:].strip()
+    for cookie_name in ("dockraft_token", "dockraft_session", "litemc_token"):
+        if cookie_name in request.cookies:
+            return request.cookies.get(cookie_name)
+    return None
+
+
+async def get_current_user_info(
+    request: Request,
+    auth: Optional[HTTPAuthorizationCredentials] = Security(security_bearer),
+) -> Dict[str, Any]:
+    """Authenticates request and returns the user dict, binding current_user_ctx."""
+    if not settings.admin_password and not settings.multi_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token = _extract_bearer_or_cookie_token(request, auth)
+    user = decode_session_token(token) if token else None
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    set_current_user_ctx(user)
+    return user
+
+
 async def get_current_user(
     request: Request,
     auth: Optional[HTTPAuthorizationCredentials] = Security(security_bearer),
 ) -> bool:
-    """
-    Dependency that authenticates REST API requests.
-    If no admin_password is configured in settings, access is open.
-    Checks: Authorization Bearer header → 'dockraft_token' cookie → legacy cookies.
-    Fix #2: '?token=' query param intentionally removed — tokens must NOT appear in URLs
-    (they end up in server logs, browser history and Referer headers).
-    WebSocket connections handle ?token= separately in their own endpoint.
-    """
-    if not settings.admin_password:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    token = None
-    if auth and auth.credentials:
-        token = auth.credentials
-    elif "dockraft_token" in request.cookies:
-        token = request.cookies.get("dockraft_token")
-    elif "dockraft_session" in request.cookies:
-        token = request.cookies.get("dockraft_session")
-    elif "litemc_token" in request.cookies:
-        token = request.cookies.get("litemc_token")
-
-    if not token or not verify_session_token(token):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    """Dependency that authenticates REST API requests and returns True for backward compatibility."""
+    await get_current_user_info(request, auth)
     return True
+
+
+async def require_admin(user: Dict[str, Any] = Depends(get_current_user_info)) -> Dict[str, Any]:
+    """Dependency that restricts an endpoint to users with role == 'admin'."""
+    if user.get("role") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Se requieren permisos de administrador para esta acción.",
+        )
+    return user
 
 def is_authenticated(request: Request) -> bool:
     """

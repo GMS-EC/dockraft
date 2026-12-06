@@ -1155,5 +1155,7 @@ class DownloadManager:
 
         return None
 
-downloader = DownloadManager()
+from app.core.instance_context import ScopedManagerProxy
+
+downloader = ScopedManagerProxy("downloader")
 verify_file_integrity = downloader.verify_file_integrity

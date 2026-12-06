@@ -38,6 +38,32 @@ const Settings = {
       this.loadRawProperties()
     ]);
     this.renderViewByServerType();
+    this.applyClientQuotaLocks();
+  },
+
+  applyClientQuotaLocks() {
+    const ctx = window.__DOCKRAFT_CTX__;
+    if (!ctx || !ctx.multi_user || !ctx.user || ctx.user.role === 'admin') return;
+    const lockedIds = [
+      'setting-max-ram',
+      'setting-cpu-cores',
+      'setting-disk-limit',
+      'prop-server-port',
+      'bedrock-prop-port',
+      'bedrock-prop-portv6',
+      'setting-session-timeout',
+      'bedrock-setting-session-timeout'
+    ];
+    const hint = (typeof I18n !== 'undefined' && I18n.t)
+      ? I18n.t('settings_quota_locked_hint', 'Asignado por el administrador')
+      : 'Asignado por el administrador';
+    lockedIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.disabled = true;
+        el.title = hint;
+      }
+    });
   },
 
   setupEvents() {

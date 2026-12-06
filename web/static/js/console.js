@@ -31,6 +31,9 @@ const Console = {
   init() {
     if (this._initialized) return;
     this._initialized = true;
+    if (typeof App !== 'undefined' && App.viewMode === 'hub') {
+      return;
+    }
     // Consume pre-hydrated state immediately to prevent any flash or delay
     if (window.__INITIAL_STATS__) {
       this.updateStatusUI(window.__INITIAL_STATS__.status);
@@ -141,7 +144,10 @@ const Console = {
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/console`;
+    const instParam = (typeof App !== 'undefined' && App.activeInstanceId && App.activeInstanceId !== 'default')
+      ? `?instance=${encodeURIComponent(App.activeInstanceId)}`
+      : '';
+    const wsUrl = `${protocol}//${window.location.host}/ws/console${instParam}`;
 
     const ws = new WebSocket(wsUrl);
     this.socket = ws;

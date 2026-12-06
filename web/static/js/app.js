@@ -3,11 +3,14 @@
   try {
     const statsEl = document.getElementById('server-initial-stats');
     const cfgEl = document.getElementById('server-initial-config');
+    const ctxEl = document.getElementById('dockraft-initial-context');
     window.__INITIAL_STATS__ = statsEl ? JSON.parse(statsEl.textContent) : null;
     window.__INITIAL_CONFIG__ = cfgEl ? JSON.parse(cfgEl.textContent) : null;
+    window.__DOCKRAFT_CTX__ = ctxEl ? JSON.parse(ctxEl.textContent) : null;
   } catch (e) {
     window.__INITIAL_STATS__ = null;
     window.__INITIAL_CONFIG__ = null;
+    window.__DOCKRAFT_CTX__ = null;
   }
 })();
 
@@ -52,12 +55,24 @@
   window.fetch = async function(...args) {
     const url = (typeof args[0] === 'string') ? args[0] : (args[0] && args[0].url ? args[0].url : '');
     if (url.includes('/api/')) {
+      const activeInstId = (typeof App !== 'undefined' && App.activeInstanceId)
+        ? App.activeInstanceId
+        : (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.active_instance ? window.__DOCKRAFT_CTX__.active_instance.id : 'default');
       if (typeof args[0] === 'string') {
         const init = args[1] ? { ...args[1] } : {};
         if (!init.cache) init.cache = 'no-store';
+        const hdrs = new Headers(init.headers || {});
+        if (!hdrs.has('X-Dockraft-Instance') && activeInstId) {
+          hdrs.set('X-Dockraft-Instance', activeInstId);
+        }
+        init.headers = hdrs;
         args[1] = init;
       } else if (args[0] instanceof Request && !args[1]) {
-        args[1] = { cache: 'no-store' };
+        const hdrs = new Headers(args[0].headers || {});
+        if (!hdrs.has('X-Dockraft-Instance') && activeInstId) {
+          hdrs.set('X-Dockraft-Instance', activeInstId);
+        }
+        args[1] = { cache: 'no-store', headers: hdrs };
       }
     }
 
@@ -136,18 +151,63 @@
 
 // Dockraft Core App Script
 const App = {
-  activeTab: 'console',
+  viewMode: (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.view_mode) || 'hub',
+  activeTab: ((window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.view_mode) === 'server') ? 'console' : 'hub-servers',
   authRequired: false,
   authenticated: true,
+  multiInstance: true,
+  multiUser: Boolean(window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.multi_user),
+  activeInstanceId: (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.active_instance && window.__DOCKRAFT_CTX__.active_instance.id) || 'default',
+  currentUser: (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.user) || null,
   sessionTimeoutMinutes: 60,
   lastActivityTime: Date.now(),
   sessionTimer: null,
   refreshTimer: null,
   hasRecentActivity: false,
 
+  openServer(instanceId) {
+    if (!instanceId) return;
+    document.cookie = `dockraft_instance=${encodeURIComponent(instanceId)}; path=/; SameSite=Lax`;
+    this.activeInstanceId = instanceId;
+    window.location.href = `/?server=${encodeURIComponent(instanceId)}`;
+  },
+
+  enterHubView() {
+    window.location.href = '/?view=hub';
+  },
+
+  switchInstance(instanceId) {
+    this.openServer(instanceId);
+  },
+
+  async copyDisplayAddress() {
+    const el = document.getElementById('banner-display-address');
+    const addr = el ? el.textContent.trim() : '';
+    if (!addr) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(addr);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = addr;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      if (typeof showToast === 'function') {
+        const msg = (typeof I18n !== 'undefined' && I18n.t) ? I18n.t('banner_ip_copied', 'IP copiada al portapapeles') : 'IP copiada al portapapeles';
+        showToast(msg, 'success');
+      }
+    } catch (_) {}
+  },
+
   init() {
     this.setupTabs();
     this.checkAuth();
+    if (this.viewMode === 'hub' && typeof Admin !== 'undefined' && Admin.loadHub) {
+      Admin.loadHub();
+    }
     
     // Global keyboard shortcuts
     window.addEventListener('keydown', (e) => {
@@ -309,6 +369,8 @@ const App = {
         Logs.loadLogs();
         Logs.startPolling();
       }
+    } else if (tabId === 'hub-servers' || tabId === 'hub-playit' || tabId === 'hub-users') {
+      if (typeof Admin !== 'undefined' && Admin.loadHub) Admin.loadHub();
     }
 
     if (tabId !== 'logs' && typeof Logs !== 'undefined') {

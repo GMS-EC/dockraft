@@ -4090,4 +4090,6 @@ class ModpackManager:
         return {"updated": updated, "disabled": disabled}
 
 
-modpack_manager = ModpackManager()
+from app.core.instance_context import ScopedManagerProxy
+
+modpack_manager = ScopedManagerProxy("modpack_manager")

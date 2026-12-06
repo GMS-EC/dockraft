@@ -8,6 +8,10 @@ data-*/
 backups/
 backups-*/
 instancias/
+instances/
+*.db
+*.db-wal
+*.db-shm
 launcher_config.json
 .dockraft_root
 *.jar

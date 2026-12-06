@@ -7,14 +7,20 @@ FROM python:3.12-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install system utilities and Bedrock C++ dependencies
+# Install system utilities, Bedrock C++ dependencies, and official Playit.gg agent
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    gnupg \
     libcurl4 \
     libssl3 \
     ca-certificates \
     unzip \
     tzdata \
+    && curl -SsL https://packages.playit.gg/keys/playit.gpg | gpg --dearmor -o /usr/share/keyrings/playit.gpg \
+    && chmod 0644 /usr/share/keyrings/playit.gpg \
+    && curl -fsSL -o /etc/apt/sources.list.d/playit.list https://packages.playit.gg/repo-files/playit-debian.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends playit \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy official Eclipse Temurin Java 17, 21, and 25 runtimes
@@ -43,13 +49,15 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod 0755 /usr/local/bin/docker-entrypoint.sh \
     && groupadd -g 1000 dockraft \
     && useradd -u 1000 -g dockraft -m -d /home/dockraft -s /usr/sbin/nologin dockraft \
-    && mkdir -p /app/.dockraft_state /server_data /server_backups \
-    && chown -R dockraft:dockraft /app /server_data /server_backups \
+    && mkdir -p /app/.dockraft_state /server_data /server_backups /server_instances \
+    && chown -R dockraft:dockraft /app /server_data /server_backups /server_instances \
     && chmod 700 /app/.dockraft_state
 
 ENV DATA_DIR="/server_data"
 ENV BACKUPS_DIR="/server_backups"
+ENV INSTANCES_DIR="/server_instances"
 ENV DOCKRAFT_STATE_DIR="/app/.dockraft_state"
+ENV PLAYIT_ENABLED="false"
 ENV ADMIN_USER="admin"
 ENV HOST="0.0.0.0"
 ENV PORT="8000"
@@ -58,9 +66,9 @@ ENV PGID="1000"
 
 # Expose ports:
 # 8000: Web Panel
-# 25565: Minecraft Java TCP
-# 19132/udp: Minecraft Bedrock UDP
-EXPOSE 8000 25565 19132/udp
+# 25565-25569: 5 Minecraft Java TCP servers
+# 19132-19141/udp: 5 Minecraft Bedrock UDP server pairs (IPv4 + IPv6)
+EXPOSE 8000 25565-25569 19132-19141/udp
 
 # Healthcheck
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -1,5 +1,5 @@
 <!-- TAB 1: CONSOLE & CONTROLS -->
-<section class="tab-pane active" id="tab-console">
+<section class="tab-pane {{ 'active' if view_mode == 'server' else '' }}" id="tab-console">
   <!-- Setup Notice if no server is installed -->
   <div class="setup-alert" id="console-uninstalled-banner" style="display: none;">
     <div style="display: flex; align-items: center; gap: 12px;">

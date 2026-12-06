@@ -412,4 +412,6 @@ class DiagnosticManager:
         except Exception as ex:
             return {"success": False, "error": f"Fallo de conexión con mclo.gs: {str(ex)}"}
 
-diagnostic_manager = DiagnosticManager()
+from app.core.instance_context import ScopedManagerProxy
+
+diagnostic_manager = ScopedManagerProxy("diagnostic_manager")

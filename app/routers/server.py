@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, Upload
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 from app.config import settings
+from app.core.database import db
+from app.core.instance_context import get_current_instance_id, get_current_user_ctx
 from app.core.security import get_current_user
 from app.core.process_manager import process_manager
 from app.core.downloader import downloader
@@ -224,9 +226,64 @@ async def get_config():
     return settings.runtime_config
 
 
+_LOCKED_PORT_KEYS = ("server-port", "server-portv6", "server-udp-ports", "query.port", "rcon.port")
+
+
+def _parse_ram_mb_cfg(val: str) -> int:
+    s = (val or "").strip().upper()
+    try:
+        if s.endswith("G"):
+            return int(float(s[:-1]) * 1024)
+        if s.endswith("M"):
+            return int(float(s[:-1]))
+        if s.isdigit():
+            return int(s)
+    except Exception:
+        pass
+    return 0
+
+
 @router.post("/api/config", dependencies=[Depends(get_current_user)])
 async def update_config(config: RuntimeConfigUpdate, request: Request, response: Response):
     data = config.model_dump(exclude_unset=True)
+    if settings.multi_user:
+        user = get_current_user_ctx()
+        if user and user.get("role") != "admin":
+            inst = db.get_instance(get_current_instance_id())
+            if inst:
+                max_ram_mb = int(inst.get("max_ram_mb", 2048))
+                if "max_ram" in data and _parse_ram_mb_cfg(str(data["max_ram"])) > max_ram_mb:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"RAM máxima asignada por el administrador: {max_ram_mb} MB.",
+                    )
+                if "min_ram" in data and _parse_ram_mb_cfg(str(data["min_ram"])) > max_ram_mb:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"RAM mínima no puede superar el límite asignado ({max_ram_mb} MB).",
+                    )
+                max_cores = int(inst.get("max_cpu_cores", 2))
+                if "cpu_cores" in data and int(data["cpu_cores"] or 0) > max_cores:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Núcleos de CPU máximos asignados por el administrador: {max_cores}.",
+                    )
+                max_disk = float(inst.get("max_disk_gb", 10.0) or 0)
+                if "disk_limit_gb" in data and max_disk > 0:
+                    req_disk = float(data["disk_limit_gb"] or 0)
+                    if req_disk <= 0 or req_disk > max_disk:
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"Límite de disco asignado por el administrador: {max_disk} GB.",
+                        )
+                max_bk = int(inst.get("max_backups", 5))
+                if "backup_max_count" in data and int(data["backup_max_count"] or 0) > max_bk:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Máximo de respaldos asignado por el administrador: {max_bk}.",
+                    )
+            data.pop("session_timeout_minutes", None)
+
     if "session_timeout_minutes" in data:
         data["_last_env_session_timeout_minutes"] = settings.session_timeout_minutes
     settings.save_runtime_config(data)
@@ -298,6 +355,27 @@ async def save_properties(new_props: Dict[str, str]):
     to_save = dict(new_props)
     _sync_property_aliases(to_save)
 
+    if settings.multi_user:
+        user = get_current_user_ctx()
+        if user and user.get("role") != "admin":
+            inst = db.get_instance(get_current_instance_id())
+            assigned_port = str(inst["mc_port"]) if inst and inst.get("mc_port") else ""
+            for k in _LOCKED_PORT_KEYS:
+                if k in to_save:
+                    submitted_v = str(to_save[k]).strip()
+                    existing_v = existing_props.get(k, "").strip()
+                    if k == "server-port" and assigned_port:
+                        if submitted_v and submitted_v != assigned_port:
+                            raise HTTPException(
+                                status_code=403,
+                                detail=f"El puerto del servidor ({assigned_port}) es administrado por el administrador.",
+                            )
+                    elif existing_v and submitted_v != existing_v:
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"La propiedad '{k}' está bloqueada por el administrador.",
+                        )
+
     if server_type == "bedrock" and "server-port" in to_save:
         new_port_str = str(to_save["server-port"]).strip()
         old_port_str = existing_props.get("server-port", "").strip()
@@ -349,8 +427,28 @@ async def save_raw_properties(req: RawPropertiesRequest):
     """Saves full raw text of server.properties with atomic write."""
     prop_file = settings.data_dir / "server.properties"
     server_type = settings.runtime_config.get("server_type", "paper")
-    atomic_write_text(prop_file, req.content)
     parsed = parse_properties_text(req.content)
+    if settings.multi_user:
+        user = get_current_user_ctx()
+        if user and user.get("role") != "admin":
+            inst = db.get_instance(get_current_instance_id())
+            existing_props = parse_properties_text(prop_file.read_text(encoding="utf-8", errors="replace")) if prop_file.exists() else {}
+            assigned_port = str(inst["mc_port"]) if inst and inst.get("mc_port") else ""
+            for k in _LOCKED_PORT_KEYS:
+                new_v = parsed.get(k, "").strip()
+                old_v = existing_props.get(k, "").strip()
+                if k == "server-port" and assigned_port:
+                    if new_v and new_v != assigned_port:
+                        raise HTTPException(
+                            status_code=403,
+                            detail=f"El puerto del servidor ({assigned_port}) es administrado por el administrador.",
+                        )
+                elif new_v != old_v:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"La propiedad '{k}' está bloqueada por el administrador.",
+                    )
+    atomic_write_text(prop_file, req.content)
     saved_port_raw = parsed.get("server-port", "").strip()
     if saved_port_raw.isdigit() and 1 <= int(saved_port_raw) <= 65535:
         update_env_mc_port(settings.instance_dir, int(saved_port_raw))
@@ -378,7 +476,7 @@ async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(T
 
         with zipfile.ZipFile(temp_zip, "r") as zf:
             total_uncompressed = sum(info.file_size for info in zf.infolist())
-            file_manager._check_disk_quota(extra_bytes=total_uncompressed)
+        file_manager._check_disk_quota(extra_bytes=total_uncompressed)
 
         try:
             await asyncio.to_thread(

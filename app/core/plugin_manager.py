@@ -795,4 +795,6 @@ class PluginManager:
             "console_updates": console_updates
         }
 
-plugin_manager = PluginManager()
+from app.core.instance_context import ScopedManagerProxy
+
+plugin_manager = ScopedManagerProxy("plugin_manager")

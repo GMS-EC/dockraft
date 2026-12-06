@@ -6,7 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from app.config import settings
+from app.core.database import db
 from app.core.fs_utils import atomic_write_text
+from app.core.instance_context import ScopedManagerProxy, get_current_instance_id
 
 logger = logging.getLogger("dockraft.activity")
 
@@ -19,7 +21,14 @@ class ActivityManager:
     RETENTION_DAYS = 7
     SAVE_DEBOUNCE_SECONDS = 3.0
 
-    def __init__(self, log_file: Optional[Any] = None, max_entries: int = 1500, retention_days: int = 7):
+    def __init__(
+        self,
+        log_file: Optional[Any] = None,
+        max_entries: int = 1500,
+        retention_days: int = 7,
+        instance_id: Optional[str] = None,
+    ):
+        self.instance_id: str = instance_id or get_current_instance_id()
         self._entries: List[Dict[str, Any]] = []
         self._next_id: int = 1
         self._loaded: bool = False
@@ -40,6 +49,16 @@ class ActivityManager:
         if self._loaded:
             return
         self._loaded = True
+        if self._custom_log_file is None:
+            try:
+                self._entries = db.load_activity_logs(self.instance_id)
+                if self._entries:
+                    self._next_id = max(e.get("id", 0) for e in self._entries) + 1
+                    self.prune_expired(self.retention_days)
+            except Exception as e:
+                logger.warning("[Dockraft] Warning loading SQLite activity logs: %s", e)
+                self._entries = []
+            return
         if self.log_file.exists():
             try:
                 with open(self.log_file, "r", encoding="utf-8") as f:
@@ -68,6 +87,11 @@ class ActivityManager:
 
     def flush(self, force: bool = False) -> None:
         """Writes pending entries to disk. Call at shutdown with force=True."""
+        if self._custom_log_file is None:
+            with self._lock:
+                self._save_timer = None
+                self._save_pending = False
+            return
         with self._lock:
             self._save_timer = None
             if not self._save_pending and not force:
@@ -140,6 +164,11 @@ class ActivityManager:
         pruned = initial_count - len(survivors)
         if pruned > 0:
             self._entries = survivors
+            if self._custom_log_file is None and days is not None and days > 0:
+                try:
+                    db.prune_activity_logs(self.instance_id, cutoff_sec)
+                except Exception:
+                    pass
         return pruned
 
     def log(
@@ -174,7 +203,15 @@ class ActivityManager:
             limit = self.max_entries or self.MAX_ENTRIES
             if len(self._entries) > limit:
                 self._entries = self._entries[-limit:]
-            self._save()
+            if self._custom_log_file is None:
+                try:
+                    db_id = db.add_activity_log(self.instance_id, entry, max_entries=limit)
+                    entry["id"] = db_id
+                    self._next_id = max(self._next_id, db_id + 1)
+                except Exception as e:
+                    logger.error("[Dockraft] Error saving activity log to SQLite: %s", e)
+            else:
+                self._save()
             return entry
 
     def get_logs(
@@ -238,7 +275,13 @@ class ActivityManager:
         """Clears all logged activities."""
         self._ensure_loaded()
         self._entries = []
-        self.flush(force=True)
+        if self._custom_log_file is None:
+            try:
+                db.clear_activity_logs(self.instance_id)
+            except Exception as e:
+                logger.error("[Dockraft] Error clearing SQLite activity logs: %s", e)
+        else:
+            self.flush(force=True)
         return True
 
     def export_logs(self, format_type: str = "csv") -> str:
@@ -292,4 +335,4 @@ class ActivityManager:
 
         return "\n".join(lines)
 
-activity_manager = ActivityManager()
+activity_manager = ScopedManagerProxy("activity_manager")

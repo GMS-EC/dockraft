@@ -5,6 +5,29 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.0.0] - 2026-12-06
+
+### Añadido (Added)
+- **Persistencia SQLite embebida y Migración automática desde v1.8.x (`app/core/database.py`, `app/config.py`):**
+  - Base de datos **SQLite** estándar (`sqlite3` en modo `WAL`, ubicada en `.dockraft_state/dockraft.db` fuera de `/server_data`) para usuarios, instancias, configuraciones, tareas programadas, registros de actividad, webhooks, historial de jugadores y tokens revocados.
+  - Migración automática, idempotente y **no destructiva** desde `dockraft_config.json`, `litemc_config.json`, `tasks.json`, `activity_logs.json`, `webhooks.json`, `dockraft_players.json` y `.revoked_tokens.json`, preservando puerto, nombre, RAM, núcleos y límites de servidores ya existentes.
+- **Multi-Instancia por defecto y Hub principal estilo Crafty Controller (`app/core/instance_context.py`, `app/core/instance_registry.py`, `app/routers/admin.py`, `web/templates/tabs/admin.html`, `web/templates/components/header.html`):**
+  - Vista principal (**Hub de Servidores**) con resumen de recursos del host, buscador, tarjetas de estado en vivo, botón rápido **Iniciar / Detener**, **Abrir Panel →**, **Editar**, **Suspender / Reactivar** y botón **← Volver a Servidores** en la barra lateral de cada servidor.
+  - Aislamiento completo por instancia mediante `ContextVar` (`data_dir`, `backups_dir`, consola WebSocket, métricas, tareas, logs, webhooks y jugadores) en `/server_instances/<id>`.
+  - Rango de puertos preconfigurado en Docker (`MC_JAVA_PORTS=25565-25569` para 5 servidores Java y `MC_BEDROCK_PORTS=19132-19141/udp` para 5 pares IPv4/IPv6 de Bedrock con emparejamiento automático `mc_port + 1`).
+- **Modo Multi-Usuario opcional (`MULTI_USER=true`, por defecto `false`) (`app/core/security.py`, `app/routers/auth.py`, `app/routers/server.py`, `app/routers/backups.py`, `app/core/file_manager.py`):**
+  - Gestión de cuentas `admin` y `client` con hash `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` vinculados a `token_version` (revocación inmediata al cambiar contraseña o desactivar cuenta), manteniendo compatibilidad total con tokens heredados.
+  - Cuotas por instancia (RAM, núcleos CPU, cuota de disco, máximo de backups), bloqueo de puertos en `server.properties` y editor de archivos para clientes, IP/dominio personalizado con botón **Copiar IP** en el banner, y suspensión de instancias/cuentas.
+- **Integración Automática de Playit.gg y Telemetría de Red en Vivo (`app/core/playit_manager.py`, `app/core/metrics_manager.py`, `Dockerfile`):**
+  - Agente oficial `playit` preinstalado en Docker, controlado por `PLAYIT_ENABLED` / `PLAYIT_SECRET_KEY` o desde el panel web (con enlace *Claim URL* automático, detección y sincronización de túneles por puerto).
+  - Estadísticas de red en vivo (`RX/TX KB/s`, totales transferidos, conexiones activas por puerto) y medición de latencia TCP (*ping* en ms) hacia la IP del túnel en **Métricas**.
+
+### Notas de actualización desde v1.8.x
+- Totalmente retrocompatible con volúmenes `/server_data` y `/server_backups`: tu servidor existente se registra automáticamente como la instancia `default` y sus `.json` originales se conservan sin borrarse.
+- Se recomienda añadir en `docker-compose.yml` los volúmenes `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state` para persistir SQLite y las instancias adicionales al recrear el contenedor.
+
+---
+
 ## [1.8.1] - 2026-12-06
 
 ### Corregido (Fixed)

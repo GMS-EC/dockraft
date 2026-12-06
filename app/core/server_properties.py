@@ -59,8 +59,8 @@ def sync_property_aliases(props: Dict[str, str]) -> None:
 
 def _bedrock_v6_port_for(mc_port: int) -> int:
     """Computes a non-conflicting Bedrock IPv6 port matching an IPv4 MC port."""
-    if mc_port == DEFAULT_MC_BEDROCK_PORT:
-        return DEFAULT_MC_BEDROCK_V6_PORT
+    if 19132 <= mc_port <= 19998:
+        return mc_port + 1
     return mc_port + 1000 if mc_port <= 64535 else mc_port - 1000
 
 

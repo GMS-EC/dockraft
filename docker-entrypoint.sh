@@ -35,6 +35,7 @@ esac
 STATE_DIR="${DOCKRAFT_STATE_DIR:-/app/.dockraft_state}"
 DATA_PATH="${DATA_DIR:-/server_data}"
 BACKUPS_PATH="${BACKUPS_DIR:-/server_backups}"
+INSTANCES_PATH="${INSTANCES_DIR:-/server_instances}"
 
 ensure_owned_dir() {
   target_dir="$1"
@@ -61,10 +62,11 @@ if [ "$(id -u)" = "0" ]; then
   ensure_owned_dir "$STATE_DIR" "700"
   ensure_owned_dir "$DATA_PATH"
   ensure_owned_dir "$BACKUPS_PATH"
+  ensure_owned_dir "$INSTANCES_PATH"
 
   export HOME="/home/dockraft"
   exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
 fi
 
-mkdir -p "$STATE_DIR" "$DATA_PATH" "$BACKUPS_PATH" 2>/dev/null || true
+mkdir -p "$STATE_DIR" "$DATA_PATH" "$BACKUPS_PATH" "$INSTANCES_PATH" 2>/dev/null || true
 exec "$@"

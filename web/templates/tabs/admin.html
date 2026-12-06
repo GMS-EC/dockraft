@@ -1,0 +1,207 @@
+<!-- HUB TAB 1: SERVERS DIRECTORY & HOST OVERVIEW -->
+<section class="tab-pane {{ 'active' if view_mode != 'server' else '' }}" id="tab-hub-servers">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="hub_servers_title">Panel de Servidores</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_servers_subtitle">
+        Selecciona un servidor para abrir su consola y ajustes, o administra tus instancias desde aquí.
+      </p>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <input type="search" class="form-input" id="hub-server-search" placeholder="Buscar servidor..." data-i18n-placeholder="hub_search_placeholder" oninput="Admin.filterServers(this.value)" style="width:200px; padding:6px 10px; font-size:0.84rem;">
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.loadHub()" data-i18n="admin_refresh_btn">Actualizar</button>
+      {% if is_admin %}
+      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openInstanceModal()" data-i18n="admin_new_instance_btn">+ Nueva Instancia</button>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if is_admin %}
+  <!-- Host Overview Cards -->
+  <div class="admin-stats-grid" id="admin-overview-cards" style="margin-bottom:16px;">
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="admin_stat_host_ram">RAM Host / Asignada</div>
+      <div class="admin-stat-val" id="admin-stat-ram">--</div>
+    </div>
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="admin_stat_host_cpu">CPU Host / Asignada</div>
+      <div class="admin-stat-val" id="admin-stat-cpu">--</div>
+    </div>
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="admin_stat_instances">Instancias (Activas)</div>
+      <div class="admin-stat-val" id="admin-stat-instances">--</div>
+    </div>
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="hub_stat_network">Red (RX / TX)</div>
+      <div class="admin-stat-val" id="admin-stat-net">--</div>
+    </div>
+    {% if multi_user %}
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="admin_stat_users">Usuarios Activos</div>
+      <div class="admin-stat-val" id="admin-stat-users">--</div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <!-- Crafty-Style Server Cards Grid -->
+  <div class="hub-servers-grid" id="hub-servers-grid">
+    <div class="card" style="padding:24px; text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</div>
+  </div>
+
+  {% if is_admin %}
+  <!-- Inline Create/Edit Instance Panel -->
+  <div class="card admin-form-panel" id="admin-instance-form-card" style="display:none; margin-top:16px;">
+    <div class="card-title" id="admin-instance-form-title" data-i18n="admin_inst_form_new">Nueva Instancia</div>
+    <input type="hidden" id="admin-inst-edit-id" value="">
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
+        <input type="text" class="form-input" id="admin-inst-name" placeholder="Cobblemon Amigos">
+      </div>
+      <div class="form-group" {% if not multi_user %}style="display:none;"{% endif %}>
+        <label class="form-label" data-i18n="admin_field_inst_owner">Propietario</label>
+        <select class="form-select" id="admin-inst-owner"></select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_mc_port">Puerto Minecraft</label>
+        <input type="number" class="form-input" id="admin-inst-port" value="25566" min="1024" max="65535">
+        <div class="field-hint" data-i18n="admin_field_mc_port_hint">Java: 25565–25569 · Bedrock (salta de 2 en 2 por IPv6): 19132, 19134, 19136, 19138, 19140.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_display_addr">IP / Dominio de Conexión (Playit.gg)</label>
+        <input type="text" class="form-input" id="admin-inst-display-addr" placeholder="amigo.gl.joinmc.link:12345">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_ram_mb">RAM Máxima (MB)</label>
+        <input type="number" class="form-input" id="admin-inst-ram" value="4096" min="512" step="512">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_cpu_cores">Núcleos CPU</label>
+        <input type="number" class="form-input" id="admin-inst-cpu" value="2" min="1" max="64">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_disk_gb">Cuota Disco (GB)</label>
+        <input type="number" class="form-input" id="admin-inst-disk" value="15" min="1" step="0.5">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
+        <input type="number" class="form-input" id="admin-inst-backups" value="5" min="1" max="100">
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; margin-top:10px;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.saveInstance()" data-i18n="admin_save_btn">Guardar</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.closeInstanceModal()" data-i18n="t_modal_cancel">Cancelar</button>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+{% if is_admin %}
+<!-- HUB TAB 2: PLAYIT.GG & NETWORK -->
+<section class="tab-pane" id="tab-hub-playit">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="admin_playit_title">Playit.gg — Túnel Automático y Red</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_playit_subtitle">
+        Configura el agente integrado de Playit.gg, vincula tu cuenta y monitorea los túneles y el tráfico de red.
+      </p>
+    </div>
+    <span class="role-badge" id="admin-playit-status-badge">--</span>
+  </div>
+
+  <div class="card">
+    <div id="admin-playit-claim-box" style="display:none; padding:10px 12px; margin-bottom:12px; border-radius:8px; background:rgba(56,139,253,0.1); border:1px solid rgba(56,139,253,0.35); font-size:0.84rem;">
+      <strong data-i18n="admin_playit_claim_label">Enlace de vinculación (Claim):</strong>
+      <a id="admin-playit-claim-link" href="#" target="_blank" rel="noopener noreferrer" style="color:#79c0ff; margin-left:6px; word-break:break-all;"></a>
+    </div>
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label" style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+          <input type="checkbox" id="admin-playit-enabled">
+          <span data-i18n="admin_playit_enable_label">Habilitar agente Playit.gg automático</span>
+        </label>
+        <div class="field-hint" id="admin-playit-net-info" style="margin-top:6px;">RX 0.0 KB/s · TX 0.0 KB/s</div>
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label" data-i18n="admin_playit_secret_label">PLAYIT_SECRET_KEY (opcional)</label>
+        <input type="password" class="form-input" id="admin-playit-secret" placeholder="Dejar vacío para mantener o usar Claim URL">
+      </div>
+    </div>
+    <div id="admin-playit-tunnels" style="font-size:0.84rem; color:var(--text-muted); margin-bottom:12px;"></div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.savePlayitConfig()" data-i18n="admin_playit_save_btn">Guardar y Aplicar</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.playitAction('restart')" data-i18n="admin_playit_restart_btn">Reiniciar</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.playitAction('stop')" data-i18n="admin_playit_stop_btn">Detener</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.playitAction('sync_addresses')" data-i18n="admin_playit_sync_btn">Sincronizar IPs</button>
+    </div>
+    <pre id="admin-playit-logs" style="display:none; margin-top:14px; max-height:240px; overflow:auto; background:#0d1117; border:1px solid var(--border-color); border-radius:6px; padding:10px 12px; font-size:0.76rem; color:#8b949e;"></pre>
+  </div>
+</section>
+{% endif %}
+
+{% if is_admin and multi_user %}
+<!-- HUB TAB 3: USERS MANAGEMENT (MULTI_USER=true) -->
+<section class="tab-pane" id="tab-hub-users">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="admin_users_title">Usuarios del Panel</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_users_subtitle">
+        Crea cuentas para tus amigos o clientes y asígnales sus propios servidores con cuotas limitadas.
+      </p>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openUserModal()" data-i18n="admin_new_user_btn">+ Nuevo Usuario</button>
+  </div>
+
+  <div class="card">
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th data-i18n="admin_col_username">Usuario</th>
+            <th data-i18n="admin_col_role">Rol</th>
+            <th data-i18n="admin_col_active">Estado</th>
+            <th data-i18n="admin_col_owned">Instancias</th>
+            <th data-i18n="admin_col_notes">Notas</th>
+            <th data-i18n="admin_col_actions">Acciones</th>
+          </tr>
+        </thead>
+        <tbody id="admin-users-tbody">
+          <tr><td colspan="6" style="text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Inline Create/Edit User Panel -->
+  <div class="card admin-form-panel" id="admin-user-form-card" style="display:none; margin-top:16px;">
+    <div class="card-title" id="admin-user-form-title" data-i18n="admin_user_form_new">Nuevo Usuario</div>
+    <input type="hidden" id="admin-user-edit-id" value="">
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_username">Nombre de usuario</label>
+        <input type="text" class="form-input" id="admin-user-username" placeholder="juan_mc">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_password">Contraseña (mín. 6 caracteres)</label>
+        <input type="password" class="form-input" id="admin-user-password" placeholder="••••••••">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_role">Rol</label>
+        <select class="form-select" id="admin-user-role">
+          <option value="client">client</option>
+          <option value="admin">admin</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_notes">Notas</label>
+        <input type="text" class="form-input" id="admin-user-notes" placeholder="Opcional">
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; margin-top:10px;">
+      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.saveUser()" data-i18n="admin_save_btn">Guardar</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.closeUserModal()" data-i18n="t_modal_cancel">Cancelar</button>
+    </div>
+  </div>
+</section>
+{% endif %}

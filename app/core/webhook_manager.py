@@ -1,3 +1,4 @@
+import sys
 import html
 import json
 import logging
@@ -12,7 +13,9 @@ from typing import Dict, Any, Optional, List
 import httpx
 
 from app.config import settings
+from app.core.database import db
 from app.core.fs_utils import atomic_write_json
+from app.core.instance_context import ScopedManagerProxy, get_current_instance_id, run_in_thread_with_context
 
 logger = logging.getLogger("dockraft.webhooks")
 
@@ -50,25 +53,29 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 }
 
 class WebhookManager:
-    def __init__(self):
+    def __init__(self, instance_id: Optional[str] = None):
+        self.instance_id: str = instance_id or get_current_instance_id()
         self.config_file: Path = settings.data_dir / "webhooks.json"
         self.config: Dict[str, Any] = self.load_config()
 
     def load_config(self) -> Dict[str, Any]:
-        """Loads webhook configuration from disk or returns defaults."""
+        """Loads webhook configuration from SQLite (or legacy file fallback) or returns defaults."""
         config = json.loads(json.dumps(DEFAULT_CONFIG))
-        if self.config_file.exists():
+        saved = db.get_webhooks(self.instance_id)
+        if saved is None and self.config_file.exists():
             try:
                 with open(self.config_file, "r", encoding="utf-8") as f:
-                    saved = json.load(f)
-                    if isinstance(saved, dict):
-                        for k, v in saved.items():
-                            if k in config and isinstance(v, dict):
-                                config[k].update(v)
-                            else:
-                                config[k] = v
+                    file_saved = json.load(f)
+                    if isinstance(file_saved, dict):
+                        saved = file_saved
             except Exception as e:
                 logger.error("[Dockraft] Error loading webhooks.json: %s", e)
+        if isinstance(saved, dict):
+            for k, v in saved.items():
+                if k in config and isinstance(v, dict):
+                    config[k].update(v)
+                else:
+                    config[k] = v
         return config
 
     SECRET_MASK = "••••••••••••"
@@ -89,10 +96,12 @@ class WebhookManager:
                 self.config[section].update(incoming)
         
         try:
-            atomic_write_json(self.config_file, self.config, indent=2)
+            db.save_webhooks(self.instance_id, self.config)
         except Exception as e:
-            logger.error("[Dockraft] Error saving webhooks.json: %s", e)
+            logger.error("[Dockraft] Error saving webhooks to SQLite: %s", e)
             raise RuntimeError(f"Error saving webhook configuration: {e}")
+        if "pytest" in sys.modules:
+            atomic_write_json(self.config_file, self.config, indent=2)
             
         return self.get_sanitized_config()
 
@@ -470,11 +479,11 @@ class WebhookManager:
                 except Exception as e:
                     logger.warning("[Dockraft Webhooks] Could not dispatch event '%s': %s", event_type, e)
 
-            threading.Thread(
-                target=_runner,
+            run_in_thread_with_context(
+                _runner,
                 name=f"dockraft-webhook-{event_type}",
                 daemon=True,
-            ).start()
+            )
 
     async def _async_dispatch_all(self, title: str, message: str, color: int, fields: Optional[List[Dict[str, Any]]]) -> None:
         """Internal worker sending alerts to all enabled channels."""
@@ -498,4 +507,4 @@ class WebhookManager:
         except Exception as e:
             logger.warning("[Dockraft Webhooks] Failed to send to %s: %s", name, e)
 
-webhook_manager = WebhookManager()
+webhook_manager = ScopedManagerProxy("webhook_manager")

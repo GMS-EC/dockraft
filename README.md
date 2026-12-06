@@ -40,25 +40,24 @@
 
 ## 🇪🇸 Versión en Español
 
-### 💡 ¿Por qué Dockraft? (Arquitectura de Instancia Única)
+### 💡 ¿Por qué Dockraft? (Panel Todo-en-Uno Ultra-Ligero con SQLite)
 
-Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodactyl** fueron diseñados para alojar decenas de servidores concurrentes. Por esa razón, requieren bases de datos pesadas (MySQL/PostgreSQL), colas de procesos (Redis/Celery), demonios en segundo plano y múltiples servicios que consumen entre **350 MB y más de 1 GB de memoria RAM en reposo**, incluso antes de encender el juego.
+Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodactyl** suelen requerir bases de datos pesadas (MySQL/PostgreSQL), colas de procesos (Redis/Celery), demonios en segundo plano y múltiples servicios que consumen entre **350 MB y más de 1 GB de memoria RAM en reposo**, incluso antes de encender el juego.
 
-**Dockraft fue diseñado bajo una filosofía intencionalmente distinta: 1 Contenedor = 1 Servidor Dedicado.**
+**Dockraft mantiene una filosofía ultra-ligera: 1 o múltiples servidores en un solo contenedor sin servicios externos pesados.**
 
-Al enfocarse exclusivamente en mantener y optimizar **una única instancia de servidor por contenedor**:
-
-- **No requiere bases de datos externas**: Todas las opciones y configuraciones se gestionan limpiamente en archivos JSON locales.
-- **No tiene intermediarios pesados**: El panel corre en un único proceso asíncrono en Python con FastAPI y Uvicorn.
-- **Aprovechamiento máximo del hardware**: En un VPS o servidor con 2 GB, 4 GB u 8 GB de memoria, Dockraft consume entre **~50 y 75 MB de RAM** (según el sistema operativo) y **~0 % de CPU en reposo**. En un 2 GB quedan libres más del 96 % de la RAM y en un 8 GB más del 99 %, **todo ese resto disponible para el juego, tus mundos, mods y jugadores.**
+- **SQLite embebido (modo WAL)**: Toda la configuración, usuarios, instancias, tareas, registros y webhooks se guardan en un único archivo local (`.dockraft_state/dockraft.db`) con migración automática desde v1.x.
+- **Multi-Instancia por defecto + Multi-Usuario opcional (`MULTI_USER=true`)**: Gestiona varios servidores desde el Hub principal bajo tu cuenta `admin` o habilita cuentas de clientes con cuotas de RAM, CPU, disco, backups e IP personalizada.
+- **Playit.gg automático opcional (`PLAYIT_ENABLED` / `PLAYIT_SECRET_KEY`)**: Agente integrado con *Claim URL* en 1 clic, detección de túneles y telemetría de red RX/TX + latencia en vivo.
+- **Aprovechamiento máximo del hardware**: El panel corre en un único proceso asíncrono en Python con FastAPI/Uvicorn consumiendo **~50–80 MB de RAM** y **~0 % de CPU en reposo**.
 
 ---
 
-### 📊 Comparativa de Consumo Real de Memoria RAM (Prueba Empírica)
+### 📊 Comparativa de Consumo Real de Memoria RAM
 
-| Panel de Control  | Consumo en Reposo (Idle) | Tiempo de Arranque  | Enfoque de Servidores                                      |
-| :---------------- | :----------------------: | :-----------------: | :--------------------------------------------------------- |
-| **Dockraft**      | **~50–75 MB** (~0 % CPU) |   **~1 segundo**    | **Instancia única dedicada (ultra-ligero y optimizado)**   |
+| Panel de Control  | Consumo en Reposo (Idle) | Tiempo de Arranque  | Enfoque de Servidores                                           |
+| :---------------- | :----------------------: | :-----------------: | :-------------------------------------------------------------- |
+| **Dockraft**      | **~50–80 MB** (~0 % CPU) |   **~1 segundo**    | **1 o múltiples servidores en 1 contenedor (FastAPI + SQLite)** |
 | Crafty Controller |     ~350 MB a 700 MB     |  ~20 a 30 segundos  | Multi-servidor pesado (Tornado, Flask, SQLite/Postgres)    |
 | Pterodactyl Panel |     ~800 MB a 1.2 GB     | Múltiples servicios | Infraestructura distribuida (PHP, Nginx, DB, Redis, Wings) |
 
@@ -264,13 +263,19 @@ docker run -d \
 | `LOGIN_COOLDOWN_SECONDS` |        `600`        | Segundos de enfriamiento y bloqueo tras superar el límite de intentos (10 min).                                                                                                                                            |
 | `TRUST_PROXY_HEADERS`    |       `false`       | Actívalo (`true`) únicamente cuando Dockraft esté detrás de un proxy inverso de confianza (Nginx, Caddy, Traefik) para leer `X-Forwarded-For` / `X-Forwarded-Proto`.                                                       |
 | `TRUSTED_PROXIES`        |   `127.0.0.1,::1`   | Lista separada por comas de IPs o rangos CIDR del proxy inverso de confianza (por ejemplo, la subred bridge de Docker).                                                                                                    |
+| `MULTI_USER`             |       `false`       | Habilita cuentas de usuarios clientes (`client`) con cuotas de RAM/CPU/Disco/Backups, bloqueo de puertos e IP personalizada por servidor.                                                                                  |
+| `INSTANCES_DIR`          | `/server_instances` | Directorio base donde se almacenan los datos y respaldos de las instancias adicionales creadas desde el Hub.                                                                                                               |
+| `PLAYIT_ENABLED`         |       `false`       | Inicia automáticamente el agente integrado de Playit.gg al arrancar Dockraft.                                                                                                                                              |
+| `PLAYIT_SECRET_KEY`      |      _(vacía)_      | Clave secreta del agente Playit.gg (si se define, activa `PLAYIT_ENABLED` automáticamente).                                                                                                                                |
 
 ---
 
 ### 📂 Volúmenes Persistentes
 
-- **`/server_data`**: Aloja el servidor activo (mundos, plugins, mods, configuraciones y logs).
-- **`/server_backups`**: Carpeta aislada donde se guardan las copias de seguridad `.zip`.
+- **`/server_data`**: Aloja el servidor principal (`default`: mundos, plugins, mods, configuraciones y logs).
+- **`/server_backups`**: Carpeta aislada donde se guardan las copias de seguridad `.zip` del servidor principal.
+- **`/server_instances`**: Aloja los datos y respaldos de las instancias adicionales creadas desde el Hub de servidores.
+- **`/app/.dockraft_state`**: Estado interno del panel (incluye `dockraft.db` en SQLite WAL, `.secret_key` y `playit.toml`).
 
 > **Permisos en Linux (`PUID`/`PGID`)**: El contenedor nunca ejecuta Dockraft ni Minecraft como `root`. Desde `v1.8.0`, el script de entrada alinea automáticamente la propiedad de `./data` y `./backups` con `PUID`/`PGID` (por defecto `1000:1000`) al arrancar y baja privilegios inmediatamente mediante `setpriv` antes de iniciar el servicio.
 
@@ -294,17 +299,16 @@ Desarrollado por **Marcus Mayorga** ([**@GMS-EC**](https://github.com/GMS-EC) �
 
 ## 🇬🇧 English Version
 
-### 💡 Why Dockraft? (Single-Instance Dedicated Architecture)
+### 💡 Why Dockraft? (Ultra-Lightweight All-in-One Panel with SQLite)
 
-Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl** were architected to host dozens of game servers simultaneously. Because of this, they bundle heavy relational databases (MySQL/PostgreSQL), background worker queues (Redis/Celery), and multiple background daemons that consume between **350 MB and over 1 GB of idle RAM** before any game is even started.
+Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl** often bundle heavy relational databases (MySQL/PostgreSQL), background worker queues (Redis/Celery), and multiple background daemons that consume between **350 MB and over 1 GB of idle RAM** before any game is even started.
 
-**Dockraft was purposefully built under a different philosophy: 1 Container = 1 Dedicated Server.**
+**Dockraft keeps an ultra-lightweight philosophy: 1 or multiple servers in a single container with zero heavy external services.**
 
-By focusing strictly on managing and optimizing **a single server instance per container**:
-
-- **No external databases required**: All settings and state are stored cleanly in lightweight local JSON files.
-- **No bloated middleware**: Runs as a single asynchronous Python process powered by FastAPI and Uvicorn.
-- **Maximum hardware efficiency**: On a 2 GB, 4 GB, or 8 GB VPS, Dockraft consumes about **50–75 MB of RAM** (OS-dependent) and **~0% CPU at idle**. That leaves over 96% free on a 2 GB box and over 99% on 8 GB, **all of it available to Minecraft, your worlds, mods, and players.**
+- **Embedded SQLite (WAL mode)**: Configuration, users, server instances, scheduled tasks, logs, and webhooks live in a single local file (`.dockraft_state/dockraft.db`) with automatic migration from v1.x.
+- **Multi-Instance by default + Optional Multi-User (`MULTI_USER=true`)**: Manage multiple servers from the Hub directory under your `admin` account, or enable client accounts with RAM/CPU/disk/backup quotas and custom addresses.
+- **Built-in Playit.gg (`PLAYIT_ENABLED` / `PLAYIT_SECRET_KEY`)**: Optional integrated agent with 1-click claim URL, tunnel auto-sync, and live RX/TX network & tunnel latency telemetry.
+- **Maximum hardware efficiency**: Runs as a single async FastAPI/Uvicorn process consuming **~50–80 MB of RAM** and **~0% CPU at idle**.
 
 ---
 
@@ -312,7 +316,7 @@ By focusing strictly on managing and optimizing **a single server instance per c
 
 | Panel             |     Idle RAM Usage      |   Startup Time    | Multi-server Model                                           |
 | :---------------- | :---------------------: | :---------------: | :----------------------------------------------------------- |
-| **Dockraft**      | **~50–75 MB** (~0% CPU) |   **~1 second**   | **Single dedicated instance (ultra-lightweight & focused)**  |
+| **Dockraft**      | **~50–80 MB** (~0% CPU) |   **~1 second**   | **1 or multiple servers in 1 container (FastAPI + SQLite)**  |
 | Crafty Controller |    ~350 MB to 700 MB    | ~20 to 30 seconds | Heavy multi-instance stack (Tornado, Flask, SQLite/Postgres) |
 | Pterodactyl Panel |    ~800 MB to 1.2 GB    | Multiple services | Distributed infrastructure (PHP, Nginx, DB, Redis, Wings)    |
 
@@ -516,13 +520,19 @@ docker run -d \
 | `LOGIN_COOLDOWN_SECONDS` |        `600`        | Duration of lockout in seconds (10 minutes).                                                                                                                                                                   |
 | `TRUST_PROXY_HEADERS`    |       `false`       | Set to `true` only when Dockraft sits behind a trusted reverse proxy (Nginx, Caddy, Traefik) to honor `X-Forwarded-For` / `X-Forwarded-Proto`.                                                                 |
 | `TRUSTED_PROXIES`        |   `127.0.0.1,::1`   | Comma-separated list of trusted reverse proxy IPs or CIDR ranges (e.g., your Docker bridge subnet).                                                                                                            |
+| `MULTI_USER`             |       `false`       | Enables client user accounts (`client`) with RAM/CPU/Disk/Backup quotas, locked ports, and custom per-server addresses.                                                                                        |
+| `INSTANCES_DIR`          | `/server_instances` | Base directory storing data and backups for additional server instances created from the Hub.                                                                                                                  |
+| `PLAYIT_ENABLED`         |       `false`       | Automatically starts the built-in Playit.gg agent on Dockraft startup.                                                                                                                                         |
+| `PLAYIT_SECRET_KEY`      |      _(empty)_      | Playit.gg agent secret key (when set, `PLAYIT_ENABLED` is enabled automatically).                                                                                                                              |
 
 ---
 
 ### 📂 Storage Volumes
 
-- **`/server_data`**: Holds the active Minecraft server (worlds, plugins, mods, configs, and logs).
-- **`/server_backups`**: Isolated directory storing compressed `.zip` backup archives.
+- **`/server_data`**: Holds the primary (`default`) Minecraft server (worlds, plugins, mods, configs, and logs).
+- **`/server_backups`**: Isolated directory storing compressed `.zip` backup archives for the primary server.
+- **`/server_instances`**: Holds data and backups for additional server instances created from the Hub.
+- **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db`, `.secret_key`, and `playit.toml`).
 
 > **Linux Volume Permissions (`PUID`/`PGID`)**: Dockraft and Minecraft never run as `root`. Since `v1.8.0`, the entrypoint automatically aligns ownership of `./data` and `./backups` with `PUID`/`PGID` (default `1000:1000`) on startup and drops privileges via `setpriv` before launching the service.
 

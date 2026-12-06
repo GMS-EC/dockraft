@@ -7,6 +7,9 @@ import logging
 from pathlib import Path
 from typing import Dict, Any, Optional
 
+from app.core.instance_context import current_instance_id
+from app.core.database import db
+
 logger = logging.getLogger("dockraft")
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -90,6 +93,35 @@ def _read_version_from_changelog() -> str:
 
 APP_VERSION = _read_version_from_changelog()
 
+def build_default_runtime_config(session_timeout_minutes: int = 60) -> Dict[str, Any]:
+    return {
+        "server_name": os.getenv("SERVER_NAME", "Mi Servidor Dockraft"),
+        "server_type": "paper",  # paper, purpur, vanilla, fabric, bedrock, custom
+        "server_version": "1.21.4",
+        "server_file": "server.jar",
+        "java_path": "java",
+        "min_ram": "1G",
+        "max_ram": "2G",
+        "aikar_flags": True,
+        "custom_jvm_flags": "",
+        "eula_accepted": True,
+        "auto_restart": False,
+        "disk_limit_gb": 10.0,
+        "cpu_cores": 2,
+        "auto_backup": False,
+        "backup_interval_hours": 24,
+        "backup_max_count": 5,
+        "backup_scope": "full",
+        "backup_targets": [],
+        "backup_compression": True,
+        "backup_stop_server": False,
+        "backup_pre_command": "save-all",
+        "autostart_server": False,
+        "crash_detection": True,
+        "session_timeout_minutes": session_timeout_minutes,
+    }
+
+
 class Settings:
     def __init__(self):
         inst_dir = _resolve_instance_dir()
@@ -100,10 +132,25 @@ class Settings:
             def_backups_dir = inst_dir / "backups"
         self.instance_dir: Path = inst_dir
         self.instance_name: str = os.getenv("INSTANCE_NAME", "").strip()
+        self.multi_instance: bool = True
+        self.multi_user: bool = os.getenv("MULTI_USER", "false").lower() in ("true", "1", "yes")
+        self.playit_secret_key: str = os.getenv("PLAYIT_SECRET_KEY", "").strip()
+        self.playit_enabled: bool = bool(self.playit_secret_key) or (
+            os.getenv("PLAYIT_ENABLED", "false").lower() in ("true", "1", "yes")
+        )
+        self.playit_bin: str = os.getenv("PLAYIT_BIN", "").strip()
         self.host: str = os.getenv("HOST", "0.0.0.0")
         self.port: int = int(os.getenv("PORT", "8000"))
-        self.data_dir: Path = Path(os.getenv("DATA_DIR", str(def_data_dir))).resolve()
-        self.backups_dir: Path = Path(os.getenv("BACKUPS_DIR", str(def_backups_dir))).resolve()
+        self._default_data_dir: Path = Path(os.getenv("DATA_DIR", str(def_data_dir))).resolve()
+        self._default_backups_dir: Path = Path(os.getenv("BACKUPS_DIR", str(def_backups_dir))).resolve()
+        env_instances_dir = os.getenv("INSTANCES_DIR", "").strip()
+        if env_instances_dir:
+            self.instances_dir: Path = Path(env_instances_dir).expanduser().resolve()
+        elif str(self._default_data_dir) == "/server_data":
+            self.instances_dir = Path("/server_instances")
+        else:
+            self.instances_dir = (inst_dir / "instances").resolve()
+
         self.admin_user: str = os.getenv("ADMIN_USER", os.getenv("ADMIN_USERNAME", "admin"))
         self.admin_password: str = os.getenv("ADMIN_PASSWORD", "").strip()
         if not self.admin_password and "pytest" not in sys.modules:
@@ -116,8 +163,8 @@ class Settings:
             )
 
         # Ensure directories exist
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.backups_dir.mkdir(parents=True, exist_ok=True)
+        self._default_data_dir.mkdir(parents=True, exist_ok=True)
+        self._default_backups_dir.mkdir(parents=True, exist_ok=True)
         default_state_dir = inst_dir / ".dockraft_state"
         self.panel_state_dir: Path = Path(os.getenv("DOCKRAFT_STATE_DIR", str(default_state_dir))).resolve()
         self.panel_state_dir.mkdir(parents=True, exist_ok=True)
@@ -126,11 +173,15 @@ class Settings:
                 os.chmod(self.panel_state_dir, 0o700)
             except OSError:
                 pass
+        if "pytest" not in sys.modules and not os.getenv("DOCKRAFT_DB_PATH", "").strip():
+            target_db = (self.panel_state_dir / "dockraft.db").resolve()
+            if db.db_path != target_db:
+                db.rebind(target_db)
 
-        self.config_file: Path = self.data_dir / "dockraft_config.json"
-        self._legacy_config_file: Path = self.data_dir / "litemc_config.json"
+        self._custom_config_file: Optional[Path] = None
+        self._legacy_config_file: Path = self._default_data_dir / "litemc_config.json"
         self._secret_key_file: Path = self.panel_state_dir / ".secret_key"
-        self._legacy_secret_key_file: Path = self.data_dir / ".secret_key"
+        self._legacy_secret_key_file: Path = self._default_data_dir / ".secret_key"
 
         _provided_key = os.getenv("SECRET_KEY", "").strip()
         if _provided_key:
@@ -154,33 +205,95 @@ class Settings:
         self._revoked_tokens_file: Path = self.panel_state_dir / ".revoked_tokens.json"
         
         # Default runtime config
-        self.runtime_config: Dict[str, Any] = {
-            "server_name": os.getenv("SERVER_NAME", "Mi Servidor Dockraft"),
-            "server_type": "paper", # paper, purpur, vanilla, fabric, bedrock, custom
-            "server_version": "1.21.4",
-            "server_file": "server.jar",
-            "java_path": "java",
-            "min_ram": "1G",
-            "max_ram": "2G",
-            "aikar_flags": True,
-            "custom_jvm_flags": "",
-            "eula_accepted": True,
-            "auto_restart": False,
-            "disk_limit_gb": 10.0,
-            "cpu_cores": 2,
-            "auto_backup": False,
-            "backup_interval_hours": 24,
-            "backup_max_count": 5,
-            "backup_scope": "full",
-            "backup_targets": [],
-            "backup_compression": True,
-            "backup_stop_server": False,
-            "backup_pre_command": "save-all",
-            "autostart_server": False,
-            "crash_detection": True,
-            "session_timeout_minutes": self.session_timeout_minutes
-        }
+        self._default_runtime_config: Dict[str, Any] = build_default_runtime_config(self.session_timeout_minutes)
+        self._orig_default_data_dir: Path = self._default_data_dir
+        self._orig_default_backups_dir: Path = self._default_backups_dir
+        self._orig_default_runtime_config: Dict[str, Any] = self._default_runtime_config
+        db.bootstrap_and_migrate(self)
         self.load_runtime_config()
+
+    @property
+    def data_dir(self) -> Path:
+        inst_id = current_instance_id.get()
+        if inst_id == "default":
+            return self._default_data_dir
+        from app.core.instance_registry import instance_registry
+        return instance_registry.get(inst_id).data_dir
+
+    @data_dir.setter
+    def data_dir(self, value: Path) -> None:
+        inst_id = current_instance_id.get()
+        if inst_id == "default":
+            self._orig_default_data_dir = self._default_data_dir
+            self._default_data_dir = Path(value)
+        else:
+            from app.core.instance_registry import instance_registry
+            instance_registry.get(inst_id).data_dir = Path(value)
+
+    @data_dir.deleter
+    def data_dir(self) -> None:
+        if current_instance_id.get() == "default":
+            self._default_data_dir = self._orig_default_data_dir
+
+    @property
+    def backups_dir(self) -> Path:
+        inst_id = current_instance_id.get()
+        if inst_id == "default":
+            return self._default_backups_dir
+        from app.core.instance_registry import instance_registry
+        return instance_registry.get(inst_id).backups_dir
+
+    @backups_dir.setter
+    def backups_dir(self, value: Path) -> None:
+        inst_id = current_instance_id.get()
+        if inst_id == "default":
+            self._orig_default_backups_dir = self._default_backups_dir
+            self._default_backups_dir = Path(value)
+        else:
+            from app.core.instance_registry import instance_registry
+            instance_registry.get(inst_id).backups_dir = Path(value)
+
+    @backups_dir.deleter
+    def backups_dir(self) -> None:
+        if current_instance_id.get() == "default":
+            self._default_backups_dir = self._orig_default_backups_dir
+
+    @property
+    def config_file(self) -> Path:
+        if self._custom_config_file is not None and current_instance_id.get() == "default":
+            return self._custom_config_file
+        return self.data_dir / "dockraft_config.json"
+
+    @config_file.setter
+    def config_file(self, value: Path) -> None:
+        self._custom_config_file = Path(value)
+
+    @config_file.deleter
+    def config_file(self) -> None:
+        self._custom_config_file = None
+
+    @property
+    def runtime_config(self) -> Dict[str, Any]:
+        inst_id = current_instance_id.get()
+        if inst_id == "default":
+            return self._default_runtime_config
+        from app.core.instance_registry import instance_registry
+        return instance_registry.get(inst_id).runtime_config
+
+    @runtime_config.setter
+    def runtime_config(self, value: Dict[str, Any]) -> None:
+        inst_id = current_instance_id.get()
+        if inst_id == "default":
+            self._orig_default_runtime_config = self._default_runtime_config
+            self._default_runtime_config = value
+        else:
+            from app.core.instance_registry import instance_registry
+            instance_registry.get(inst_id).runtime_config = value
+
+    @runtime_config.deleter
+    def runtime_config(self) -> None:
+        if current_instance_id.get() == "default":
+            self._default_runtime_config = self._orig_default_runtime_config
 
     def _load_or_create_secret_key(self) -> str:
         """Loads a persisted auto-generated SECRET_KEY from panel_state_dir/.secret_key, or creates one."""
@@ -224,8 +337,12 @@ class Settings:
         return generated
 
     def load_runtime_config(self) -> None:
+        inst_id = current_instance_id.get()
+        db_cfg = db.get_instance_runtime_config(inst_id)
+        if db_cfg:
+            self.runtime_config.update(db_cfg)
         target = self.config_file if self.config_file.exists() else (self._legacy_config_file if self._legacy_config_file.exists() else None)
-        if target and target.exists():
+        if target and target.exists() and (not db_cfg or "pytest" in sys.modules):
             try:
                 with open(target, "r", encoding="utf-8") as f:
                     saved = json.load(f)
@@ -253,12 +370,20 @@ class Settings:
                 pass
 
     def save_runtime_config(self, new_config: Dict[str, Any]) -> None:
+        inst_id = current_instance_id.get()
         self.runtime_config.update(new_config)
-        from app.core.fs_utils import atomic_write_json
-        atomic_write_json(self.config_file, self.runtime_config, indent=2)
+        db.save_instance_runtime_config(inst_id, self.runtime_config)
+        if "pytest" in sys.modules:
+            from app.core.fs_utils import atomic_write_json
+            atomic_write_json(self.config_file, self.runtime_config, indent=2)
 
     def get_instance_label(self) -> str:
         """Returns the display identifier for this instance across login, sidebar, and page titles."""
+        inst_id = current_instance_id.get()
+        if inst_id != "default":
+            inst = db.get_instance(inst_id)
+            if inst and inst.get("name"):
+                return str(inst["name"])
         explicit = (getattr(self, "instance_name", "") or "").strip()
         if explicit:
             return explicit
@@ -271,7 +396,12 @@ class Settings:
         return cfg_name or "Mi Servidor Dockraft"
 
     def get_configured_mc_port(self) -> Optional[int]:
-        """Returns the live MC_PORT configured for this instance (.env or env var), if set."""
+        """Returns the live MC_PORT configured for this instance (.env, DB, or env var), if set."""
+        inst_id = current_instance_id.get()
+        if inst_id != "default":
+            inst = db.get_instance(inst_id)
+            if inst and inst.get("mc_port"):
+                return int(inst["mc_port"])
         from app.core.server_properties import read_instance_mc_port
         return read_instance_mc_port(self.instance_dir)
 

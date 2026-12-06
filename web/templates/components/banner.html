@@ -1,5 +1,17 @@
 <!-- Top Server Overview & Metrics Banner -->
 <div class="server-overview-banner" id="server-overview-banner">
+  {% if instance_suspended %}
+  <div class="banner-suspended-alert" id="banner-suspended-alert">
+    <span data-i18n="banner_instance_suspended">⚠ Esta instancia está suspendida por el administrador. Las acciones de inicio y edición están bloqueadas.</span>
+  </div>
+  {% endif %}
+  {% if display_address %}
+  <div class="banner-address-bar" id="banner-address-bar">
+    <span class="banner-address-label" data-i18n="banner_connect_ip_label">IP de Conexión:</span>
+    <code class="banner-address-value" id="banner-display-address">{{ display_address }}</code>
+    <button type="button" class="btn-copy-address" id="btn-copy-address" onclick="App.copyDisplayAddress()" data-i18n="banner_copy_ip">Copiar IP</button>
+  </div>
+  {% endif %}
   <!-- Mobile Summary & Toggle Header (Only on screens <= 768px) -->
   <div class="banner-mobile-bar" id="banner-mobile-bar" role="button" tabindex="0" aria-expanded="false" aria-controls="overview-grid" onclick="if(window.App&&App.toggleBannerDetails)App.toggleBannerDetails();else if(window.toggleBannerDetails)toggleBannerDetails();">
     <div class="banner-mobile-left">

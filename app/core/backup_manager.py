@@ -14,6 +14,7 @@ from typing import List, Dict, Any, Optional
 from fastapi import HTTPException
 from app.config import settings
 from app.core.fs_utils import PROTECTED_INTERNAL_FILES, atomic_write_json, format_size, safe_extract_zip
+from app.core.instance_context import ScopedManagerProxy
 
 logger = logging.getLogger("dockraft.backups")
 
@@ -21,10 +22,20 @@ class BackupManager:
     META_FILENAME = ".backups_meta.json"
 
     def __init__(self):
-        self.backups_dir: Path = settings.backups_dir
+        self._custom_backups_dir: Optional[Path] = None
         self._job_lock = threading.Lock()
         self.active_backup: Optional[Dict[str, Any]] = None
         self._ensure_dir()
+
+    @property
+    def backups_dir(self) -> Path:
+        if self._custom_backups_dir is not None:
+            return self._custom_backups_dir
+        return settings.backups_dir
+
+    @backups_dir.setter
+    def backups_dir(self, value: Path) -> None:
+        self._custom_backups_dir = Path(value) if value is not None else None
 
     @property
     def progress(self) -> Dict[str, Any]:
@@ -614,4 +625,4 @@ class BackupManager:
         })
         return remaining
 
-backup_manager = BackupManager()
+backup_manager = ScopedManagerProxy("backup_manager")

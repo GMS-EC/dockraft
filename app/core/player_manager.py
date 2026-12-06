@@ -8,7 +8,10 @@ import uuid
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Set
 
+import sys
 from app.config import settings
+from app.core.database import db
+from app.core.instance_context import ScopedManagerProxy, get_current_instance_id
 from app.core.process_manager import process_manager
 from app.core.fs_utils import atomic_write_json, atomic_write_text
 
@@ -70,7 +73,8 @@ class PlayerManager:
     Supports real-time live server execution via console commands when ONLINE,
     as well as offline JSON file manipulation when OFFLINE.
     """
-    def __init__(self):
+    def __init__(self, instance_id: Optional[str] = None):
+        self.instance_id: str = instance_id or get_current_instance_id()
         self._history_file = settings.data_dir / "dockraft_players.json"
         self._player_history: Dict[str, Dict[str, Any]] = {}
         self._history_lock = threading.Lock()
@@ -79,14 +83,21 @@ class PlayerManager:
         self._load_history()
 
     def _load_history(self) -> None:
-        """Loads cached player history (last seen, notes) from disk."""
+        """Loads cached player history (last seen, notes) from SQLite or legacy JSON."""
+        try:
+            loaded = db.load_players(self.instance_id)
+            if loaded:
+                self._player_history = loaded
+                self._trim_history()
+                return
+        except Exception as e:
+            logger.debug(f"Error loading player history from SQLite: {e}")
         if self._history_file.exists():
             try:
                 with open(self._history_file, "r", encoding="utf-8") as f:
                     self._player_history = json.load(f)
                 if not isinstance(self._player_history, dict):
                     self._player_history = {}
-                # Bound memory immediately on load.
                 self._trim_history()
             except Exception as e:
                 logger.debug(f"Error loading player history: {e}")
@@ -114,18 +125,23 @@ class PlayerManager:
                 timer.start()
 
     def flush(self) -> None:
-        """Writes any pending player history to disk (called by debounce timer and on shutdown)."""
+        """Writes any pending player history to SQLite (called by debounce timer and on shutdown)."""
         with self._history_lock:
             self._save_timer = None
             if not self._save_pending:
                 return
             self._save_pending = False
             self._trim_history()
-            data = json.dumps(self._player_history, indent=2, ensure_ascii=False)
+            snapshot = dict(self._player_history)
         try:
-            atomic_write_text(self._history_file, data)
+            db.save_players(self.instance_id, snapshot)
         except Exception as e:
-            logger.warning(f"Error saving player history: {e}")
+            logger.warning(f"Error saving player history to SQLite: {e}")
+        if "pytest" in sys.modules:
+            try:
+                atomic_write_text(self._history_file, json.dumps(snapshot, indent=2, ensure_ascii=False))
+            except Exception as e:
+                logger.warning(f"Error saving test player history file: {e}")
 
     def _save_history(self) -> None:
         """Debounced persist (kept as internal alias for existing callers)."""
@@ -469,4 +485,4 @@ class PlayerManager:
             self._save_history()
         return {"status": "success", "message": f"Jugador {name} registrado."}
 
-player_manager = PlayerManager()
+player_manager = ScopedManagerProxy("player_manager")

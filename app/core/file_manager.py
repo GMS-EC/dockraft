@@ -8,16 +8,30 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 from fastapi import HTTPException, UploadFile
 from app.config import settings
+from app.core.database import db
 from app.core.fs_utils import PROTECTED_INTERNAL_FILES, atomic_write_text, safe_extract_zip
+from app.core.instance_context import ScopedManagerProxy, get_current_instance_id, get_current_user_ctx
+from app.core.server_properties import parse_properties_text
 
 class FileManager:
     PROTECTED_FILES = PROTECTED_INTERNAL_FILES
     _QUOTA_CACHE_TTL = 5.0
 
     def __init__(self):
-        self.base_dir = settings.data_dir
+        self._custom_base_dir: Optional[Path] = None
         self._cached_used_bytes: Optional[int] = None
         self._cache_ts: float = 0.0
+
+    @property
+    def base_dir(self) -> Path:
+        if self._custom_base_dir is not None:
+            return self._custom_base_dir
+        return settings.data_dir
+
+    @base_dir.setter
+    def base_dir(self, value: Path) -> None:
+        self._custom_base_dir = Path(value) if value is not None else None
+        self.invalidate_quota_cache()
 
     def invalidate_quota_cache(self, delta_bytes: Optional[int] = None) -> None:
         """Updates or invalidates the cached disk usage."""
@@ -179,9 +193,21 @@ class FileManager:
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to read file: {str(e)}")
 
+    def _effective_disk_limit_gb(self) -> float:
+        cfg_limit = float(settings.runtime_config.get("disk_limit_gb", 10.0) or 0)
+        if settings.multi_user:
+            user = get_current_user_ctx()
+            if user and user.get("role") != "admin":
+                inst = db.get_instance(get_current_instance_id())
+                if inst:
+                    inst_limit = float(inst.get("max_disk_gb", 0) or 0)
+                    if inst_limit > 0:
+                        return inst_limit if cfg_limit <= 0 else min(cfg_limit, inst_limit)
+        return cfg_limit
+
     def _check_disk_quota(self, extra_bytes: int = 0) -> None:
         """Verifies that adding extra_bytes does not exceed the configured disk quota."""
-        disk_limit_gb = float(settings.runtime_config.get("disk_limit_gb", 10.0) or 0)
+        disk_limit_gb = self._effective_disk_limit_gb()
         if disk_limit_gb <= 0:
             return
 
@@ -198,6 +224,21 @@ class FileManager:
     def write_file(self, relative_path: str, content: str) -> Dict[str, Any]:
         """Saves content to the target file."""
         target = self._resolve_safe_path(relative_path)
+        if settings.multi_user and target.resolve() == (self.base_dir.resolve() / "server.properties"):
+            user = get_current_user_ctx()
+            if user and user.get("role") != "admin":
+                inst = db.get_instance(get_current_instance_id())
+                existing_props = parse_properties_text(target.read_text(encoding="utf-8", errors="replace")) if target.exists() else {}
+                new_props = parse_properties_text(content)
+                locked_keys = ("server-port", "server-portv6", "server-udp-ports", "query.port", "rcon.port")
+                for k in locked_keys:
+                    old_v = existing_props.get(k, "").strip()
+                    new_v = new_props.get(k, "").strip()
+                    if k == "server-port" and inst and inst.get("mc_port"):
+                        if new_v and new_v != str(inst["mc_port"]):
+                            raise HTTPException(status_code=403, detail="El puerto del servidor es administrado por el administrador.")
+                    elif new_v != old_v:
+                        raise HTTPException(status_code=403, detail=f"La propiedad '{k}' está bloqueada por el administrador.")
         content_bytes = len(content.encode("utf-8"))
         old_size = target.stat().st_size if target.exists() else 0
         extra_bytes = max(0, content_bytes - old_size)
@@ -262,7 +303,7 @@ class FileManager:
             raise HTTPException(status_code=403, detail="Access denied: Cannot overwrite protected system file")
 
         old_size = dest_file.stat().st_size if dest_file.exists() else 0
-        disk_limit_gb = float(settings.runtime_config.get("disk_limit_gb", 10.0) or 0)
+        disk_limit_gb = self._effective_disk_limit_gb()
         limit_bytes = int(disk_limit_gb * 1024 * 1024 * 1024) if disk_limit_gb > 0 else 0
         base_used = max(0, self._get_used_bytes() - old_size)
 
@@ -515,4 +556,4 @@ class FileManager:
                 dest_zip.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail=f"Error al comprimir: {str(e)}")
 
-file_manager = FileManager()
+file_manager = ScopedManagerProxy("file_manager")

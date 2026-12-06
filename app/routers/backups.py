@@ -7,6 +7,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.config import settings
+from app.core.database import db
+from app.core.instance_context import get_current_instance_id, get_current_user_ctx
 from app.core.security import get_current_user
 from app.core.process_manager import process_manager
 from app.core.backup_manager import backup_manager
@@ -279,6 +281,15 @@ async def get_backup_config():
 
 @router.post("/api/backups/config", dependencies=[Depends(get_current_user)])
 async def save_backup_config(req: BackupConfigRequest):
+    if settings.multi_user and req.backup_max_count is not None:
+        user = get_current_user_ctx()
+        if user and user.get("role") != "admin":
+            inst = db.get_instance(get_current_instance_id())
+            if inst and int(req.backup_max_count) > int(inst.get("max_backups", 5)):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Máximo de respaldos asignado por el administrador: {inst.get('max_backups', 5)}.",
+                )
     update_data = {
         "backup_max_count": req.backup_max_count,
         "backup_scope": req.backup_scope or "full",

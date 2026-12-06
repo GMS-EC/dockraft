@@ -1535,3 +1535,261 @@ textarea.form-input:focus {
     scroll-behavior: auto !important;
   }
 }
+
+/* --- Multi-Instance & Admin UI --- */
+.instance-switcher-select {
+  margin-top: 4px;
+  background: rgba(13, 17, 23, 0.9);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  max-width: 190px;
+  cursor: pointer;
+}
+.user-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  font-size: 0.76rem;
+}
+.role-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(88, 166, 255, 0.14);
+  color: #58a6ff;
+  border: 1px solid rgba(88, 166, 255, 0.35);
+}
+.role-badge.role-admin {
+  background: rgba(210, 153, 34, 0.16);
+  color: #e3b341;
+  border-color: rgba(210, 153, 34, 0.4);
+}
+.role-badge.role-suspended {
+  background: rgba(248, 81, 73, 0.16);
+  color: #f85149;
+  border-color: rgba(248, 81, 73, 0.4);
+}
+.banner-address-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: rgba(56, 139, 253, 0.08);
+  border: 1px solid rgba(56, 139, 253, 0.28);
+  border-radius: 8px;
+  font-size: 0.84rem;
+}
+.banner-address-value {
+  font-family: 'JetBrains Mono', monospace;
+  color: #79c0ff;
+  font-weight: 600;
+}
+.btn-copy-address {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 139, 253, 0.4);
+  background: rgba(56, 139, 253, 0.16);
+  color: #e6edf3;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.banner-suspended-alert {
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  background: rgba(248, 81, 73, 0.12);
+  border: 1px solid rgba(248, 81, 73, 0.4);
+  border-radius: 8px;
+  color: #ffa198;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.admin-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.admin-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.admin-stat-card {
+  padding: 14px 16px;
+}
+.admin-stat-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.admin-stat-val {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.admin-table-wrap {
+  overflow-x: auto;
+}
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+.admin-table th, .admin-table td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+.admin-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+.btn-xs {
+  padding: 3px 8px;
+  font-size: 0.75rem;
+}
+
+/* --- Two-Level Crafty-Style Hub / Server Navigation --- */
+#app-shell[data-view-mode="hub"] #nav-server-group,
+#app-shell[data-view-mode="hub"] #server-overview-banner {
+  display: none !important;
+}
+#app-shell[data-view-mode="server"] #nav-hub-group {
+  display: none !important;
+}
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+@media (max-width: 1140px) {
+  .nav-group {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+  }
+}
+.nav-btn-back {
+  color: var(--accent-primary-hover) !important;
+  background-color: rgba(60, 163, 116, 0.08);
+  border: 1px solid rgba(60, 163, 116, 0.25) !important;
+  margin-bottom: 6px;
+}
+.nav-btn-back:hover {
+  background-color: rgba(60, 163, 116, 0.16) !important;
+}
+.hub-servers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 16px;
+}
+.hub-server-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.hub-server-card:hover {
+  border-color: rgba(60, 163, 116, 0.45);
+  transform: translateY(-1px);
+}
+.hub-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+.hub-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #6e7681;
+}
+.hub-status-dot.online {
+  background: #3fb950;
+  box-shadow: 0 0 8px rgba(63, 185, 80, 0.6);
+}
+.hub-status-dot.suspended {
+  background: #f85149;
+}
+.hub-card-title {
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hub-card-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.hub-owner-chip {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.role-badge.role-online {
+  background: rgba(63, 185, 80, 0.15);
+  color: #3fb950;
+  border-color: rgba(63, 185, 80, 0.35);
+}
+.hub-card-addr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border-color);
+  font-size: 0.8rem;
+}
+.hub-playit-addr {
+  font-family: var(--font-mono);
+  color: #79c0ff;
+}
+.hub-card-quotas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.hub-card-quotas span {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+}
+.hub-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}

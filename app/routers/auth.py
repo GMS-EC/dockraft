@@ -5,8 +5,9 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.core.security import (
+    authenticate_user,
     create_session_token,
-    verify_admin_credentials,
+    get_current_user_info,
     get_current_user,
     login_limiter,
     get_session_max_age,
@@ -17,6 +18,7 @@ from app.core.security import (
     get_all_tokens_from_request,
     get_client_ip,
 )
+from app.core.instance_context import get_current_instance_id
 from app.core.activity_manager import activity_manager
 
 router = APIRouter(tags=["auth"])
@@ -54,19 +56,27 @@ def clear_session_cookies(response: Response) -> None:
 
 
 @router.get("/api/auth/status")
-async def auth_status(user: bool = Depends(get_current_user)):
+async def auth_status(user: dict = Depends(get_current_user_info)):
     return {
         "auth_required": bool(settings.admin_password),
         "authenticated": True,
         "admin_user": getattr(settings, "admin_user", "admin"),
+        "user": {
+            "id": user.get("id"),
+            "username": user.get("username"),
+            "role": user.get("role", "admin"),
+        },
+        "multi_instance": True,
+        "multi_user": settings.multi_user,
+        "active_instance": get_current_instance_id(),
         "session_timeout_minutes": get_configured_session_timeout_minutes(),
     }
 
 
 @router.post("/api/auth/refresh")
-async def auth_refresh(request: Request, response: Response, user: bool = Depends(get_current_user)):
+async def auth_refresh(request: Request, response: Response, user: dict = Depends(get_current_user_info)):
     """Refreshes the active session token, revoking the previous token(s)."""
-    new_token = create_session_token()
+    new_token = create_session_token(user=user if settings.multi_user or user.get("role") != "admin" else None)
     for tok in get_all_tokens_from_request(request):
         revoke_token(tok)
         mark_token_refreshed(tok, new_token)
@@ -93,22 +103,31 @@ async def auth_login(req: LoginRequest, request: Request, response: Response):
             headers={"Retry-After": str(remaining)},
         )
 
-    # 2. Verify admin credentials (username + password; fail-closed if admin_password is empty)
-    if verify_admin_credentials(req.username, req.password):
+    # 2. Verify credentials (env admin or SQLite multi-user; fail-closed if admin_password is empty)
+    authed_user = authenticate_user(req.username, req.password)
+    if authed_user:
         login_limiter.record_success(client_ip)
-        token = create_session_token()
+        token = create_session_token(user=authed_user if settings.multi_user or authed_user.get("role") != "admin" else None)
         set_session_cookies(response, token, max_age)
         try:
             activity_manager.log(
                 "security",
                 "Inicio de sesión exitoso",
-                f"Usuario '{req.username or 'admin'}' conectado (IP: {client_ip})",
-                user=req.username or "admin",
+                f"Usuario '{authed_user.get('username') or req.username or 'admin'}' conectado (IP: {client_ip})",
+                user=authed_user.get("username") or req.username or "admin",
                 status="success",
             )
         except Exception:
             pass
-        return {"status": "success", "session_timeout_minutes": get_configured_session_timeout_minutes()}
+        return {
+            "status": "success",
+            "user": {
+                "id": authed_user.get("id"),
+                "username": authed_user.get("username"),
+                "role": authed_user.get("role", "admin"),
+            },
+            "session_timeout_minutes": get_configured_session_timeout_minutes(),
+        }
 
     # 4. Record failed attempt and check if threshold reached
     remaining_attempts, cooldown = login_limiter.record_failure(client_ip)
