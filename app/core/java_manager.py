@@ -134,8 +134,8 @@ class JavaManager:
         return 25
 
     @classmethod
-    def get_java_for_major(cls, min_major: int) -> Optional[str]:
-        """Returns the path to an installed Java runtime whose major version is >= min_major."""
+    def _collect_available_runtimes(cls) -> List[tuple[int, str]]:
+        """Collects (major_version, binary_path) pairs for all installed Java runtimes."""
         candidates = {
             17: Path("/opt/java/java-17/bin/java"),
             21: Path("/opt/java/java-21/bin/java"),
@@ -157,6 +157,17 @@ class JavaManager:
                 if norm not in seen_paths:
                     available.append((v, str(path)))
                     seen_paths.add(norm)
+        return available
+
+    @classmethod
+    def get_java_for_major(cls, min_major: int, exact: bool = False) -> Optional[str]:
+        """Returns the path to an installed Java runtime matching exact major or >= min_major."""
+        available = cls._collect_available_runtimes()
+        if exact:
+            exact_matches = [item for item in available if item[0] == min_major]
+            if exact_matches:
+                return exact_matches[0][1]
+            return None
 
         matching = sorted((item for item in available if item[0] >= min_major), key=lambda x: x[0])
         if matching:
@@ -164,21 +175,15 @@ class JavaManager:
         return None
 
     @classmethod
+    def get_available_java_majors(cls) -> List[int]:
+        """Returns sorted distinct Java major versions installed on this host/container."""
+        majors = sorted({v for v, _ in cls._collect_available_runtimes()})
+        return majors or [21]
+
+    @classmethod
     def get_max_available_java_major(cls) -> int:
         """Returns the highest Java major version detected on this host/container."""
-        best = 0
-        for ver, path_obj in (
-            (17, Path("/opt/java/java-17/bin/java")),
-            (21, Path("/opt/java/java-21/bin/java")),
-            (25, Path("/opt/java/java-25/bin/java")),
-        ):
-            if path_obj.exists():
-                best = max(best, ver)
-        for rt in cls.detect_runtimes():
-            v = rt.get("version")
-            if isinstance(v, int):
-                best = max(best, v)
-        return best or 21
+        return max(cls.get_available_java_majors())
 
     @classmethod
     def get_best_java_path(cls, minecraft_version: str) -> str:

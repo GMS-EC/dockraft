@@ -861,26 +861,40 @@ class ProcessManager:
 
                 await modpack_manager.auto_heal_missing_server_dependencies(log_cb=_log_heal)
 
-                min_java = await asyncio.to_thread(
-                    modpack_manager.detect_required_java_major, settings.data_dir / "mods"
+                avail_majors = await asyncio.to_thread(JavaManager.get_available_java_majors)
+                mc_ver_cfg = str(cfg.get("server_version") or "").strip()
+                pref_java = JavaManager.get_recommended_java(mc_ver_cfg) if mc_ver_cfg else 21
+                target_java = await asyncio.to_thread(
+                    modpack_manager.select_compatible_java_major,
+                    settings.data_dir / "mods",
+                    avail_majors,
+                    pref_java,
                 )
-                if min_java:
+                if target_java:
                     cur_java = str(cfg.get("java_path") or "java").strip()
                     cur_java_ver = await asyncio.to_thread(JavaManager.get_java_version, cur_java)
-                    if cur_java_ver is None or cur_java_ver < min_java:
-                        better_java = await asyncio.to_thread(JavaManager.get_java_for_major, min_java)
+                    cur_ok = cur_java_ver is not None and await asyncio.to_thread(
+                        modpack_manager.is_java_major_compatible_with_mods,
+                        settings.data_dir / "mods",
+                        cur_java_ver,
+                    )
+                    if not cur_ok and cur_java_ver != target_java:
+                        better_java = await asyncio.to_thread(JavaManager.get_java_for_major, target_java, True)
                         if better_java:
                             settings.save_runtime_config({"java_path": better_java})
                             cfg = settings.runtime_config
                             await _log_heal(
-                                f"[Dockraft] Mod(s) en mods/ requieren Java >= {min_java} "
+                                f"[Dockraft] Mods activos requieren Java {target_java} "
                                 f"(actual: {cur_java_ver or '?'}). Cambiando runtime automáticamente a {better_java}."
                             )
-                        else:
-                            await _log_heal(
-                                f"[Dockraft] ADVERTENCIA: Mod(s) en mods/ requieren Java >= {min_java}, "
-                                f"pero no se encontró un runtime compatible instalado."
-                            )
+                else:
+                    min_java = await asyncio.to_thread(
+                        modpack_manager.detect_required_java_major, settings.data_dir / "mods"
+                    )
+                    if min_java:
+                        await _log_heal(
+                            f"[Dockraft] ADVERTENCIA: No se encontró un runtime Java compatible en el sistema para los mods instalados."
+                        )
             except Exception as heal_exc:
                 logger.warning("[ProcessManager] Auto-heal mod dependencies warning: %s", heal_exc)
 

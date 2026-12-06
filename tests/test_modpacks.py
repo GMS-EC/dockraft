@@ -1277,7 +1277,20 @@ async def test_nested_java_constraint_and_asymmetricbattles_auto_heal(tmp_path):
     mods_dir = tmp_path / "mods"
     mods_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Nested JAR inside c2me declaring java >= 25
+    # 1a. Real-world COBBLEVERSE case: Cobblemon pins exact java="21", while c2me includes an
+    # optional nested JAR (c2me-opts-natives-math) wanting java>=25 without c2me depending on it.
+    # Compatible solver MUST select Java 21 (NOT Java 25)!
+    cobblemon_jar = mods_dir / "Cobblemon-fabric-1.8.4.jar"
+    with zipfile.ZipFile(cobblemon_jar, "w") as czf:
+        czf.writestr(
+            "fabric.mod.json",
+            json.dumps({
+                "id": "cobblemon",
+                "version": "1.8.4+1.21.1",
+                "depends": {"fabricloader": ">=0.17.2", "minecraft": "1.21.1", "java": "21"},
+            }),
+        )
+
     nested_buf = io.BytesIO()
     with zipfile.ZipFile(nested_buf, "w") as nzf:
         nzf.writestr(
@@ -1288,6 +1301,10 @@ async def test_nested_java_constraint_and_asymmetricbattles_auto_heal(tmp_path):
                 "depends": {"java": ">=25"},
             }),
         )
+    base_buf = io.BytesIO()
+    with zipfile.ZipFile(base_buf, "w") as bzf:
+        bzf.writestr("fabric.mod.json", json.dumps({"id": "c2me-base", "version": "0.4.0"}))
+
     c2me_jar = mods_dir / "c2me-fabric-0.4.0.jar"
     with zipfile.ZipFile(c2me_jar, "w") as zf:
         zf.writestr(
@@ -1295,12 +1312,36 @@ async def test_nested_java_constraint_and_asymmetricbattles_auto_heal(tmp_path):
             json.dumps({
                 "id": "c2me",
                 "version": "0.4.0",
+                "depends": {"java": ">=21", "c2me-base": "*"},
+                "jars": [
+                    {"file": "META-INF/jars/c2me-base.jar"},
+                    {"file": "META-INF/jars/c2me-opts-natives-math.jar"},
+                ],
+            }),
+        )
+        zf.writestr("META-INF/jars/c2me-base.jar", base_buf.getvalue())
+        zf.writestr("META-INF/jars/c2me-opts-natives-math.jar", nested_buf.getvalue())
+
+    assert ModpackManager.select_compatible_java_major(mods_dir, [17, 21, 25], preferred_major=21) == 21
+    assert ModpackManager.is_java_major_compatible_with_mods(mods_dir, 21) is True
+    assert ModpackManager.is_java_major_compatible_with_mods(mods_dir, 25) is False
+
+    # 1b. When a root mod actually depends on a >=25 nested JAR (without exact-21 conflict), Java 25 IS chosen
+    strict_dir = tmp_path / "mods_strict_25"
+    strict_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(strict_dir / "strict-nested.jar", "w") as szf:
+        szf.writestr(
+            "fabric.mod.json",
+            json.dumps({
+                "id": "strictmod",
+                "version": "1.0.0",
+                "depends": {"c2me-opts-natives-math": "*"},
                 "jars": [{"file": "META-INF/jars/c2me-opts-natives-math.jar"}],
             }),
         )
-        zf.writestr("META-INF/jars/c2me-opts-natives-math.jar", nested_buf.getvalue())
-
-    assert ModpackManager.detect_required_java_major(mods_dir) == 25
+        szf.writestr("META-INF/jars/c2me-opts-natives-math.jar", nested_buf.getvalue())
+    assert ModpackManager.detect_required_java_major(strict_dir) == 25
+    assert ModpackManager.select_compatible_java_major(strict_dir, [17, 21, 25], preferred_major=21) == 25
 
     # 2. Mod depending on asymmetricbattles whose Modrinth slug is asymmetric-battles-api (via project_id)
     raid_jar = mods_dir / "cobblemonraiddens-0.14.4.jar"

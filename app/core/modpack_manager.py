@@ -894,7 +894,7 @@ class ModpackManager:
         mod_constraints: Dict[str, Any] = {}
         loader_constraints: Dict[str, Any] = {}
         conflicts: Dict[str, Any] = {}
-        required_java: Optional[int] = None
+        required_java_constraints: List[Any] = []
         environment = "*"
 
         def _record_provided(mid: str, ver: str = "", aliases: Optional[List[Any]] = None) -> None:
@@ -909,39 +909,37 @@ class ModpackManager:
                     if ver:
                         provided_versions[ps.lower()] = ver
 
-        def _process_fabric_dict(fmj: Dict[str, Any], is_root: bool) -> str:
-            nonlocal required_java
+        def _collect_fabric_deps(fmj: Dict[str, Any]) -> Tuple[set, Dict[str, Any], Dict[str, Any], List[Any], Dict[str, Any]]:
+            req_set: set = set()
+            m_cons: Dict[str, Any] = {}
+            l_cons: Dict[str, Any] = {}
+            j_cons: List[Any] = []
+            c_map: Dict[str, Any] = {}
             env = str(fmj.get("environment") or "*").strip().lower()
-            mid = str(fmj.get("id") or "").strip()
-            ver = str(fmj.get("version") or "").strip()
-            _record_provided(mid, ver, fmj.get("provides") or [])
-            if env != "client":
-                deps = fmj.get("depends")
-                if isinstance(deps, dict):
-                    for dep_k, dep_val in deps.items():
-                        dk = str(dep_k or "").strip()
-                        dl = dk.lower()
-                        if not dk:
-                            continue
-                        if dl == "java":
-                            jmin = cls._extract_min_java_major(dep_val)
-                            if jmin and (required_java is None or jmin > required_java):
-                                required_java = jmin
-                        elif dl in cls.LOADER_CONSTRAINT_KEYS:
-                            loader_constraints[dl] = dep_val
-                        elif dk not in cls.BUILTIN_LOADER_MOD_IDS and dl not in cls.BUILTIN_LOADER_MOD_IDS:
-                            required.add(dk)
-                            mod_constraints[dk] = dep_val
-                for c_key in ("breaks", "conflicts"):
-                    c_dict = fmj.get(c_key)
-                    if isinstance(c_dict, dict):
-                        for ck, cv in c_dict.items():
-                            cks = str(ck or "").strip()
-                            if cks:
-                                conflicts[cks.lower()] = cv
-            if is_root:
-                return env
-            return env
+            if env == "client":
+                return req_set, m_cons, l_cons, j_cons, c_map
+            deps = fmj.get("depends")
+            if isinstance(deps, dict):
+                for dep_k, dep_val in deps.items():
+                    dk = str(dep_k or "").strip()
+                    dl = dk.lower()
+                    if not dk:
+                        continue
+                    if dl == "java":
+                        j_cons.append(dep_val)
+                    elif dl in cls.LOADER_CONSTRAINT_KEYS:
+                        l_cons[dl] = dep_val
+                    elif dk not in cls.BUILTIN_LOADER_MOD_IDS and dl not in cls.BUILTIN_LOADER_MOD_IDS:
+                        req_set.add(dk)
+                        m_cons[dk] = dep_val
+            for c_key in ("breaks", "conflicts"):
+                c_dict = fmj.get(c_key)
+                if isinstance(c_dict, dict):
+                    for ck, cv in c_dict.items():
+                        cks = str(ck or "").strip()
+                        if cks:
+                            c_map[cks.lower()] = cv
+            return req_set, m_cons, l_cons, j_cons, c_map
 
         try:
             with zipfile.ZipFile(jar_path, "r") as zf:
@@ -950,7 +948,21 @@ class ModpackManager:
                     raw = zf.read("fabric.mod.json").decode("utf-8", errors="replace")
                     fmj = json.loads(raw, strict=False)
                     if isinstance(fmj, dict):
-                        environment = _process_fabric_dict(fmj, is_root=True)
+                        environment = str(fmj.get("environment") or "*").strip().lower()
+                        _record_provided(
+                            str(fmj.get("id") or "").strip(),
+                            str(fmj.get("version") or "").strip(),
+                            fmj.get("provides") or [],
+                        )
+                        r_req, r_mc, r_lc, r_jc, r_cm = _collect_fabric_deps(fmj)
+                        required.update(r_req)
+                        mod_constraints.update(r_mc)
+                        loader_constraints.update(r_lc)
+                        required_java_constraints.extend(r_jc)
+                        conflicts.update(r_cm)
+
+                        # Nested JARs are optional unless depended on by root (e.g. c2me-opts-natives-math)
+                        nested_entries: List[Tuple[set, Dict[str, Any]]] = []
                         for j in (fmj.get("jars") or []):
                             jfile = j.get("file") if isinstance(j, dict) else None
                             if jfile and jfile in names:
@@ -962,9 +974,41 @@ class ModpackManager:
                                                 strict=False,
                                             )
                                             if isinstance(nfmj, dict):
-                                                _process_fabric_dict(nfmj, is_root=False)
+                                                n_ids: set = set()
+                                                nmid = str(nfmj.get("id") or "").strip()
+                                                nver = str(nfmj.get("version") or "").strip()
+                                                _record_provided(nmid, nver, nfmj.get("provides") or [])
+                                                if nmid:
+                                                    n_ids.add(nmid.lower())
+                                                    n_ids.add(nmid.lower().replace("-", "_"))
+                                                for np in (nfmj.get("provides") or []):
+                                                    nps = str(np.get("id") if isinstance(np, dict) else np or "").strip()
+                                                    if nps:
+                                                        n_ids.add(nps.lower())
+                                                        n_ids.add(nps.lower().replace("-", "_"))
+                                                nested_entries.append((n_ids, nfmj))
                                 except Exception:
                                     pass
+
+                        if environment != "client" and nested_entries:
+                            for _ in range(len(nested_entries)):
+                                req_norm = {r.lower() for r in required} | {r.lower().replace("-", "_") for r in required}
+                                changed = False
+                                remaining: List[Tuple[set, Dict[str, Any]]] = []
+                                for n_ids, nfmj in nested_entries:
+                                    if n_ids & req_norm:
+                                        nr, nmc, nlc, njc, ncm = _collect_fabric_deps(nfmj)
+                                        required.update(nr)
+                                        mod_constraints.update(nmc)
+                                        loader_constraints.update(nlc)
+                                        required_java_constraints.extend(njc)
+                                        conflicts.update(ncm)
+                                        changed = True
+                                    else:
+                                        remaining.append((n_ids, nfmj))
+                                nested_entries = remaining
+                                if not changed:
+                                    break
                 elif "quilt.mod.json" in names:
                     raw = zf.read("quilt.mod.json").decode("utf-8", errors="replace")
                     qmj = json.loads(raw, strict=False)
@@ -983,9 +1027,7 @@ class ModpackManager:
                                 continue
                             dl = did.lower()
                             if dl == "java":
-                                jmin = cls._extract_min_java_major(dver)
-                                if jmin and (required_java is None or jmin > required_java):
-                                    required_java = jmin
+                                required_java_constraints.append(dver)
                             elif dl in cls.LOADER_CONSTRAINT_KEYS:
                                 loader_constraints[dl] = dver
                             elif did not in cls.BUILTIN_LOADER_MOD_IDS and dl not in cls.BUILTIN_LOADER_MOD_IDS:
@@ -1029,9 +1071,7 @@ class ModpackManager:
                                                 conflicts[dl] = vrange or "*"
                                                 continue
                                             if dl == "java":
-                                                jmin = cls._extract_min_java_major(vrange)
-                                                if jmin and (required_java is None or jmin > required_java):
-                                                    required_java = jmin
+                                                required_java_constraints.append(vrange)
                                                 continue
                                             if dl in cls.LOADER_CONSTRAINT_KEYS:
                                                 loader_constraints[dl] = vrange
@@ -1051,6 +1091,12 @@ class ModpackManager:
         except Exception:
             pass
 
+        required_java: Optional[int] = None
+        for jc in required_java_constraints:
+            jmin = cls._extract_min_java_major(jc)
+            if jmin and (required_java is None or jmin > required_java):
+                required_java = jmin
+
         # Remove self-provided IDs from required (e.g. outer mod depending on its own nested jar)
         prov_norm = {p.lower().replace("-", "_") for p in provided}
         filtered_req = {
@@ -1064,13 +1110,60 @@ class ModpackManager:
             "required_mod_constraints": {k: v for k, v in mod_constraints.items() if k in filtered_req},
             "required_loader_constraints": loader_constraints,
             "required_java": required_java,
+            "required_java_constraints": required_java_constraints,
             "conflicts": conflicts,
             "environment": environment,
         }
 
     @classmethod
+    def collect_java_constraints(cls, mods_dir: Path) -> List[Any]:
+        """Collects all mandatory Java version constraints across enabled .jar mods."""
+        if not mods_dir.is_dir():
+            return []
+        constraints: List[Any] = []
+        for jar in mods_dir.iterdir():
+            if not jar.is_file() or not jar.name.lower().endswith(".jar"):
+                continue
+            meta = cls._inspect_mod_jar_metadata(jar)
+            for jc in (meta.get("required_java_constraints") or []):
+                constraints.append(jc)
+        return constraints
+
+    @classmethod
+    def is_java_major_compatible_with_mods(cls, mods_dir: Path, java_major: int) -> bool:
+        """Returns True if java_major satisfies every mandatory Java constraint in mods_dir."""
+        constraints = cls.collect_java_constraints(mods_dir)
+        return all(cls._version_satisfies(str(java_major), jc) for jc in constraints)
+
+    @classmethod
+    def select_compatible_java_major(
+        cls,
+        mods_dir: Path,
+        available_majors: List[int],
+        preferred_major: Optional[int] = None,
+    ) -> Optional[int]:
+        """Selects an available Java major satisfying all active mods (respecting exact/upper bounds like Java 21)."""
+        constraints = cls.collect_java_constraints(mods_dir)
+        if not available_majors:
+            return preferred_major
+        compat = [
+            m for m in sorted(set(available_majors))
+            if all(cls._version_satisfies(str(m), jc) for jc in constraints)
+        ]
+        if not compat:
+            return None
+        if preferred_major in compat:
+            return preferred_major
+        # Prefer closest major >= preferred_major, otherwise highest compatible
+        if preferred_major is not None:
+            above = [m for m in compat if m >= preferred_major]
+            if above:
+                return above[0]
+        return compat[-1]
+
+    @classmethod
     def detect_required_java_major(cls, mods_dir: Path) -> Optional[int]:
-        """Scans enabled .jar files in mods_dir (including nested JARs) and returns max required Java major."""
+        """Scans enabled .jar files in mods_dir and returns max mandatory required Java major."""
         if not mods_dir.is_dir():
             return None
         highest: Optional[int] = None
@@ -1237,14 +1330,23 @@ class ModpackManager:
         loader_type: str,
         loader_version: Optional[str] = None,
         max_java_major: Optional[int] = None,
+        available_java_majors: Optional[List[int]] = None,
     ) -> Tuple[bool, str]:
         """Validates a mod JAR's metadata against server environment, Java version, and loader version."""
         if meta.get("environment") == "client":
             return False, "mod exclusivo de cliente"
 
-        rj = meta.get("required_java")
-        if isinstance(rj, int) and max_java_major is not None and rj > max_java_major:
-            return False, f"requiere Java >= {rj} (máximo disponible: Java {max_java_major})"
+        jcons = meta.get("required_java_constraints") or []
+        if jcons:
+            majors = available_java_majors
+            if majors is None and max_java_major is not None:
+                majors = sorted({m for m in (17, 21, 25, max_java_major) if m <= max_java_major})
+            if majors and not any(all(cls._version_satisfies(str(m), jc) for jc in jcons) for m in majors):
+                return False, f"requiere Java {', '.join(str(c) for c in jcons)} (disponible: {majors})"
+        else:
+            rj = meta.get("required_java")
+            if isinstance(rj, int) and max_java_major is not None and rj > max_java_major:
+                return False, f"requiere Java >= {rj} (máximo disponible: Java {max_java_major})"
 
         ldr = str(loader_type or "").lower().strip()
         if loader_version:
@@ -1805,12 +1907,16 @@ class ModpackManager:
             target_root=settings.data_dir, loader=loader_type, mc_version=mc_version
         )
 
-        # Ensure Java runtime satisfies mod-level constraints (e.g. c2me requiring Java >= 25)
-        mods_min_java = await asyncio.to_thread(self.detect_required_java_major, settings.data_dir / "mods")
-        if mods_min_java:
+        # Ensure Java runtime satisfies ALL active mods (respecting exact bounds like Cobblemon Java 21)
+        avail_majors = await asyncio.to_thread(JavaManager.get_available_java_majors)
+        pref_java = JavaManager.get_recommended_java(mc_version)
+        target_java = await asyncio.to_thread(
+            self.select_compatible_java_major, settings.data_dir / "mods", avail_majors, pref_java
+        )
+        if target_java:
             cur_java_ver = await asyncio.to_thread(JavaManager.get_java_version, resolved_java or "java")
-            if cur_java_ver is None or cur_java_ver < mods_min_java:
-                better_java = await asyncio.to_thread(JavaManager.get_java_for_major, mods_min_java)
+            if cur_java_ver != target_java:
+                better_java = await asyncio.to_thread(JavaManager.get_java_for_major, target_java, True)
                 if better_java:
                     resolved_java = better_java
                     settings.save_runtime_config({"java_path": resolved_java})
@@ -2843,15 +2949,19 @@ class ModpackManager:
                             "sha512": self._compute_file_sha512(item),
                         })
 
-            # 2. Recompute Java runtime (considering both MC version and mod-level Java constraints like Java 25)
+            # 2. Recompute Java runtime (respecting MC version and ALL mod-level Java bounds like Java 21 / 25)
             resolved_java = old_cfg.get("java_path") or "java"
             if target_mc != old_mc or resolved_java == "java":
                 resolved_java = await asyncio.to_thread(JavaManager.get_best_java_path, target_mc)
-            mods_min_java = await asyncio.to_thread(self.detect_required_java_major, staged_mods_dir)
-            if mods_min_java:
+            avail_majors = await asyncio.to_thread(JavaManager.get_available_java_majors)
+            pref_java = JavaManager.get_recommended_java(target_mc)
+            target_java = await asyncio.to_thread(
+                self.select_compatible_java_major, staged_mods_dir, avail_majors, pref_java
+            )
+            if target_java:
                 cur_jver = await asyncio.to_thread(JavaManager.get_java_version, resolved_java or "java")
-                if cur_jver is None or cur_jver < mods_min_java:
-                    better_java = await asyncio.to_thread(JavaManager.get_java_for_major, mods_min_java)
+                if cur_jver != target_java:
+                    better_java = await asyncio.to_thread(JavaManager.get_java_for_major, target_java, True)
                     if better_java:
                         resolved_java = better_java
 
@@ -3744,11 +3854,14 @@ class ModpackManager:
                     })
                     manifest["managed_files"] = mfiles
 
-            if highest_req_java:
+            avail_majors = JavaManager.get_available_java_majors()
+            pref_java = JavaManager.get_recommended_java(str(settings.runtime_config.get("server_version") or ""))
+            target_java = self.select_compatible_java_major(mods_dir, avail_majors, preferred_major=pref_java)
+            if target_java:
                 cur_java = str(settings.runtime_config.get("java_path") or "java").strip()
                 cur_jver = JavaManager.get_java_version(cur_java)
-                if cur_jver is None or cur_jver < highest_req_java:
-                    better_java = JavaManager.get_java_for_major(highest_req_java)
+                if cur_jver != target_java:
+                    better_java = JavaManager.get_java_for_major(target_java, exact=True)
                     if better_java:
                         settings.save_runtime_config({"java_path": better_java})
 
