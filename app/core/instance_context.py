@@ -64,10 +64,12 @@ def run_in_thread_with_context(
 
 class ScopedManagerProxy:
     """
-    Transparent proxy that routes attribute reads/writes/deletes to the active
-    InstanceRuntime's manager based on current_instance_id ContextVar.
-    Supports unittest.mock.patch cleanly.
+    Transparent proxy that routes attribute reads/writes/deletes and __dict__
+    to the active InstanceRuntime's manager based on current_instance_id ContextVar.
+    Supports pytest monkeypatch and unittest.mock.patch cleanly across Python 3.10-3.14.
     """
+
+    __slots__ = ("_attr_name",)
 
     def __init__(self, attr_name: str):
         object.__setattr__(self, "_attr_name", attr_name)
@@ -76,6 +78,10 @@ class ScopedManagerProxy:
         from app.core.instance_registry import instance_registry
         runtime = instance_registry.get_current()
         return getattr(runtime, object.__getattribute__(self, "_attr_name"))
+
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._get_target().__dict__
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._get_target(), name)

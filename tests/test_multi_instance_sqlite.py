@@ -444,3 +444,24 @@ def test_v181_full_upgrade_migration_preserves_running_server_specs(tmp_path: Pa
         assert (data_dir / "dockraft_config.json").is_file()
     finally:
         db.rebind(orig_db)
+
+
+def test_scoped_manager_proxy_dict_preserves_attributes_on_monkeypatch_undo():
+    from app.core.downloader import downloader
+    from app.core.plugin_manager import plugin_manager
+    from app.core.process_manager import process_manager
+
+    assert "process" in process_manager.__dict__
+    assert "active_download" in downloader.__dict__
+    assert "plugins_dir" in plugin_manager.__dict__
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(process_manager, "process", "fake-proc")
+    mp.setattr(downloader, "active_download", {"status": "downloading"})
+    mp.setattr(plugin_manager, "plugins_dir", Path("fake-plugins"))
+    assert process_manager.process == "fake-proc"
+    mp.undo()
+
+    assert hasattr(process_manager, "process")
+    assert hasattr(downloader, "active_download")
+    assert hasattr(plugin_manager, "plugins_dir")
