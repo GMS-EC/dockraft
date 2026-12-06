@@ -1601,12 +1601,16 @@ async def update_installed_mods_endpoint(req: UpdateInstalledModsRequest):
                 await asyncio.sleep(1.5)
                 await process_manager.start_server()
 
+            skipped_list = res.get("skipped_incompatible") or []
+            detail_txt = f"¡{res['count']} mod(s) actualizados correctamente!"
+            if skipped_list:
+                detail_txt += f" ({len(skipped_list)} omitido(s) por incompatibilidad: {skipped_list[0]})"
             _set_install_stage(
                 downloader,
                 "completed",
                 percent=100,
                 filename="mods",
-                detail=f"¡{res['count']} mod(s) actualizados correctamente!",
+                detail=detail_txt,
             )
         except Exception as ex:
             logger.error("[Mods] Mods update error: %s", ex)

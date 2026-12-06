@@ -134,6 +134,53 @@ class JavaManager:
         return 25
 
     @classmethod
+    def get_java_for_major(cls, min_major: int) -> Optional[str]:
+        """Returns the path to an installed Java runtime whose major version is >= min_major."""
+        candidates = {
+            17: Path("/opt/java/java-17/bin/java"),
+            21: Path("/opt/java/java-21/bin/java"),
+            25: Path("/opt/java/java-25/bin/java"),
+        }
+        available: List[tuple[int, str]] = []
+        seen_paths: set = set()
+        for ver in sorted(candidates.keys()):
+            p = candidates[ver]
+            if p.exists():
+                available.append((ver, str(p)))
+                seen_paths.add(str(p.resolve()).lower())
+
+        for rt in cls.detect_runtimes():
+            v = rt.get("version")
+            path = rt.get("path")
+            if isinstance(v, int) and path:
+                norm = str(Path(path).resolve()).lower() if Path(path).exists() else str(path).lower()
+                if norm not in seen_paths:
+                    available.append((v, str(path)))
+                    seen_paths.add(norm)
+
+        matching = sorted((item for item in available if item[0] >= min_major), key=lambda x: x[0])
+        if matching:
+            return matching[0][1]
+        return None
+
+    @classmethod
+    def get_max_available_java_major(cls) -> int:
+        """Returns the highest Java major version detected on this host/container."""
+        best = 0
+        for ver, path_obj in (
+            (17, Path("/opt/java/java-17/bin/java")),
+            (21, Path("/opt/java/java-21/bin/java")),
+            (25, Path("/opt/java/java-25/bin/java")),
+        ):
+            if path_obj.exists():
+                best = max(best, ver)
+        for rt in cls.detect_runtimes():
+            v = rt.get("version")
+            if isinstance(v, int):
+                best = max(best, v)
+        return best or 21
+
+    @classmethod
     def get_best_java_path(cls, minecraft_version: str) -> str:
         """
         Returns the path to the best installed Java binary matching the Minecraft version.

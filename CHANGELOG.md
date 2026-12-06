@@ -5,6 +5,17 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [1.8.1] - 2026-12-06
+
+### Corregido (Fixed)
+- **Validación de Compatibilidad, Dependencias Modrinth y Java en Actualizaciones de Mods/Modpacks (`app/core/modpack_manager.py`, `app/core/java_manager.py`, `app/core/process_manager.py`, `app/routers/installer.py`, `tests/test_modpacks.py`):**
+  - Inspección profunda de metadatos incluyendo JARs anidados (`META-INF/jars/*.jar`), restricciones de versión (`fabricloader`, `quilt_loader`, `forge`, `neoforge`), versión mínima de Java (`>= 25`) y conflictos (`breaks`/`conflicts`).
+  - Cambio automático del runtime de Java al requerido por los mods activos (`JavaManager.get_java_for_major()` / `detect_required_java_major()`) al instalar o actualizar modpacks/mods y antes de cada arranque en `ProcessManager.start_server()`.
+  - Validación previa en `stage_mods_update()` que pre-descarga dependencias obligatorias nuevas, previene duplicados por `mod_id` y omite actualizaciones que rompan el loader, Java disponible o conflictos antes de detener o modificar el servidor (reportando los motivos omitidos).
+  - Auto-reparación de dependencias en 2 pasadas (`auto_heal_missing_server_dependencies()`): consulta primero los `project_id` requeridos mediante los hashes SHA-512 en `/v2/version_files` (resolviendo casos donde el slug difiere del `mod_id`, como `asymmetricbattles` → `asymmetric-battles-api`) y amplía variantes de búsqueda para IDs restantes.
+
+---
+
 ## [1.8.0] - 2026-11-19
 
 ### Añadido (Added)

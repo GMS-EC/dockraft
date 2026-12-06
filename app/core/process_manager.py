@@ -860,6 +860,27 @@ class ProcessManager:
                     await self.broadcast_message({"type": "log", "data": msg})
 
                 await modpack_manager.auto_heal_missing_server_dependencies(log_cb=_log_heal)
+
+                min_java = await asyncio.to_thread(
+                    modpack_manager.detect_required_java_major, settings.data_dir / "mods"
+                )
+                if min_java:
+                    cur_java = str(cfg.get("java_path") or "java").strip()
+                    cur_java_ver = await asyncio.to_thread(JavaManager.get_java_version, cur_java)
+                    if cur_java_ver is None or cur_java_ver < min_java:
+                        better_java = await asyncio.to_thread(JavaManager.get_java_for_major, min_java)
+                        if better_java:
+                            settings.save_runtime_config({"java_path": better_java})
+                            cfg = settings.runtime_config
+                            await _log_heal(
+                                f"[Dockraft] Mod(s) en mods/ requieren Java >= {min_java} "
+                                f"(actual: {cur_java_ver or '?'}). Cambiando runtime automáticamente a {better_java}."
+                            )
+                        else:
+                            await _log_heal(
+                                f"[Dockraft] ADVERTENCIA: Mod(s) en mods/ requieren Java >= {min_java}, "
+                                f"pero no se encontró un runtime compatible instalado."
+                            )
             except Exception as heal_exc:
                 logger.warning("[ProcessManager] Auto-heal mod dependencies warning: %s", heal_exc)
 

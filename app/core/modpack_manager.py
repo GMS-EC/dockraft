@@ -707,12 +707,242 @@ class ModpackManager:
         "fml",
     }
 
+    LOADER_CONSTRAINT_KEYS = {
+        "fabricloader": "fabric",
+        "fabric-loader": "fabric",
+        "quilt_loader": "quilt",
+        "quilt-loader": "quilt",
+        "forge": "forge",
+        "neoforge": "neoforge",
+    }
+
+    @staticmethod
+    def _parse_version_tuple(version_str: Any) -> Tuple[int, ...]:
+        """Extracts leading numeric SemVer tuple from version strings like '0.20.1+1.21.1'."""
+        raw = str(version_str or "").strip()
+        if not raw:
+            return (0,)
+        # Strip build metadata (+...) and pre-release (-alpha...) before numeric parse
+        core = raw.split("+", 1)[0].split("-", 1)[0]
+        nums = [int(p) for p in re.findall(r"\d+", core)]
+        return tuple(nums) if nums else (0,)
+
+    @classmethod
+    def _cmp_versions(cls, a: str, b: str) -> int:
+        ta = cls._parse_version_tuple(a)
+        tb = cls._parse_version_tuple(b)
+        length = max(len(ta), len(tb))
+        pa = ta + (0,) * (length - len(ta))
+        pb = tb + (0,) * (length - len(tb))
+        return -1 if pa < pb else (1 if pa > pb else 0)
+
+    @classmethod
+    def _version_satisfies_clause(cls, actual: str, clause: str) -> bool:
+        c = str(clause or "").strip()
+        if not c or c in ("*", "x", "X"):
+            return True
+        # Maven/Forge bracket ranges: [1.5.0,) or [1.4.0,2.0.0)
+        m_range = re.match(r"^([\[\(])\s*([^,]*)\s*,\s*([^\]\)]*)\s*([\]\)])$", c)
+        if m_range:
+            open_br, low, high, close_br = m_range.groups()
+            if low.strip():
+                cmp_low = cls._cmp_versions(actual, low.strip())
+                if open_br == "[" and cmp_low < 0:
+                    return False
+                if open_br == "(" and cmp_low <= 0:
+                    return False
+            if high.strip():
+                cmp_high = cls._cmp_versions(actual, high.strip())
+                if close_br == "]" and cmp_high > 0:
+                    return False
+                if close_br == ")" and cmp_high >= 0:
+                    return False
+            return True
+
+        m_op = re.match(r"^(>=|<=|>|<|=|\^|~)\s*(.+)$", c)
+        if m_op:
+            op, target = m_op.groups()
+            target = target.strip()
+            cmp_val = cls._cmp_versions(actual, target)
+            if op == ">=":
+                return cmp_val >= 0
+            if op == "<=":
+                return cmp_val <= 0
+            if op == ">":
+                return cmp_val > 0
+            if op == "<":
+                return cmp_val < 0
+            if op == "=":
+                return cmp_val == 0
+            if op == "^":
+                if cmp_val < 0:
+                    return False
+                t_parts = cls._parse_version_tuple(target)
+                a_parts = cls._parse_version_tuple(actual)
+                if t_parts[0] > 0:
+                    return a_parts[0] == t_parts[0]
+                if len(t_parts) > 1 and t_parts[1] > 0:
+                    return a_parts[0] == 0 and (len(a_parts) > 1 and a_parts[1] == t_parts[1])
+                return True
+            if op == "~":
+                if cmp_val < 0:
+                    return False
+                t_parts = cls._parse_version_tuple(target)
+                a_parts = cls._parse_version_tuple(actual)
+                if len(t_parts) >= 2:
+                    return a_parts[0] == t_parts[0] and (len(a_parts) > 1 and a_parts[1] == t_parts[1])
+                return a_parts[0] == t_parts[0]
+        # Exact version match when no operator (supports x wildcard like 1.21.x)
+        if c.endswith(".x") or c.endswith(".*"):
+            prefix = c[:-2]
+            return str(actual).startswith(prefix)
+        return cls._cmp_versions(actual, c) == 0
+
+    @classmethod
+    def _version_satisfies(cls, actual: Optional[str], constraint: Any) -> bool:
+        """Evaluates Fabric/Quilt/Maven version constraints against an actual version string."""
+        if not constraint or not actual:
+            return True
+        if isinstance(constraint, list):
+            return any(cls._version_satisfies(actual, item) for item in constraint)
+        text = str(constraint).strip()
+        if not text or text == "*":
+            return True
+        # Bracket range stays a single token; otherwise split space-separated AND predicates
+        if text.startswith("[") or text.startswith("("):
+            return cls._version_satisfies_clause(actual, text)
+        parts = [p for p in re.split(r"\s+", text) if p]
+        return all(cls._version_satisfies_clause(actual, part) for part in parts)
+
+    @classmethod
+    def _extract_min_version_from_constraint(cls, constraint: Any) -> Optional[str]:
+        """Extracts a lower-bound version string from constraints like '>=0.20.1' or '[1.5.0,)'."""
+        if isinstance(constraint, list) and constraint:
+            cands = [cls._extract_min_version_from_constraint(c) for c in constraint]
+            valid = [c for c in cands if c]
+            if not valid:
+                return None
+            return sorted(valid, key=cls._parse_version_tuple)[0]
+        text = str(constraint or "").strip()
+        if not text or text == "*":
+            return None
+        best: Optional[str] = None
+        for m in re.finditer(r"(?:>=|\^|~|=|\[)\s*([0-9][0-9A-Za-z.\-+]*)", text):
+            ver = m.group(1).rstrip(",])")
+            if best is None or cls._cmp_versions(ver, best) > 0:
+                best = ver
+        if best is None and re.match(r"^[0-9]+(?:\.[0-9]+)*$", text):
+            best = text
+        return best
+
+    @classmethod
+    def _extract_min_java_major(cls, constraint: Any) -> Optional[int]:
+        """Extracts required minimum Java major version (e.g. '>=25' -> 25)."""
+        if isinstance(constraint, list) and constraint:
+            vals = [v for v in (cls._extract_min_java_major(c) for c in constraint) if v]
+            return min(vals) if vals else None
+        text = str(constraint or "").strip()
+        if not text or text == "*":
+            return None
+        best: Optional[int] = None
+        for m in re.finditer(r"(?:>=|\^|~|=|\[)?\s*(?:1\.)?(\d+)", text):
+            # Skip strictly upper-bound operators (<26 or <=25 or ,26))
+            prefix = text[max(0, m.start() - 2):m.start() + 1]
+            if "<" in prefix and ">=" not in prefix:
+                continue
+            val = int(m.group(1))
+            if 8 <= val <= 99:
+                if best is None or val > best:
+                    best = val
+        return best
+
+    @staticmethod
+    def _generate_mod_search_queries(mod_id: str) -> List[str]:
+        """Generates ordered search queries for Modrinth lookup from a mod ID."""
+        raw = str(mod_id or "").strip()
+        if not raw:
+            return []
+        queries: List[str] = [raw]
+        spaced = re.sub(r"[-_]+", " ", raw).strip()
+        if spaced and spaced not in queries:
+            queries.append(spaced)
+        camel = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", spaced).strip()
+        if camel and camel not in queries:
+            queries.append(camel)
+        low = raw.lower()
+        # Split common joined-word suffixes (e.g. asymmetricbattles -> asymmetric battles)
+        for suffix in (
+            "battles", "battle", "api", "lib", "core", "utils", "util", "config",
+            "extras", "extra", "compat", "dens", "icons", "icon", "furnies", "server",
+        ):
+            if low.endswith(suffix) and len(low) > len(suffix) + 3:
+                split_q = f"{low[:-len(suffix)]} {suffix}"
+                if split_q not in queries:
+                    queries.append(split_q)
+        if len(low) >= 9:
+            pref = low[:7]
+            if pref not in queries:
+                queries.append(pref)
+        return queries
+
     @classmethod
     def _inspect_mod_jar_metadata(cls, jar_path: Path) -> Dict[str, Any]:
-        """Extracts provided mod IDs, required mod IDs, and environment from a mod JAR archive."""
+        """Extracts provided IDs/versions, required mod/loader/Java constraints, conflicts, and env."""
         provided: set = set()
+        provided_versions: Dict[str, str] = {}
         required: set = set()
+        mod_constraints: Dict[str, Any] = {}
+        loader_constraints: Dict[str, Any] = {}
+        conflicts: Dict[str, Any] = {}
+        required_java: Optional[int] = None
         environment = "*"
+
+        def _record_provided(mid: str, ver: str = "", aliases: Optional[List[Any]] = None) -> None:
+            if mid:
+                provided.add(mid)
+                if ver:
+                    provided_versions[mid.lower()] = ver
+            for p in (aliases or []):
+                ps = str(p.get("id") if isinstance(p, dict) else p or "").strip()
+                if ps:
+                    provided.add(ps)
+                    if ver:
+                        provided_versions[ps.lower()] = ver
+
+        def _process_fabric_dict(fmj: Dict[str, Any], is_root: bool) -> str:
+            nonlocal required_java
+            env = str(fmj.get("environment") or "*").strip().lower()
+            mid = str(fmj.get("id") or "").strip()
+            ver = str(fmj.get("version") or "").strip()
+            _record_provided(mid, ver, fmj.get("provides") or [])
+            if env != "client":
+                deps = fmj.get("depends")
+                if isinstance(deps, dict):
+                    for dep_k, dep_val in deps.items():
+                        dk = str(dep_k or "").strip()
+                        dl = dk.lower()
+                        if not dk:
+                            continue
+                        if dl == "java":
+                            jmin = cls._extract_min_java_major(dep_val)
+                            if jmin and (required_java is None or jmin > required_java):
+                                required_java = jmin
+                        elif dl in cls.LOADER_CONSTRAINT_KEYS:
+                            loader_constraints[dl] = dep_val
+                        elif dk not in cls.BUILTIN_LOADER_MOD_IDS and dl not in cls.BUILTIN_LOADER_MOD_IDS:
+                            required.add(dk)
+                            mod_constraints[dk] = dep_val
+                for c_key in ("breaks", "conflicts"):
+                    c_dict = fmj.get(c_key)
+                    if isinstance(c_dict, dict):
+                        for ck, cv in c_dict.items():
+                            cks = str(ck or "").strip()
+                            if cks:
+                                conflicts[cks.lower()] = cv
+            if is_root:
+                return env
+            return env
+
         try:
             with zipfile.ZipFile(jar_path, "r") as zf:
                 names = set(zf.namelist())
@@ -720,13 +950,7 @@ class ModpackManager:
                     raw = zf.read("fabric.mod.json").decode("utf-8", errors="replace")
                     fmj = json.loads(raw, strict=False)
                     if isinstance(fmj, dict):
-                        environment = str(fmj.get("environment") or "*").strip().lower()
-                        mid = str(fmj.get("id") or "").strip()
-                        if mid:
-                            provided.add(mid)
-                        for p in (fmj.get("provides") or []):
-                            if isinstance(p, str) and p.strip():
-                                provided.add(p.strip())
+                        environment = _process_fabric_dict(fmj, is_root=True)
                         for j in (fmj.get("jars") or []):
                             jfile = j.get("file") if isinstance(j, dict) else None
                             if jfile and jfile in names:
@@ -738,19 +962,9 @@ class ModpackManager:
                                                 strict=False,
                                             )
                                             if isinstance(nfmj, dict):
-                                                nmid = str(nfmj.get("id") or "").strip()
-                                                if nmid:
-                                                    provided.add(nmid)
-                                                for np in (nfmj.get("provides") or []):
-                                                    if isinstance(np, str) and np.strip():
-                                                        provided.add(np.strip())
+                                                _process_fabric_dict(nfmj, is_root=False)
                                 except Exception:
                                     pass
-                        if environment != "client" and isinstance(fmj.get("depends"), dict):
-                            for dep_k in fmj["depends"].keys():
-                                dk = str(dep_k or "").strip()
-                                if dk and dk not in cls.BUILTIN_LOADER_MOD_IDS:
-                                    required.add(dk)
                 elif "quilt.mod.json" in names:
                     raw = zf.read("quilt.mod.json").decode("utf-8", errors="replace")
                     qmj = json.loads(raw, strict=False)
@@ -758,18 +972,29 @@ class ModpackManager:
                     mc_env = ((qmj.get("minecraft") or {}).get("environment") or "*") if isinstance(qmj, dict) else "*"
                     environment = str(mc_env).strip().lower()
                     mid = str(ql.get("id") or "").strip()
-                    if mid:
-                        provided.add(mid)
-                    for p in (ql.get("provides") or []):
-                        pid = p.get("id") if isinstance(p, dict) else str(p)
-                        if pid and str(pid).strip():
-                            provided.add(str(pid).strip())
+                    ver = str(ql.get("version") or "").strip()
+                    _record_provided(mid, ver, ql.get("provides") or [])
                     if environment != "client":
                         for dep in (ql.get("depends") or []):
-                            did = dep.get("id") if isinstance(dep, dict) else str(dep)
+                            did = str((dep.get("id") if isinstance(dep, dict) else dep) or "").strip()
+                            dver = dep.get("versions") if isinstance(dep, dict) else "*"
                             is_opt = bool(dep.get("optional")) if isinstance(dep, dict) else False
-                            if did and not is_opt and str(did).strip() not in cls.BUILTIN_LOADER_MOD_IDS:
-                                required.add(str(did).strip())
+                            if not did or is_opt:
+                                continue
+                            dl = did.lower()
+                            if dl == "java":
+                                jmin = cls._extract_min_java_major(dver)
+                                if jmin and (required_java is None or jmin > required_java):
+                                    required_java = jmin
+                            elif dl in cls.LOADER_CONSTRAINT_KEYS:
+                                loader_constraints[dl] = dver
+                            elif did not in cls.BUILTIN_LOADER_MOD_IDS and dl not in cls.BUILTIN_LOADER_MOD_IDS:
+                                required.add(did)
+                                mod_constraints[did] = dver
+                        for br in (ql.get("breaks") or []):
+                            bid = str((br.get("id") if isinstance(br, dict) else br) or "").strip()
+                            if bid:
+                                conflicts[bid.lower()] = br.get("versions", "*") if isinstance(br, dict) else "*"
                 else:
                     for toml_path in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
                         if toml_path in names:
@@ -781,8 +1006,8 @@ class ModpackManager:
                                 for mod_entry in (parsed_toml.get("mods") or []):
                                     if isinstance(mod_entry, dict):
                                         mid = str(mod_entry.get("modId") or "").strip()
-                                        if mid:
-                                            provided.add(mid)
+                                        ver = str(mod_entry.get("version") or "").strip()
+                                        _record_provided(mid, ver)
                                 deps_section = parsed_toml.get("dependencies")
                                 if isinstance(deps_section, dict):
                                     for dep_list in deps_section.values():
@@ -792,15 +1017,31 @@ class ModpackManager:
                                             if not isinstance(dep_item, dict):
                                                 continue
                                             did = str(dep_item.get("modId") or "").strip()
-                                            if not did or did.lower() in cls.BUILTIN_LOADER_MOD_IDS:
+                                            vrange = dep_item.get("versionRange")
+                                            if not did:
                                                 continue
+                                            dl = did.lower()
                                             side = str(dep_item.get("side") or "BOTH").strip().upper()
                                             if side == "CLIENT":
                                                 continue
                                             dep_type = str(dep_item.get("type") or "").strip().lower()
+                                            if dep_type == "incompatible":
+                                                conflicts[dl] = vrange or "*"
+                                                continue
+                                            if dl == "java":
+                                                jmin = cls._extract_min_java_major(vrange)
+                                                if jmin and (required_java is None or jmin > required_java):
+                                                    required_java = jmin
+                                                continue
+                                            if dl in cls.LOADER_CONSTRAINT_KEYS:
+                                                loader_constraints[dl] = vrange
+                                                continue
+                                            if dl in cls.BUILTIN_LOADER_MOD_IDS:
+                                                continue
                                             is_req = (dep_type == "required") if dep_type else bool(dep_item.get("mandatory", False))
                                             if is_req:
                                                 required.add(did)
+                                                mod_constraints[did] = vrange or "*"
                             except Exception:
                                 for m in re.finditer(r'modId\s*=\s*["\']([^"\']+)["\']', txt):
                                     mid = m.group(1).strip()
@@ -809,7 +1050,83 @@ class ModpackManager:
                             break
         except Exception:
             pass
-        return {"provided_ids": provided, "required_ids": required, "environment": environment}
+
+        # Remove self-provided IDs from required (e.g. outer mod depending on its own nested jar)
+        prov_norm = {p.lower().replace("-", "_") for p in provided}
+        filtered_req = {
+            r for r in required
+            if r.lower().replace("-", "_") not in prov_norm
+        }
+        return {
+            "provided_ids": provided,
+            "provided_versions": provided_versions,
+            "required_ids": filtered_req,
+            "required_mod_constraints": {k: v for k, v in mod_constraints.items() if k in filtered_req},
+            "required_loader_constraints": loader_constraints,
+            "required_java": required_java,
+            "conflicts": conflicts,
+            "environment": environment,
+        }
+
+    @classmethod
+    def detect_required_java_major(cls, mods_dir: Path) -> Optional[int]:
+        """Scans enabled .jar files in mods_dir (including nested JARs) and returns max required Java major."""
+        if not mods_dir.is_dir():
+            return None
+        highest: Optional[int] = None
+        for jar in mods_dir.iterdir():
+            if not jar.is_file() or not jar.name.lower().endswith(".jar"):
+                continue
+            meta = cls._inspect_mod_jar_metadata(jar)
+            rj = meta.get("required_java")
+            if isinstance(rj, int) and (highest is None or rj > highest):
+                highest = rj
+        return highest
+
+    @classmethod
+    def detect_required_loader_version(cls, mods_dir: Path, loader_type: str) -> Optional[str]:
+        """Returns highest minimum loader version declared by enabled mods in mods_dir."""
+        if not mods_dir.is_dir():
+            return None
+        ldr = str(loader_type or "").lower().strip()
+        target_keys = {k for k, v in cls.LOADER_CONSTRAINT_KEYS.items() if v == ldr}
+        if not target_keys:
+            return None
+        highest: Optional[str] = None
+        for jar in mods_dir.iterdir():
+            if not jar.is_file() or not jar.name.lower().endswith(".jar"):
+                continue
+            meta = cls._inspect_mod_jar_metadata(jar)
+            for lk, lv in (meta.get("required_loader_constraints") or {}).items():
+                if lk in target_keys:
+                    cand = cls._extract_min_version_from_constraint(lv)
+                    if cand and (highest is None or cls._cmp_versions(cand, highest) > 0):
+                        highest = cand
+        return highest
+
+    def _get_installed_loader_version(self, loader_type: str) -> str:
+        """Resolves currently installed mod loader version from runtime_config, manifest, or server.jar."""
+        cfg = settings.runtime_config
+        ver = str(cfg.get("loader_version") or "").strip()
+        if ver:
+            return ver
+        manifest = self.read_manifest(settings.data_dir) or {}
+        ver = str(manifest.get("loader_version") or "").strip()
+        if ver:
+            return ver
+        if str(loader_type or "").lower().strip() == "fabric":
+            sjar = settings.data_dir / str(cfg.get("server_file") or "server.jar")
+            if sjar.is_file():
+                try:
+                    with zipfile.ZipFile(sjar, "r") as zf:
+                        if "install.properties" in zf.namelist():
+                            props = zf.read("install.properties").decode("utf-8", errors="replace")
+                            m = re.search(r"fabric-loader-version\s*=\s*([^\s\r\n]+)", props)
+                            if m:
+                                return m.group(1).strip()
+                except Exception:
+                    pass
+        return ""
 
     @classmethod
     def _find_missing_mod_ids_in_dir(cls, mods_dir: Path) -> set:
@@ -913,6 +1230,31 @@ class ModpackManager:
 
         return rescued
 
+    @classmethod
+    def _check_jar_runtime_compatibility(
+        cls,
+        meta: Dict[str, Any],
+        loader_type: str,
+        loader_version: Optional[str] = None,
+        max_java_major: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        """Validates a mod JAR's metadata against server environment, Java version, and loader version."""
+        if meta.get("environment") == "client":
+            return False, "mod exclusivo de cliente"
+
+        rj = meta.get("required_java")
+        if isinstance(rj, int) and max_java_major is not None and rj > max_java_major:
+            return False, f"requiere Java >= {rj} (máximo disponible: Java {max_java_major})"
+
+        ldr = str(loader_type or "").lower().strip()
+        if loader_version:
+            for lk, constraint in (meta.get("required_loader_constraints") or {}).items():
+                if cls.LOADER_CONSTRAINT_KEYS.get(lk) == ldr:
+                    if not cls._version_satisfies(loader_version, constraint):
+                        return False, f"requiere {lk} {constraint} (instalado: {loader_version})"
+
+        return True, ""
+
     async def auto_heal_missing_server_dependencies(
         self,
         target_root: Optional[Path] = None,
@@ -920,7 +1262,7 @@ class ModpackManager:
         mc_version: Optional[str] = None,
         log_cb: Optional[Callable[[str], Any]] = None,
     ) -> List[str]:
-        """Scans mods/ for missing required mod IDs (e.g. athena, fusion) and auto-installs them from Modrinth."""
+        """Scans mods/ for missing required dependencies via Modrinth hash graph & expanded search."""
         root_dir = target_root or settings.data_dir
         mods_dir = root_dir / "mods"
         if not mods_dir.is_dir():
@@ -948,58 +1290,43 @@ class ModpackManager:
         )
         healed_files: List[str] = []
         manifest = self.read_manifest(root_dir)
+        cur_loader_ver = self._get_installed_loader_version(ldr)
+        max_avail_java = await asyncio.to_thread(JavaManager.get_max_available_java_major)
 
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=MODRINTH_HEADERS) as client:
-            for mid in sorted(missing_ids):
-                # Re-check in case an earlier healed dependency already satisfied it
-                still_missing = await asyncio.to_thread(self._find_missing_mod_ids_in_dir, mods_dir)
-                if mid not in still_missing:
-                    continue
+        async def _try_install_from_project(
+            client: httpx.AsyncClient,
+            cpid: str,
+            expected_mod_id: Optional[str] = None,
+        ) -> bool:
+            try:
+                v_resp = await client.get(
+                    f"{MODRINTH_API_BASE}/project/{cpid}/version",
+                    params={"loaders": json.dumps([ldr]), "game_versions": json.dumps([mc])},
+                )
+                if v_resp.status_code != 200:
+                    return False
+                vers = v_resp.json() or []
+                ordered: List[Dict[str, Any]] = []
+                for allow_b in (False, True):
+                    allowed_types = ("release", "beta") if allow_b else ("release",)
+                    for v in vers:
+                        if v in ordered:
+                            continue
+                        if str(v.get("version_type") or "release").lower() in allowed_types:
+                            ordered.append(v)
+                for v in vers:
+                    if v not in ordered:
+                        ordered.append(v)
 
-                candidate_pids: List[str] = [mid]
-                try:
-                    s_resp = await client.get(
-                        f"{MODRINTH_API_BASE}/search",
-                        params={
-                            "query": mid,
-                            "limit": 5,
-                            "facets": json.dumps([
-                                [f"categories:{ldr}"],
-                                [f"versions:{mc}"],
-                                ["project_type:mod"],
-                            ]),
-                        },
-                    )
-                    if s_resp.status_code == 200:
-                        for hit in (s_resp.json().get("hits") or []):
-                            hpid = hit.get("project_id")
-                            if hpid and hpid not in candidate_pids:
-                                candidate_pids.append(hpid)
-                except Exception:
-                    pass
-
-                for cpid in candidate_pids:
+                for chosen in ordered[:5]:
+                    files = chosen.get("files") or []
+                    pfile = next((f for f in files if f.get("primary")), files[0] if files else None)
+                    if not pfile or not pfile.get("url"):
+                        continue
+                    fname = Path(str(pfile.get("filename") or f"{expected_mod_id or cpid}.jar")).name
+                    tmp_dest = mods_dir / f".heal_{uuid.uuid4().hex[:8]}_{fname}"
+                    hashes = pfile.get("hashes") or {}
                     try:
-                        v_resp = await client.get(
-                            f"{MODRINTH_API_BASE}/project/{cpid}/version",
-                            params={"loaders": json.dumps([ldr]), "game_versions": json.dumps([mc])},
-                        )
-                        if v_resp.status_code != 200:
-                            continue
-                        vers = v_resp.json() or []
-                        chosen = (
-                            self._select_compatible_version(vers, ldr, mc, allow_beta=False)
-                            or self._select_compatible_version(vers, ldr, mc, allow_beta=True)
-                        )
-                        if not chosen:
-                            continue
-                        files = chosen.get("files") or []
-                        pfile = next((f for f in files if f.get("primary")), files[0] if files else None)
-                        if not pfile or not pfile.get("url"):
-                            continue
-                        fname = Path(str(pfile.get("filename") or f"{mid}.jar")).name
-                        tmp_dest = mods_dir / f".heal_{uuid.uuid4().hex[:8]}_{fname}"
-                        hashes = pfile.get("hashes") or {}
                         await self._download_verified_file(
                             client,
                             [pfile["url"]],
@@ -1008,11 +1335,18 @@ class ModpackManager:
                             expected_sha1=hashes.get("sha1"),
                         )
                         meta = await asyncio.to_thread(self._inspect_mod_jar_metadata, tmp_dest)
-                        prov_norm = {p.lower().replace("-", "_") for p in meta["provided_ids"]}
-                        mid_norm = mid.lower().replace("-", "_")
-                        if meta["environment"] == "client" or (meta["provided_ids"] and mid_norm not in prov_norm):
+                        ok_rt, _ = self._check_jar_runtime_compatibility(
+                            meta, ldr, cur_loader_ver or None, max_avail_java
+                        )
+                        if not ok_rt:
                             tmp_dest.unlink(missing_ok=True)
                             continue
+                        if expected_mod_id:
+                            prov_norm = {p.lower().replace("-", "_") for p in meta["provided_ids"]}
+                            mid_norm = expected_mod_id.lower().replace("-", "_")
+                            if meta["provided_ids"] and mid_norm not in prov_norm:
+                                tmp_dest.unlink(missing_ok=True)
+                                continue
 
                         final_dest = self._safe_target_path(root_dir, f"mods/{fname}")
                         tmp_dest.replace(final_dest)
@@ -1032,9 +1366,74 @@ class ModpackManager:
                             })
                             manifest["managed_files"] = mfiles
                         await _emit(f"[Dockraft] Dependencia instalada automáticamente: {fname}")
-                        break
+                        return True
+                    except Exception:
+                        tmp_dest.unlink(missing_ok=True)
+                        continue
+            except Exception:
+                return False
+            return False
+
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=MODRINTH_HEADERS) as client:
+            # Pass 1: Resolve exact missing required Modrinth project IDs declared by active JARs
+            try:
+                active_jars = [j for j in mods_dir.iterdir() if j.is_file() and j.name.lower().endswith(".jar")]
+                active_hashes = [self._compute_file_sha512(j) for j in active_jars]
+                if active_hashes:
+                    hash_map = await self._batch_lookup_hashes(client, active_hashes)
+                    installed_pids = {
+                        v.get("project_id") for v in hash_map.values() if isinstance(v, dict) and v.get("project_id")
+                    }
+                    req_dep_pids: List[str] = []
+                    for ver_obj in hash_map.values():
+                        if not isinstance(ver_obj, dict):
+                            continue
+                        for dep in (ver_obj.get("dependencies") or []):
+                            if dep.get("dependency_type") == "required":
+                                dpid = dep.get("project_id")
+                                if dpid and dpid not in installed_pids and dpid not in req_dep_pids:
+                                    req_dep_pids.append(dpid)
+                    for dpid in req_dep_pids:
+                        still_missing = await asyncio.to_thread(self._find_missing_mod_ids_in_dir, mods_dir)
+                        if not still_missing:
+                            break
+                        if await _try_install_from_project(client, dpid):
+                            installed_pids.add(dpid)
+            except Exception:
+                pass
+
+            # Pass 2: Query Modrinth search with expanded variants for any remaining missing mod IDs
+            for mid in sorted(missing_ids):
+                still_missing = await asyncio.to_thread(self._find_missing_mod_ids_in_dir, mods_dir)
+                if mid not in still_missing:
+                    continue
+
+                candidate_pids: List[str] = [mid]
+                for query_str in self._generate_mod_search_queries(mid):
+                    try:
+                        s_resp = await client.get(
+                            f"{MODRINTH_API_BASE}/search",
+                            params={
+                                "query": query_str,
+                                "limit": 8,
+                                "facets": json.dumps([
+                                    [f"categories:{ldr}"],
+                                    [f"versions:{mc}"],
+                                    ["project_type:mod"],
+                                ]),
+                            },
+                        )
+                        if s_resp.status_code == 200:
+                            for hit in (s_resp.json().get("hits") or []):
+                                hpid = hit.get("project_id")
+                                if hpid and hpid not in candidate_pids:
+                                    candidate_pids.append(hpid)
                     except Exception:
                         continue
+
+                for cpid in candidate_pids:
+                    if await _try_install_from_project(client, cpid, expected_mod_id=mid):
+                        break
 
         if healed_files and manifest is not None:
             manifest["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -1405,6 +1804,16 @@ class ModpackManager:
         await self.auto_heal_missing_server_dependencies(
             target_root=settings.data_dir, loader=loader_type, mc_version=mc_version
         )
+
+        # Ensure Java runtime satisfies mod-level constraints (e.g. c2me requiring Java >= 25)
+        mods_min_java = await asyncio.to_thread(self.detect_required_java_major, settings.data_dir / "mods")
+        if mods_min_java:
+            cur_java_ver = await asyncio.to_thread(JavaManager.get_java_version, resolved_java or "java")
+            if cur_java_ver is None or cur_java_ver < mods_min_java:
+                better_java = await asyncio.to_thread(JavaManager.get_java_for_major, mods_min_java)
+                if better_java:
+                    resolved_java = better_java
+                    settings.save_runtime_config({"java_path": resolved_java})
 
         cb("extracting_overrides", 88, "Extrayendo configuraciones y overrides del servidor...")
         overrides_written = await asyncio.to_thread(self._extract_mrpack_overrides, mrpack_path, settings.data_dir)
@@ -2395,7 +2804,31 @@ class ModpackManager:
             }
             new_managed_paths = {sf["rel_path"] for sf in staged_files}
 
-            # 1. Detect custom user-added mods in mods/ prior to swap
+            # 1. Detect custom user-added mods and staged mod metadata prior to swap
+            staged_mods_dir = stage_dir / "mods"
+            staged_mod_ids: set = set()
+            if staged_mods_dir.is_dir():
+                for sj in staged_mods_dir.iterdir():
+                    if sj.is_file() and sj.name.lower().endswith(".jar"):
+                        smeta = await asyncio.to_thread(self._inspect_mod_jar_metadata, sj)
+                        staged_mod_ids.update(pid.lower() for pid in (smeta.get("provided_ids") or set()))
+
+            # Ensure loader satisfies modpack mods (e.g. if a mod requires newer Fabric Loader)
+            min_req_loader = await asyncio.to_thread(
+                self.detect_required_loader_version, staged_mods_dir, target_loader
+            )
+            if min_req_loader and target_loader_ver and self._cmp_versions(target_loader_ver, min_req_loader) < 0:
+                if target_loader == "fabric":
+                    try:
+                        async with httpx.AsyncClient(timeout=15.0) as lclient:
+                            lresp = await lclient.get(f"https://meta.fabricmc.net/v2/versions/loader/{target_mc}")
+                            if lresp.status_code == 200:
+                                ldata = lresp.json() or []
+                                if ldata and ldata[0].get("loader", {}).get("version"):
+                                    target_loader_ver = str(ldata[0]["loader"]["version"])
+                    except Exception:
+                        pass
+
             mods_dir = settings.data_dir / "mods"
             custom_jars: List[Dict[str, str]] = []
             if mods_dir.is_dir():
@@ -2410,10 +2843,17 @@ class ModpackManager:
                             "sha512": self._compute_file_sha512(item),
                         })
 
-            # 2. Recompute Java runtime and upgrade loader if MC/loader version changed
+            # 2. Recompute Java runtime (considering both MC version and mod-level Java constraints like Java 25)
             resolved_java = old_cfg.get("java_path") or "java"
             if target_mc != old_mc or resolved_java == "java":
                 resolved_java = await asyncio.to_thread(JavaManager.get_best_java_path, target_mc)
+            mods_min_java = await asyncio.to_thread(self.detect_required_java_major, staged_mods_dir)
+            if mods_min_java:
+                cur_jver = await asyncio.to_thread(JavaManager.get_java_version, resolved_java or "java")
+                if cur_jver is None or cur_jver < mods_min_java:
+                    better_java = await asyncio.to_thread(JavaManager.get_java_for_major, mods_min_java)
+                    if better_java:
+                        resolved_java = better_java
 
             resolved_file = old_cfg.get("server_file") or "server.jar"
             if target_loader != old_loader or target_mc != old_mc or target_loader_ver != old_loader_ver:
@@ -2459,59 +2899,87 @@ class ModpackManager:
                 True,
             )
 
-            # 6. Check/migrate custom user-added mods if MC version or loader changed
+            # 6. Check/migrate custom user-added mods (disable duplicates or loader/Java-incompatible jars)
             disabled_custom: List[str] = []
             updated_custom: List[str] = []
-            if custom_jars and (target_mc != old_mc or target_loader != old_loader):
-                cb("updating", 90, f"Verificando compatibilidad de {len(custom_jars)} mods personalizados...")
+            max_avail_java = await asyncio.to_thread(JavaManager.get_max_available_java_major)
+            if custom_jars:
+                need_mc_migrate = target_mc != old_mc or target_loader != old_loader
+                hash_map: Dict[str, Optional[Dict[str, Any]]] = {}
+                if need_mc_migrate:
+                    cb("updating", 90, f"Verificando compatibilidad de {len(custom_jars)} mods personalizados...")
+                    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=MODRINTH_HEADERS) as client:
+                        hash_map = await self._check_batch_updates_strict(
+                            client,
+                            [c["sha512"] for c in custom_jars],
+                            target_loader=target_loader,
+                            target_mc=target_mc,
+                            allow_beta=allow_beta,
+                        )
                 async with httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=MODRINTH_HEADERS) as client:
-                    hash_map = await self._check_batch_updates_strict(
-                        client,
-                        [c["sha512"] for c in custom_jars],
-                        target_loader=target_loader,
-                        target_mc=target_mc,
-                        allow_beta=allow_beta,
-                    )
                     for cj in custom_jars:
                         cpath = settings.data_dir / "mods" / cj["filename"]
                         if not cpath.exists():
                             continue
-                        cand = hash_map.get(cj["sha512"])
-                        if cand and update_custom_mods:
-                            files = cand.get("files") or []
-                            pfile = next((f for f in files if f.get("primary")), files[0] if files else None)
-                            if pfile and pfile.get("url"):
-                                new_fname = Path(pfile["filename"]).name
-                                new_dest = self._safe_target_path(settings.data_dir, f"mods/{new_fname}")
-                                hashes = pfile.get("hashes") or {}
-                                await self._download_verified_file(
-                                    client,
-                                    [pfile["url"]],
-                                    new_dest,
-                                    expected_sha512=hashes.get("sha512"),
-                                    expected_sha1=hashes.get("sha1"),
-                                )
-                                if new_dest != cpath and cpath.exists():
-                                    cpath.unlink()
-                                updated_custom.append(new_fname)
+                        cmeta = await asyncio.to_thread(self._inspect_mod_jar_metadata, cpath)
+                        c_pids = {pid.lower() for pid in (cmeta.get("provided_ids") or set())}
+                        # If the new modpack version already provides this mod ID, remove old duplicate cleanly
+                        if c_pids and (c_pids & staged_mod_ids):
+                            cpath.unlink(missing_ok=True)
+                            continue
+
+                        if need_mc_migrate:
+                            cand = hash_map.get(cj["sha512"])
+                            if cand and update_custom_mods:
+                                files = cand.get("files") or []
+                                pfile = next((f for f in files if f.get("primary")), files[0] if files else None)
+                                if pfile and pfile.get("url"):
+                                    new_fname = Path(pfile["filename"]).name
+                                    new_dest = self._safe_target_path(settings.data_dir, f"mods/{new_fname}")
+                                    hashes = pfile.get("hashes") or {}
+                                    await self._download_verified_file(
+                                        client,
+                                        [pfile["url"]],
+                                        new_dest,
+                                        expected_sha512=hashes.get("sha512"),
+                                        expected_sha1=hashes.get("sha1"),
+                                    )
+                                    nmeta = await asyncio.to_thread(self._inspect_mod_jar_metadata, new_dest)
+                                    ok_rt, _ = self._check_jar_runtime_compatibility(
+                                        nmeta, target_loader, target_loader_ver, max_avail_java
+                                    )
+                                    if ok_rt:
+                                        if new_dest != cpath and cpath.exists():
+                                            cpath.unlink()
+                                        updated_custom.append(new_fname)
+                                        managed_records.append({
+                                            "path": f"mods/{new_fname}",
+                                            "sha512": hashes.get("sha512") or self._compute_file_sha512(new_dest),
+                                            "origin": "manual",
+                                        })
+                                        continue
+                                    new_dest.unlink(missing_ok=True)
+                            disabled_path = cpath.with_name(f"{cpath.name}.disabled")
+                            cpath.replace(disabled_path)
+                            disabled_custom.append(cj["filename"])
+                        else:
+                            ok_rt, _ = self._check_jar_runtime_compatibility(
+                                cmeta, target_loader, target_loader_ver, max_avail_java
+                            )
+                            if not ok_rt:
+                                disabled_path = cpath.with_name(f"{cpath.name}.disabled")
+                                cpath.replace(disabled_path)
+                                disabled_custom.append(cj["filename"])
+                            else:
                                 managed_records.append({
-                                    "path": f"mods/{new_fname}",
-                                    "sha512": hashes.get("sha512") or self._compute_file_sha512(new_dest),
+                                    "path": cj["path"],
+                                    "sha512": cj["sha512"],
                                     "origin": "manual",
                                 })
-                                continue
-                        # Incompatible or non-updatable custom mod on new MC/loader -> disable safely
-                        disabled_path = cpath.with_name(f"{cpath.name}.disabled")
-                        cpath.replace(disabled_path)
-                        disabled_custom.append(cj["filename"])
-            else:
-                # Keep custom jars recorded cleanly in manifest
-                for cj in custom_jars:
-                    managed_records.append({
-                        "path": cj["path"],
-                        "sha512": cj["sha512"],
-                        "origin": "manual",
-                    })
+
+            await self.auto_heal_missing_server_dependencies(
+                target_root=settings.data_dir, loader=target_loader, mc_version=target_mc
+            )
 
             # Preserve previously manually-tracked mods that remained intact
             new_paths_check = {r["path"] for r in managed_records}
@@ -2896,7 +3364,7 @@ class ModpackManager:
         allow_beta: bool = False,
         stage_cb: Optional[Callable[[str, int, Optional[str]], None]] = None,
     ) -> Dict[str, Any]:
-        """Stages and SHA-512 verifies mod updates before stopping or touching existing mods."""
+        """Stages, compatibility-checks, resolves required deps, and SHA-512 verifies mod updates."""
         cb = stage_cb or (lambda s, p, d=None: None)
         cb("downloading_mods", 10, "Comprobando actualizaciones de mods compatibles...")
 
@@ -2909,40 +3377,303 @@ class ModpackManager:
         if not candidates:
             raise ValueError("No hay actualizaciones pendientes para los mods seleccionados")
 
+        loader_type = str(info.get("server_type") or "").lower().strip()
+        mc_version = str(info.get("server_version") or "").strip()
+        cur_loader_ver = self._get_installed_loader_version(loader_type)
+        max_avail_java = await asyncio.to_thread(JavaManager.get_max_available_java_major)
+
+        # Build baseline map of all currently active mods' provided IDs & versions
+        mods_dir = settings.data_dir / "mods"
+        active_meta_by_file: Dict[str, Dict[str, Any]] = {}
+        provided_versions_map: Dict[str, str] = {}
+        active_project_ids: set = set()
+        if mods_dir.is_dir():
+            for item in mods_dir.iterdir():
+                if item.is_file() and item.name.lower().endswith(".jar"):
+                    mmeta = await asyncio.to_thread(self._inspect_mod_jar_metadata, item)
+                    active_meta_by_file[item.name] = mmeta
+                    for pk, pv in (mmeta.get("provided_versions") or {}).items():
+                        provided_versions_map[pk.lower()] = pv
+        for m in info["mods"]:
+            if m.get("enabled") and m.get("project_id"):
+                active_project_ids.add(m["project_id"])
+
         stage_dir = settings.data_dir / f".mods_upd_stage_{uuid.uuid4().hex[:8]}"
         stage_dir.mkdir(parents=True, exist_ok=True)
         replacements: List[Dict[str, Any]] = []
+        skipped_incompatible: List[str] = []
         total = len(candidates)
+        staged_seq = 0
+        # Track mod IDs & project IDs provided by accepted replacements so dependencies deduplicate
+        accepted_mod_versions: Dict[str, str] = dict(provided_versions_map)
+        accepted_project_ids: set = set(active_project_ids)
+        # Keep non-updated active mod IDs to check conflicts against new versions
+        updating_filenames = {c["filename"] for c in candidates}
+        unmodified_provided: Dict[str, str] = {}
+        for fname_key, mmeta in active_meta_by_file.items():
+            if fname_key not in updating_filenames:
+                for pk, pv in (mmeta.get("provided_versions") or {}).items():
+                    unmodified_provided[pk.lower()] = pv
+
+        async def _download_and_validate_candidate(
+            client: httpx.AsyncClient,
+            ver_obj: Dict[str, Any],
+            title_hint: str,
+        ) -> Tuple[Optional[Path], Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+            nonlocal staged_seq
+            files = ver_obj.get("files") or []
+            pfile = next((f for f in files if f.get("primary")), files[0] if files else None)
+            if not pfile or not pfile.get("url"):
+                return None, None, None, "sin archivo compatible en Modrinth"
+            new_fname = Path(str(pfile.get("filename") or f"{title_hint}.jar")).name
+            staged_seq += 1
+            st_path = stage_dir / f"{staged_seq}_{new_fname}"
+            hashes = pfile.get("hashes") or {}
+            await self._download_verified_file(
+                client,
+                [pfile["url"]],
+                st_path,
+                expected_sha512=hashes.get("sha512"),
+                expected_sha1=hashes.get("sha1"),
+            )
+            meta = await asyncio.to_thread(self._inspect_mod_jar_metadata, st_path)
+            ok_rt, reason = self._check_jar_runtime_compatibility(
+                meta, loader_type, cur_loader_ver or None, max_avail_java
+            )
+            if not ok_rt:
+                st_path.unlink(missing_ok=True)
+                return None, None, None, reason
+
+            # Check breaks/conflicts against active unmodified mods and already-accepted replacements
+            for conf_id, conf_constraint in (meta.get("conflicts") or {}).items():
+                existing_ver = accepted_mod_versions.get(conf_id.lower()) or unmodified_provided.get(conf_id.lower())
+                if existing_ver and self._version_satisfies(existing_ver, conf_constraint):
+                    st_path.unlink(missing_ok=True)
+                    return None, None, None, f"conflicto con '{conf_id}' ({existing_ver})"
+
+            return st_path, pfile, meta, ""
+
+        async def _resolve_required_deps(
+            client: httpx.AsyncClient,
+            ver_obj: Dict[str, Any],
+            meta: Dict[str, Any],
+            depth: int = 0,
+        ) -> Tuple[List[Dict[str, Any]], str]:
+            if depth > 2:
+                return [], ""
+            extra_deps: List[Dict[str, Any]] = []
+            local_temp_paths: List[Path] = []
+            try:
+                # 1. Resolve required Modrinth dependencies declared on version metadata
+                for dep in (ver_obj.get("dependencies") or []):
+                    if dep.get("dependency_type") != "required":
+                        continue
+                    dpid = dep.get("project_id")
+                    if not dpid or dpid in accepted_project_ids:
+                        continue
+                    v_resp = await client.get(
+                        f"{MODRINTH_API_BASE}/project/{dpid}/version",
+                        params={"loaders": json.dumps([loader_type]), "game_versions": json.dumps([mc_version])},
+                    )
+                    if v_resp.status_code != 200:
+                        return [], f"no se pudo consultar dependencia Modrinth {dpid}"
+                    allowed_t = ("release", "beta") if allow_beta else ("release",)
+                    dvers = [
+                        v for v in (v_resp.json() or [])
+                        if str(v.get("version_type") or "release").lower() in allowed_t
+                    ]
+                    if not dvers and not allow_beta:
+                        # Fallback to any release-matching fallback if dep is release-less
+                        dvers = v_resp.json() or []
+                    chosen_dep = None
+                    dep_path = None
+                    dep_pfile = None
+                    dep_meta = None
+                    dep_err = "sin versión compatible"
+                    for dv in dvers[:4]:
+                        dp, dpf, dm, derr = await _download_and_validate_candidate(client, dv, dpid)
+                        if dp is not None and dm is not None:
+                            chosen_dep, dep_path, dep_pfile, dep_meta = dv, dp, dpf, dm
+                            break
+                        dep_err = derr or dep_err
+                    if not chosen_dep or dep_path is None or dep_meta is None:
+                        return [], f"dependencia '{dpid}' incompatible: {dep_err}"
+                    local_temp_paths.append(dep_path)
+                    nested, nested_err = await _resolve_required_deps(client, chosen_dep, dep_meta, depth + 1)
+                    if nested_err:
+                        return [], nested_err
+                    dhashes = (dep_pfile or {}).get("hashes") or {}
+                    dfname = Path(str((dep_pfile or {}).get("filename") or dep_path.name)).name
+                    # Check if replacing an older version of same mod_id already active in mods/
+                    old_match = None
+                    d_prov = {p.lower() for p in (dep_meta.get("provided_ids") or set())}
+                    for af, am in active_meta_by_file.items():
+                        a_prov = {p.lower() for p in (am.get("provided_ids") or set())}
+                        if d_prov & a_prov:
+                            old_match = af
+                            break
+                    extra_deps.extend(nested)
+                    extra_deps.append({
+                        "old_filename": old_match,
+                        "new_filename": dfname,
+                        "staged_path": dep_path,
+                        "sha512": dhashes.get("sha512") or self._compute_file_sha512(dep_path),
+                        "project_id": chosen_dep.get("project_id") or dpid,
+                        "version_id": chosen_dep.get("id"),
+                        "title": dfname.rsplit(".", 1)[0],
+                        "old_version": None,
+                        "new_version": chosen_dep.get("version_number") or chosen_dep.get("name"),
+                        "origin": "modpack",
+                        "meta": dep_meta,
+                    })
+
+                # 2. Verify all JAR-level required mod IDs + version constraints are satisfied
+                combined_versions = dict(accepted_mod_versions)
+                combined_ids = set(self.BUILTIN_LOADER_MOD_IDS) | set(combined_versions.keys())
+                for af, am in active_meta_by_file.items():
+                    for pid in (am.get("provided_ids") or set()):
+                        combined_ids.add(pid.lower())
+                        combined_ids.add(pid.lower().replace("-", "_"))
+                for ed in extra_deps:
+                    em = ed.get("meta") or {}
+                    for pid, pver in (em.get("provided_versions") or {}).items():
+                        combined_versions[pid.lower()] = pver
+                    for pid in (em.get("provided_ids") or set()):
+                        combined_ids.add(pid.lower())
+                        combined_ids.add(pid.lower().replace("-", "_"))
+                for pid, pver in (meta.get("provided_versions") or {}).items():
+                    combined_versions[pid.lower()] = pver
+                for pid in (meta.get("provided_ids") or set()):
+                    combined_ids.add(pid.lower())
+                    combined_ids.add(pid.lower().replace("-", "_"))
+
+                for req_id, req_constraint in (meta.get("required_mod_constraints") or {}).items():
+                    rl = req_id.lower()
+                    if rl not in combined_ids and rl.replace("-", "_") not in combined_ids:
+                        return [], f"falta dependencia requerida '{req_id}' ({req_constraint})"
+                    have_ver = combined_versions.get(rl) or combined_versions.get(rl.replace("-", "_"))
+                    if have_ver and req_constraint and not self._version_satisfies(have_ver, req_constraint):
+                        return [], f"'{req_id}' instalado ({have_ver}) no cumple {req_constraint}"
+
+                return extra_deps, ""
+            except Exception as exc:
+                for lp in local_temp_paths:
+                    lp.unlink(missing_ok=True)
+                return [], str(exc)
 
         try:
             async with httpx.AsyncClient(timeout=60.0, follow_redirects=True, headers=MODRINTH_HEADERS) as client:
                 for idx, mod in enumerate(candidates, start=1):
-                    new_fname = Path(str(mod["latest_filename"] or mod["filename"])).name
-                    st_path = stage_dir / f"{idx}_{new_fname}"
-                    await self._download_verified_file(
-                        client,
-                        [mod["latest_url"]],
-                        st_path,
-                        expected_sha512=mod.get("latest_sha512"),
-                        expected_sha1=mod.get("latest_sha1"),
-                    )
-                    sha_val = mod.get("latest_sha512") or self._compute_file_sha512(st_path)
-                    replacements.append({
-                        "old_filename": mod["filename"],
-                        "new_filename": new_fname,
-                        "staged_path": st_path,
-                        "sha512": sha_val,
-                        "project_id": mod.get("project_id"),
-                        "version_id": mod.get("latest_version_id"),
-                        "title": mod.get("title"),
-                        "old_version": mod.get("version_number"),
-                        "new_version": mod.get("latest_version_number"),
-                        "origin": mod.get("origin") or "manual",
-                    })
-                    pct = 15 + int((idx / total) * 40)
-                    cb("downloading_mods", min(55, pct), f"Pre-descargando actualizaciones ({idx}/{total})...")
+                    pid = mod.get("project_id")
+                    candidate_versions: List[Dict[str, Any]] = [{
+                        "id": mod.get("latest_version_id"),
+                        "project_id": pid,
+                        "version_number": mod.get("latest_version_number"),
+                        "version_type": mod.get("latest_version_type") or "release",
+                        "dependencies": mod.get("latest_dependencies") or [],
+                        "files": [{
+                            "primary": True,
+                            "filename": mod.get("latest_filename") or mod["filename"],
+                            "url": mod.get("latest_url"),
+                            "hashes": {
+                                "sha512": mod.get("latest_sha512"),
+                                "sha1": mod.get("latest_sha1"),
+                            },
+                        }],
+                    }]
+                    # If latest candidate fails compatibility, also scan earlier compatible versions on Modrinth
+                    fetched_fallback = False
 
-            return {"stage_dir": stage_dir, "replacements": replacements}
+                    chosen_rep = None
+                    chosen_deps: List[Dict[str, Any]] = []
+                    last_skip_reason = "sin versión compatible"
+
+                    ci = 0
+                    while ci < len(candidate_versions):
+                        cand_ver = candidate_versions[ci]
+                        ci += 1
+                        if cand_ver.get("id") == mod.get("version_id"):
+                            continue
+                        st_path, pfile, meta, fail_reason = await _download_and_validate_candidate(
+                            client, cand_ver, mod.get("title") or mod["filename"]
+                        )
+                        if st_path is None or meta is None:
+                            last_skip_reason = fail_reason
+                            if not fetched_fallback and pid and loader_type in SUPPORTED_LOADERS and mc_version:
+                                fetched_fallback = True
+                                try:
+                                    v_resp = await client.get(
+                                        f"{MODRINTH_API_BASE}/project/{pid}/version",
+                                        params={"loaders": json.dumps([loader_type]), "game_versions": json.dumps([mc_version])},
+                                    )
+                                    if v_resp.status_code == 200:
+                                        allowed_t = ("release", "beta") if allow_beta else ("release",)
+                                        cur_ver_num = str(mod.get("version_number") or "")
+                                        for alt in (v_resp.json() or []):
+                                            if alt.get("id") in (cand_ver.get("id"), mod.get("version_id")):
+                                                continue
+                                            if str(alt.get("version_type") or "release").lower() not in allowed_t:
+                                                continue
+                                            if cur_ver_num and self._cmp_versions(alt.get("version_number") or "", cur_ver_num) <= 0:
+                                                continue
+                                            candidate_versions.append(alt)
+                                except Exception:
+                                    pass
+                            continue
+
+                        dep_reps, dep_err = await _resolve_required_deps(client, cand_ver, meta)
+                        if dep_err:
+                            st_path.unlink(missing_ok=True)
+                            for dr in dep_reps:
+                                dr["staged_path"].unlink(missing_ok=True)
+                            last_skip_reason = dep_err
+                            continue
+
+                        hashes = (pfile or {}).get("hashes") or {}
+                        new_fname = Path(str((pfile or {}).get("filename") or mod["filename"])).name
+                        chosen_rep = {
+                            "old_filename": mod["filename"],
+                            "new_filename": new_fname,
+                            "staged_path": st_path,
+                            "sha512": hashes.get("sha512") or self._compute_file_sha512(st_path),
+                            "project_id": pid,
+                            "version_id": cand_ver.get("id"),
+                            "title": mod.get("title"),
+                            "old_version": mod.get("version_number"),
+                            "new_version": cand_ver.get("version_number") or cand_ver.get("name"),
+                            "origin": mod.get("origin") or "manual",
+                            "meta": meta,
+                        }
+                        chosen_deps = dep_reps
+                        break
+
+                    if chosen_rep:
+                        for item_rep in chosen_deps + [chosen_rep]:
+                            if item_rep.get("project_id"):
+                                accepted_project_ids.add(item_rep["project_id"])
+                            im = item_rep.get("meta") or {}
+                            for pk, pv in (im.get("provided_versions") or {}).items():
+                                accepted_mod_versions[pk.lower()] = pv
+                            replacements.append(item_rep)
+                    else:
+                        msg_skip = f"{mod.get('title') or mod['filename']} ({mod.get('latest_version_number') or '?'}): {last_skip_reason}"
+                        skipped_incompatible.append(msg_skip)
+                        logger.warning("[Mods] Actualización omitida por compatibilidad: %s", msg_skip)
+
+                    pct = 15 + int((idx / total) * 40)
+                    cb("downloading_mods", min(55, pct), f"Validando y pre-descargando actualizaciones ({idx}/{total})...")
+
+            if not replacements:
+                raise ValueError(
+                    "Ninguna actualización pudo aplicarse sin romper el servidor: "
+                    + ("; ".join(skipped_incompatible[:3]) or "incompatibilidad detectada")
+                )
+
+            return {
+                "stage_dir": stage_dir,
+                "replacements": replacements,
+                "skipped_incompatible": skipped_incompatible,
+            }
         except Exception:
             shutil.rmtree(stage_dir, ignore_errors=True)
             raise
@@ -2952,25 +3683,57 @@ class ModpackManager:
         staged: Dict[str, Any],
         activity_manager_obj: Any = None,
     ) -> Dict[str, Any]:
-        """Atomically swaps verified staged mod JARs into mods/ and updates manifest."""
+        """Atomically swaps verified staged mod JARs into mods/, deduplicates IDs, and updates manifest."""
         stage_dir: Path = staged["stage_dir"]
         replacements: List[Dict[str, Any]] = staged["replacements"]
+        skipped_incompatible: List[str] = list(staged.get("skipped_incompatible") or [])
         updated_names: List[str] = []
 
         try:
             manifest = self.read_manifest(settings.data_dir)
+            mods_dir = settings.data_dir / "mods"
+            mods_dir.mkdir(parents=True, exist_ok=True)
+            highest_req_java: Optional[int] = None
+
             for rep in replacements:
-                old_p = self._safe_target_path(settings.data_dir, f"mods/{rep['old_filename']}")
                 new_p = self._safe_target_path(settings.data_dir, f"mods/{rep['new_filename']}")
+                old_fname = rep.get("old_filename")
+                if old_fname:
+                    old_p = self._safe_target_path(settings.data_dir, f"mods/{old_fname}")
+                    if old_p != new_p and old_p.is_file():
+                        old_p.unlink()
+
+                # Remove any duplicate active JAR providing the same primary mod IDs
+                rep_meta = rep.get("meta") or {}
+                rep_pids = {p.lower() for p in (rep_meta.get("provided_ids") or set())}
+                if rep_pids:
+                    for existing_jar in list(mods_dir.iterdir()):
+                        if not existing_jar.is_file() or not existing_jar.name.lower().endswith(".jar"):
+                            continue
+                        if existing_jar.name == rep["new_filename"]:
+                            continue
+                        emeta = self._inspect_mod_jar_metadata(existing_jar)
+                        epids = {p.lower() for p in (emeta.get("provided_ids") or set())}
+                        if epids and (epids & rep_pids):
+                            existing_jar.unlink(missing_ok=True)
+
+                rj = rep_meta.get("required_java")
+                if isinstance(rj, int) and (highest_req_java is None or rj > highest_req_java):
+                    highest_req_java = rj
+
                 rep["staged_path"].replace(new_p)
-                if old_p != new_p and old_p.is_file():
-                    old_p.unlink()
-                updated_names.append(f"{rep['title']} ({rep['old_version']} → {rep['new_version']})")
+                if rep.get("old_version"):
+                    updated_names.append(f"{rep['title']} ({rep['old_version']} → {rep['new_version']})")
+                else:
+                    updated_names.append(f"+ {rep['title']} ({rep['new_version']})")
 
                 if manifest is not None:
+                    drop_paths = {f"mods/{rep['new_filename']}"}
+                    if old_fname:
+                        drop_paths.add(f"mods/{old_fname}")
                     mfiles = [
                         e for e in (manifest.get("managed_files") or [])
-                        if e.get("path") not in (f"mods/{rep['old_filename']}", f"mods/{rep['new_filename']}")
+                        if e.get("path") not in drop_paths
                     ]
                     mfiles.append({
                         "path": f"mods/{rep['new_filename']}",
@@ -2981,20 +3744,36 @@ class ModpackManager:
                     })
                     manifest["managed_files"] = mfiles
 
+            if highest_req_java:
+                cur_java = str(settings.runtime_config.get("java_path") or "java").strip()
+                cur_jver = JavaManager.get_java_version(cur_java)
+                if cur_jver is None or cur_jver < highest_req_java:
+                    better_java = JavaManager.get_java_for_major(highest_req_java)
+                    if better_java:
+                        settings.save_runtime_config({"java_path": better_java})
+
             if manifest is not None:
                 manifest["updated_at"] = datetime.now(timezone.utc).isoformat()
                 self.write_manifest(settings.data_dir, manifest)
 
             if activity_manager_obj:
+                summary = f"{len(updated_names)} mod(s): {', '.join(updated_names[:5])}"
+                if skipped_incompatible:
+                    summary += f" | Omitidos ({len(skipped_incompatible)}): {'; '.join(skipped_incompatible[:3])}"
                 activity_manager_obj.log(
                     category="update",
                     action="Mods actualizados",
-                    details=f"{len(updated_names)} mod(s): {', '.join(updated_names[:5])}",
+                    details=summary,
                     user="admin",
-                    status="success",
+                    status="warning" if skipped_incompatible else "success",
                 )
 
-            return {"status": "completed", "updated": updated_names, "count": len(updated_names)}
+            return {
+                "status": "completed",
+                "updated": updated_names,
+                "count": len(updated_names),
+                "skipped_incompatible": skipped_incompatible,
+            }
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
 

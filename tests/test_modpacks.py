@@ -1271,5 +1271,235 @@ def test_console_websocket_ping_and_live_world_protection_and_diagnostics(tmp_pa
     assert diag["category"] == "world"
 
 
+@pytest.mark.asyncio
+async def test_nested_java_constraint_and_asymmetricbattles_auto_heal(tmp_path):
+    """Verifies nested JAR Java>=25 detection and Modrinth project_id graph auto-heal (asymmetricbattles)."""
+    mods_dir = tmp_path / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Nested JAR inside c2me declaring java >= 25
+    nested_buf = io.BytesIO()
+    with zipfile.ZipFile(nested_buf, "w") as nzf:
+        nzf.writestr(
+            "fabric.mod.json",
+            json.dumps({
+                "id": "c2me-opts-natives-math",
+                "version": "0.4.0",
+                "depends": {"java": ">=25"},
+            }),
+        )
+    c2me_jar = mods_dir / "c2me-fabric-0.4.0.jar"
+    with zipfile.ZipFile(c2me_jar, "w") as zf:
+        zf.writestr(
+            "fabric.mod.json",
+            json.dumps({
+                "id": "c2me",
+                "version": "0.4.0",
+                "jars": [{"file": "META-INF/jars/c2me-opts-natives-math.jar"}],
+            }),
+        )
+        zf.writestr("META-INF/jars/c2me-opts-natives-math.jar", nested_buf.getvalue())
+
+    assert ModpackManager.detect_required_java_major(mods_dir) == 25
+
+    # 2. Mod depending on asymmetricbattles whose Modrinth slug is asymmetric-battles-api (via project_id)
+    raid_jar = mods_dir / "cobblemonraiddens-0.14.4.jar"
+    with zipfile.ZipFile(raid_jar, "w") as zf:
+        zf.writestr(
+            "fabric.mod.json",
+            json.dumps({
+                "id": "cobblemonraiddens",
+                "version": "0.14.4",
+                "depends": {"fabricloader": ">=0.19.0", "asymmetricbattles": ">=1.5.0"},
+            }),
+        )
+    raid_sha = hashlib.sha512(raid_jar.read_bytes()).hexdigest()
+
+    asym_buf = io.BytesIO()
+    with zipfile.ZipFile(asym_buf, "w") as azf:
+        azf.writestr("fabric.mod.json", json.dumps({"id": "asymmetricbattles", "version": "1.5.0"}))
+    asym_bytes = asym_buf.getvalue()
+    asym_sha = hashlib.sha512(asym_bytes).hexdigest()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v2/version_files":
+            return httpx.Response(
+                200,
+                json={
+                    raid_sha: {
+                        "id": "ver_raid",
+                        "project_id": "GebWh45l",
+                        "dependencies": [{"project_id": "sI88vVWl", "dependency_type": "required"}],
+                    }
+                },
+            )
+        if path == "/v2/project/sI88vVWl/version":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "ver_asym_150",
+                        "project_id": "sI88vVWl",
+                        "version_number": "1.5.0",
+                        "version_type": "release",
+                        "loaders": ["fabric"],
+                        "game_versions": ["1.21.1"],
+                        "files": [
+                            {
+                                "primary": True,
+                                "filename": "asymmetric-battles-api-1.5.0.jar",
+                                "url": "https://cdn.modrinth.com/data/sI88vVWl/asymmetric-battles-api-1.5.0.jar",
+                                "hashes": {"sha512": asym_sha},
+                            }
+                        ],
+                    }
+                ],
+            )
+        if path == "/data/sI88vVWl/asymmetric-battles-api-1.5.0.jar":
+            return httpx.Response(200, content=asym_bytes)
+        if path == "/v2/search":
+            return httpx.Response(200, json={"hits": []})
+        return httpx.Response(404, json={})
+
+    mgr = ModpackManager()
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+    with patch.object(settings, "runtime_config", {**settings.runtime_config, "loader_version": "0.19.5"}), \
+         patch("app.core.modpack_manager.JavaManager.get_max_available_java_major", return_value=25), \
+         patch("app.core.modpack_manager.httpx.AsyncClient", side_effect=lambda *a, **kw: orig_client(transport=transport)):
+        healed = await mgr.auto_heal_missing_server_dependencies(target_root=tmp_path, loader="fabric", mc_version="1.21.1")
+
+    assert healed == ["asymmetric-battles-api-1.5.0.jar"]
+    assert (mods_dir / "asymmetric-battles-api-1.5.0.jar").is_file()
+    assert mgr._find_missing_mod_ids_in_dir(mods_dir) == set()
+
+
+@pytest.mark.asyncio
+async def test_stage_mods_update_skips_loader_breaking_update_and_stages_required_deps(tmp_path):
+    """Ensures stage_mods_update skips cobblefurnies 1.2.1 (fabricloader>=0.20.1 on 0.19.5) and pulls missing deps."""
+    mods_dir = tmp_path / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+
+    # Current CobbleFurnies 1.2 (valid on fabricloader 0.19.5)
+    furnies_12 = io.BytesIO()
+    with zipfile.ZipFile(furnies_12, "w") as zf:
+        zf.writestr("fabric.mod.json", json.dumps({"id": "cobblefurnies", "version": "1.2", "depends": {"fabricloader": ">=0.18.0"}}))
+    furnies_12_bytes = furnies_12.getvalue()
+    (mods_dir / "CobbleFurnies-fabric-1.2.jar").write_bytes(furnies_12_bytes)
+    furnies_12_sha = hashlib.sha512(furnies_12_bytes).hexdigest()
+
+    # Incompatible CobbleFurnies 1.2.1 requiring fabricloader >= 0.20.1
+    furnies_121 = io.BytesIO()
+    with zipfile.ZipFile(furnies_121, "w") as zf:
+        zf.writestr("fabric.mod.json", json.dumps({"id": "cobblefurnies", "version": "1.2.1", "depends": {"fabricloader": ">=0.20.1"}}))
+    furnies_121_bytes = furnies_121.getvalue()
+    furnies_121_sha = hashlib.sha512(furnies_121_bytes).hexdigest()
+
+    # Current Raid Dens 0.13.5 -> update 0.14.4 requires asymmetricbattles >= 1.5.0
+    raid_old = io.BytesIO()
+    with zipfile.ZipFile(raid_old, "w") as zf:
+        zf.writestr("fabric.mod.json", json.dumps({"id": "cobblemonraiddens", "version": "0.13.5", "depends": {"fabricloader": ">=0.18.0"}}))
+    raid_old_bytes = raid_old.getvalue()
+    (mods_dir / "cobblemonraiddens-0.13.5.jar").write_bytes(raid_old_bytes)
+    raid_old_sha = hashlib.sha512(raid_old_bytes).hexdigest()
+
+    raid_new = io.BytesIO()
+    with zipfile.ZipFile(raid_new, "w") as zf:
+        zf.writestr("fabric.mod.json", json.dumps({"id": "cobblemonraiddens", "version": "0.14.4", "depends": {"fabricloader": ">=0.19.0", "asymmetricbattles": ">=1.5.0"}}))
+    raid_new_bytes = raid_new.getvalue()
+    raid_new_sha = hashlib.sha512(raid_new_bytes).hexdigest()
+
+    asym = io.BytesIO()
+    with zipfile.ZipFile(asym, "w") as zf:
+        zf.writestr("fabric.mod.json", json.dumps({"id": "asymmetricbattles", "version": "1.5.0"}))
+    asym_bytes = asym.getvalue()
+    asym_sha = hashlib.sha512(asym_bytes).hexdigest()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v2/version_files":
+            return httpx.Response(
+                200,
+                json={
+                    furnies_12_sha: {"id": "vf12", "project_id": "proj_furnies", "version_number": "1.2"},
+                    raid_old_sha: {"id": "vr135", "project_id": "proj_raid", "version_number": "0.13.5"},
+                },
+            )
+        if path == "/v2/projects":
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "proj_furnies", "slug": "cobblefurnies", "title": "CobbleFurnies"},
+                    {"id": "proj_raid", "slug": "cobblemonraiddens", "title": "Cobblemon Raid Dens"},
+                ],
+            )
+        if path == "/v2/version_files/update":
+            return httpx.Response(
+                200,
+                json={
+                    furnies_12_sha: {
+                        "id": "vf121",
+                        "project_id": "proj_furnies",
+                        "version_number": "1.2.1",
+                        "version_type": "release",
+                        "files": [{"primary": True, "filename": "CobbleFurnies-fabric-1.2.1.jar", "url": "https://cdn.modrinth.com/data/f/121.jar", "hashes": {"sha512": furnies_121_sha}}],
+                    },
+                    raid_old_sha: {
+                        "id": "vr144",
+                        "project_id": "proj_raid",
+                        "version_number": "0.14.4",
+                        "version_type": "release",
+                        "dependencies": [{"project_id": "proj_asym", "dependency_type": "required"}],
+                        "files": [{"primary": True, "filename": "cobblemonraiddens-0.14.4.jar", "url": "https://cdn.modrinth.com/data/r/0144.jar", "hashes": {"sha512": raid_new_sha}}],
+                    },
+                },
+            )
+        if path == "/v2/project/proj_furnies/version":
+            return httpx.Response(200, json=[])
+        if path == "/v2/project/proj_asym/version":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "vasym150",
+                        "project_id": "proj_asym",
+                        "version_number": "1.5.0",
+                        "version_type": "release",
+                        "files": [{"primary": True, "filename": "asymmetric-battles-api-1.5.0.jar", "url": "https://cdn.modrinth.com/data/a/150.jar", "hashes": {"sha512": asym_sha}}],
+                    }
+                ],
+            )
+        if path == "/data/f/121.jar":
+            return httpx.Response(200, content=furnies_121_bytes)
+        if path == "/data/r/0144.jar":
+            return httpx.Response(200, content=raid_new_bytes)
+        if path == "/data/a/150.jar":
+            return httpx.Response(200, content=asym_bytes)
+        return httpx.Response(404, json={})
+
+    mgr = ModpackManager()
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+    with patch.object(settings, "data_dir", tmp_path), \
+         patch.object(settings, "runtime_config", {**settings.runtime_config, "server_type": "fabric", "server_version": "1.21.1", "loader_version": "0.19.5"}), \
+         patch("app.core.modpack_manager.JavaManager.get_max_available_java_major", return_value=25), \
+         patch("app.core.modpack_manager.httpx.AsyncClient", side_effect=lambda *a, **kw: orig_client(transport=transport)):
+        staged = await mgr.stage_mods_update()
+        assert len(staged["skipped_incompatible"]) == 1
+        assert "CobbleFurnies" in staged["skipped_incompatible"][0]
+        assert "fabricloader" in staged["skipped_incompatible"][0]
+
+        res = mgr.apply_staged_mods_update(staged)
+        assert res["count"] == 2  # raid dens + auto-staged asymmetricbattles
+        assert (mods_dir / "CobbleFurnies-fabric-1.2.jar").is_file()
+        assert not (mods_dir / "CobbleFurnies-fabric-1.2.1.jar").exists()
+        assert (mods_dir / "cobblemonraiddens-0.14.4.jar").is_file()
+        assert not (mods_dir / "cobblemonraiddens-0.13.5.jar").exists()
+        assert (mods_dir / "asymmetric-battles-api-1.5.0.jar").is_file()
+        assert mgr._find_missing_mod_ids_in_dir(mods_dir) == set()
+
+
+
 
 
