@@ -1,12 +1,13 @@
 services:
   dockraft:
     image: marcusm99/dockraft:latest
+    container_name: dockraft
     build: .
     restart: unless-stopped
     ports:
       # Panel de Control Web
       - "${PANEL_PORT:-8000}:8000"
-      # Puertos Minecraft Java (5 servidores: 25565-25569; amplía el rango si necesitas más o usa Playit.gg)
+      # Puertos Minecraft Java (5 servidores: 25565-25569; amplía el rango si necesitas más o usa Playit.gg en el host)
       - "${MC_JAVA_PORTS:-25565-25569}:25565-25569"
       # Puertos Minecraft Bedrock (5 servidores de 2 en 2 por IPv4+IPv6: 19132/19133, 19134/19135, 19136/19137, 19138/19139, 19140/19141)
       - "${MC_BEDROCK_PORTS:-19132-19141}:19132-19141/udp"
@@ -18,15 +19,10 @@ services:
       # UID/GID del propietario en el host para evitar errores de permisos en volúmenes/instancias
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
-      # Nombre identificador visible en el login y panel izquierdo (opcional; por defecto usa el nombre del servidor)
-      - INSTANCE_NAME=${INSTANCE_NAME:-}
       # Modo Multi-Usuario con SQLite (false = multi-instancia bajo tu usuario admin; true = habilita crear cuentas de clientes)
       - MULTI_USER=${MULTI_USER:-false}
       - INSTANCES_DIR=${INSTANCES_DIR:-/server_instances}
-      # Playit.gg automático (opcional: al definir PLAYIT_SECRET_KEY se activa automáticamente)
-      - PLAYIT_ENABLED=${PLAYIT_ENABLED:-false}
-      - PLAYIT_SECRET_KEY=${PLAYIT_SECRET_KEY:-}
-      # Para exponer múltiples servidores Java en Docker, puedes mapear un rango en ports: e.g. "25565-25575:25565-25575" (o usar Playit.gg)
+      # Si usas Playit.gg en el servidor base (host), asigna manualmente la IP/dominio de cada servidor desde el Hub.
       # Zona horaria del servidor (ej. America/Guayaquil, Europe/Madrid, America/Mexico_City)
       - TZ=${TZ:-America/Guayaquil}
       # Usuario administrador para acceder al panel web

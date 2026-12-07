@@ -5,6 +5,17 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.0.1] - 2026-12-07
+
+### Cambiado / Mejorado (Changed & Improved)
+- **Control Manual de IPs/Túneles por Servidor (`docker-compose.yml`, `Dockerfile`, `.env.example`, `app/config.py`, `web/templates/tabs/admin.html`):**
+  - Se retiró el agente integrado de Playit.gg dentro del contenedor (`playit_manager.py`, pestaña `Playit.gg & Red`, variables `PLAYIT_ENABLED`/`PLAYIT_SECRET_KEY` y paquete `playit` en Docker) para evitar cuellos de botella de red dentro del contenedor. Ahora el administrador ejecuta Playit.gg directamente en el servidor base (host) y configura manualmente la IP o dominio público de cada servidor desde el Hub.
+- **Monitor de Red Dedicado y Gráfica de Bajada/Subida en Vivo (`app/core/network_monitor.py`, `app/core/metrics_manager.py`, `app/routers/admin.py`, `web/templates/tabs/metrics.html`, `web/static/js/metrics.js`):**
+  - Nuevo `NetworkMonitor` con muestreo continuo cada `2s` mediante reloj monotónico (`time.monotonic()`), agregando únicamente interfaces reales (excluyendo `loopback`/`lo`/`isatap`/`teredo`) para medir con precisión tasas de **bajada (`RX`) y subida (`TX`)** en `KB/s`, `MB/s` y `Mbps`, picos de sesión, promedio móvil, totales transferidos, descartes de paquetes (`dropin`/`dropout`) y conexiones activas por puerto.
+  - Nuevos endpoints `GET /api/network/status` y `POST /api/network/ping`, y nueva gráfica interactiva **Tráfico de Red (Bajada ↓ / Subida ↑)** en la pestaña **Métricas**.
+
+---
+
 ## [2.0.0] - 2026-12-06
 
 ### Añadido (Added)

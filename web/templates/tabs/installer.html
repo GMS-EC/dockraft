@@ -545,7 +545,11 @@
     <div class="grid-2">
       <!-- Left Column: Version & Resource Allocation -->
       <div class="card" style="background: rgba(17, 24, 39, 0.4);">
+        {% if is_admin %}
         <div class="card-title" data-i18n="t_install_res_title">Versión y Asignación de Recursos</div>
+        {% else %}
+        <div class="card-title" data-i18n="t_install_client_version_title">Versión del Servidor</div>
+        {% endif %}
 
         <div class="form-group">
           <label class="form-label" for="installer-server-name" data-i18n="t_install_server_name">Nombre del Servidor</label>
@@ -590,16 +594,23 @@
           </div>
         </div>
 
-        <div class="grid-2" style="margin-bottom: 0;">
+        {% set _plan_ram_mb = (active_instance.max_ram_mb if active_instance and active_instance.max_ram_mb is defined else 2048) %}
+        {% set _plan_max_ram = ((_plan_ram_mb // 1024) ~ 'G') if (_plan_ram_mb >= 1024 and _plan_ram_mb % 1024 == 0) else (_plan_ram_mb ~ 'M') %}
+        {% set _plan_min_ram = '1G' if _plan_ram_mb >= 1024 else (_plan_ram_mb ~ 'M') %}
+        {% set _plan_cpu = active_instance.max_cpu_cores if active_instance and active_instance.max_cpu_cores is defined else 2 %}
+        {% set _plan_disk = active_instance.max_disk_gb if active_instance and active_instance.max_disk_gb is defined else 10.0 %}
+        {% set _plan_backups = active_instance.max_backups if active_instance and active_instance.max_backups is defined else 5 %}
+
+        <div class="grid-2" style="margin-bottom: 0;{{ ' display: none;' if not is_admin else '' }}" id="installer-cpu-disk-group">
           <div class="form-group">
             <label class="form-label" for="install-cpu-cores" data-i18n="t_install_cpu_cores">Núcleos de CPU</label>
-            <input type="number" class="form-input" id="install-cpu-cores" min="1" max="64" value="2">
+            <input type="number" class="form-input" id="install-cpu-cores" min="1" max="64" value="{{ _plan_cpu if not is_admin else 2 }}" {{ 'disabled' if not is_admin else '' }}>
             <div class="field-hint" data-i18n="t_install_cpu_cores_hint">Hilos Java / Bedrock max-threads.</div>
           </div>
 
           <div class="form-group">
             <label class="form-label" for="install-disk-limit" data-i18n="t_install_disk_limit">Límite Disco (GB)</label>
-            <input type="number" class="form-input" id="install-disk-limit" min="1" step="0.5" value="10">
+            <input type="number" class="form-input" id="install-disk-limit" min="1" step="0.5" value="{{ _plan_disk if not is_admin else 10 }}" {{ 'disabled' if not is_admin else '' }}>
             <div class="field-hint" data-i18n="t_install_disk_limit_hint">Capacidad para datos y backups.</div>
           </div>
         </div>
@@ -607,29 +618,56 @@
 
       <!-- Right Column: Memory & Optimizations -->
       <div class="card" style="background: rgba(17, 24, 39, 0.4);">
+        {% if is_admin %}
         <div class="card-title" data-i18n="t_install_ram_title">Asignación de Memoria (RAM)</div>
-
-        <div class="form-group">
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;">
-            <label class="form-label" style="margin-bottom: 0;" data-i18n="t_install_max_ram">RAM Máxima (-Xmx)</label>
-            <div id="modpack-ram-hint-bar" style="display: none; align-items: center; gap: 6px; font-size: 0.74rem; color: var(--text-muted); background: rgba(60, 163, 116, 0.08); border: 1px solid rgba(60, 163, 116, 0.25); padding: 2px 8px; border-radius: 999px;">
-              <span id="modpack-ram-hint-text"></span>
-              <button type="button" id="btn-apply-recommended-ram" style="background: none; border: none; color: #58a6ff; font-size: 0.73rem; font-weight: 600; cursor: pointer; padding: 0; text-decoration: underline;" data-i18n="t_install_mp_ram_apply">Aplicar</button>
-            </div>
+        {% else %}
+        <div class="card-title" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span data-i18n="t_install_client_plan_title">Recursos Asignados</span>
+          <span class="role-badge" data-i18n="settings_quota_locked_hint">Asignado por el administrador</span>
+        </div>
+        <div class="installer-client-plan-grid" id="installer-client-plan-box">
+          <div class="installer-client-plan-item">
+            <span class="installer-plan-label" data-i18n="t_install_max_ram">RAM Máxima (-Xmx)</span>
+            <strong class="installer-plan-val">{{ ((_plan_ram_mb / 1024)|round(1) ~ ' GB') if _plan_ram_mb >= 1024 else (_plan_ram_mb ~ ' MB') }}</strong>
           </div>
-          <input type="text" class="form-input" id="install-max-ram" value="2G" placeholder="ej: 2G o 2048M" data-i18n-placeholder="t_install_max_ram_ph">
-          <div style="display: flex; gap: 8px; margin-top: 6px;">
-            <button type="button" class="chip-btn ram-chip" data-ram="1G">1 GB</button>
-            <button type="button" class="chip-btn ram-chip" data-ram="2G">2 GB</button>
-            <button type="button" class="chip-btn ram-chip" data-ram="4G">4 GB</button>
-            <button type="button" class="chip-btn ram-chip" data-ram="6G">6 GB</button>
-            <button type="button" class="chip-btn ram-chip" data-ram="8G">8 GB</button>
+          <div class="installer-client-plan-item">
+            <span class="installer-plan-label" data-i18n="t_install_cpu_cores">Núcleos de CPU</span>
+            <strong class="installer-plan-val">{{ _plan_cpu }} vCPU</strong>
+          </div>
+          <div class="installer-client-plan-item">
+            <span class="installer-plan-label" data-i18n="t_install_disk_limit">Límite Disco (GB)</span>
+            <strong class="installer-plan-val">{{ _plan_disk }} GB</strong>
+          </div>
+          <div class="installer-client-plan-item">
+            <span class="installer-plan-label" data-i18n="admin_field_backups">Máx. Backups</span>
+            <strong class="installer-plan-val">{{ _plan_backups }}</strong>
           </div>
         </div>
+        {% endif %}
 
-        <div class="form-group">
-          <label class="form-label" data-i18n="t_install_min_ram">RAM Mínima (-Xms)</label>
-          <input type="text" class="form-input" id="install-min-ram" value="1G" placeholder="ej: 1G" data-i18n-placeholder="t_install_min_ram_ph">
+        <div id="installer-ram-controls-group" {% if not is_admin %}style="display: none;"{% endif %}>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;">
+              <label class="form-label" style="margin-bottom: 0;" data-i18n="t_install_max_ram">RAM Máxima (-Xmx)</label>
+              <div id="modpack-ram-hint-bar" style="display: none; align-items: center; gap: 6px; font-size: 0.74rem; color: var(--text-muted); background: rgba(60, 163, 116, 0.08); border: 1px solid rgba(60, 163, 116, 0.25); padding: 2px 8px; border-radius: 999px;">
+                <span id="modpack-ram-hint-text"></span>
+                <button type="button" id="btn-apply-recommended-ram" style="background: none; border: none; color: #58a6ff; font-size: 0.73rem; font-weight: 600; cursor: pointer; padding: 0; text-decoration: underline;" data-i18n="t_install_mp_ram_apply">Aplicar</button>
+              </div>
+            </div>
+            <input type="text" class="form-input" id="install-max-ram" value="{{ _plan_max_ram if not is_admin else '2G' }}" placeholder="ej: 2G o 2048M" data-i18n-placeholder="t_install_max_ram_ph" {{ 'disabled' if not is_admin else '' }}>
+            <div style="display: flex; gap: 8px; margin-top: 6px;">
+              <button type="button" class="chip-btn ram-chip" data-ram="1G">1 GB</button>
+              <button type="button" class="chip-btn ram-chip" data-ram="2G">2 GB</button>
+              <button type="button" class="chip-btn ram-chip" data-ram="4G">4 GB</button>
+              <button type="button" class="chip-btn ram-chip" data-ram="6G">6 GB</button>
+              <button type="button" class="chip-btn ram-chip" data-ram="8G">8 GB</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" data-i18n="t_install_min_ram">RAM Mínima (-Xms)</label>
+            <input type="text" class="form-input" id="install-min-ram" value="{{ _plan_min_ram if not is_admin else '1G' }}" placeholder="ej: 1G" data-i18n-placeholder="t_install_min_ram_ph" {{ 'disabled' if not is_admin else '' }}>
+          </div>
         </div>
 
         <div class="toggle-wrapper" id="aikar-flags-group">

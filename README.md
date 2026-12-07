@@ -48,7 +48,7 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
 
 - **SQLite embebido (modo WAL)**: Toda la configuración, usuarios, instancias, tareas, registros y webhooks se guardan en un único archivo local (`.dockraft_state/dockraft.db`) con migración automática desde v1.x.
 - **Multi-Instancia por defecto + Multi-Usuario opcional (`MULTI_USER=true`)**: Gestiona varios servidores desde el Hub principal bajo tu cuenta `admin` o habilita cuentas de clientes con cuotas de RAM, CPU, disco, backups e IP personalizada.
-- **Playit.gg automático opcional (`PLAYIT_ENABLED` / `PLAYIT_SECRET_KEY`)**: Agente integrado con *Claim URL* en 1 clic, detección de túneles y telemetría de red RX/TX + latencia en vivo.
+- **IP/Dominio manual por servidor y Telemetría de Red en Vivo**: Asigna la IP de Playit.gg (instalado en el servidor base) o dominio propio en cada instancia y monitorea **bajada/subida en tiempo real (`KB/s`, `MB/s`, `Mbps`)**, picos, totales de sesión, conexiones y latencia con gráfica dedicada en **Métricas**.
 - **Aprovechamiento máximo del hardware**: El panel corre en un único proceso asíncrono en Python con FastAPI/Uvicorn consumiendo **~50–80 MB de RAM** y **~0 % de CPU en reposo**.
 
 ---
@@ -159,15 +159,15 @@ Crea una carpeta en tu servidor y un archivo `docker-compose.yml` con el siguien
 services:
   dockraft:
     image: marcusm99/dockraft:latest
+    container_name: dockraft
     restart: unless-stopped
     ports:
       - "8000:8000" # Panel Web
-      - "25565:25565" # Minecraft Java (TCP)
-      - "19132:19132/udp" # Minecraft Bedrock (UDP)
+      - "25565-25569:25565-25569" # 5 servidores Minecraft Java (TCP)
+      - "19132-19141:19132-19141/udp" # 5 servidores Minecraft Bedrock (UDP pares IPv4+IPv6)
     environment:
       - PUID=1000 # UID del usuario en el host para permisos de carpetas/volúmenes
       - PGID=1000 # GID del grupo en el host para permisos de carpetas/volúmenes
-      - INSTANCE_NAME= # Identificador visible en Login y barra lateral (vacío = nombre del servidor)
       - TZ=America/Guayaquil # Zona horaria para respaldos y tareas programadas
       - ADMIN_USER=admin # Usuario del panel web
       - ADMIN_PASSWORD=MiContraseñaSegura # Contraseña obligatoria (si está vacía, genera una aleatoria en logs)
@@ -182,6 +182,8 @@ services:
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
+      - ./instances:/server_instances
+      - ./.dockraft_state:/app/.dockraft_state
 ```
 
 Luego inicia el contenedor:
@@ -212,20 +214,9 @@ docker compose up -d
 
 El panel estará disponible de inmediato en **`http://localhost:8000`** (o en la IP pública de tu servidor).
 
-#### Opción 3: Múltiples servidores (1 contenedor = 1 servidor)
+#### Opción 3: Múltiples servidores en el mismo contenedor (Hub)
 
-Como `docker-compose.yml` no fija un `container_name` único, ajusta automáticamente los permisos de carpetas usando `PUID`/`PGID` al iniciar (sin ejecutar la app ni Minecraft como `root`) y parametriza puertos, identificador visible (`INSTANCE_NAME`) y rutas mediante `.env`, puedes levantar tantos contenedores independientes como necesites:
-
-- **Desde carpetas separadas:** copia `docker-compose.yml` y `.env` en otra carpeta (`instancia-1/`, `instancia-2/`, etc.) y cambia `INSTANCE_NAME`, `PANEL_PORT`, `MC_JAVA_PORT` y `MC_BEDROCK_PORT` en el nuevo `.env` antes de ejecutar `docker compose up -d`.
-- **Desde la misma carpeta con proyectos aislados (`-p` y `--env-file`):**
-  ```bash
-  cp .env.example .env.cobblemon
-  # Edita .env.cobblemon con identificador, puertos y carpetas propias, por ejemplo:
-  # INSTANCE_NAME=Cobblemon, PUID=1000, PGID=1000
-  # PANEL_PORT=8001, MC_JAVA_PORT=25566, MC_BEDROCK_PORT=19133
-  # DATA_DIR=./instancias/cobblemon/data, BACKUPS_DIR=./instancias/cobblemon/backups
-  docker compose -p dockraft-cobblemon --env-file .env.cobblemon up -d
-  ```
+Ya no necesitas levantar un contenedor por servidor: desde la vista principal (**Hub → + Nueva Instancia**) puedes crear y administrar múltiples servidores Java y Bedrock dentro del mismo contenedor `dockraft` usando los puertos preconfigurados (`25565-25569` para Java y `19132, 19134, 19136, 19138, 19140` para Bedrock). Si necesitas más puertos, solo amplía `MC_JAVA_PORTS` o `MC_BEDROCK_PORTS` en tu `.env`.
 
 ---
 
@@ -254,7 +245,6 @@ docker run -d \
 | :----------------------- | :-----------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PORT`                   |       `8000`        | Puerto web de acceso al panel.                                                                                                                                                                                             |
 | `PUID` / `PGID`          |       `1000`        | UID/GID del propietario en el host para `/server_data` y `/server_backups`; el entrypoint ajusta permisos al iniciar y ejecuta la app sin `root`.                                                                           |
-| `INSTANCE_NAME`          |     _(automático)_  | Identificador visible en Login, barra lateral y título de pestaña. Si queda vacío, usa el `server_name` configurado (o `"Mi Servidor Dockraft"` por defecto).                                                              |
 | `ADMIN_USER`             |       `admin`       | Nombre de usuario de inicio de sesión.                                                                                                                                                                                     |
 | `ADMIN_PASSWORD`         |     _(efímera)_     | Contraseña del panel (obligatoria). Si se deja vacía, se genera una aleatoria efímera al arrancar y se imprime en los logs.                                                                                                |
 | `SECRET_KEY`             |     _(efímera)_     | Clave para firmar sesiones criptográficas HMAC. Si no se define, se guarda en `DOCKRAFT_STATE_DIR` (`/app/.dockraft_state`, fuera de `/server_data`); defínela en `.env` para conservar sesiones al recrear el contenedor. |
@@ -265,8 +255,6 @@ docker run -d \
 | `TRUSTED_PROXIES`        |   `127.0.0.1,::1`   | Lista separada por comas de IPs o rangos CIDR del proxy inverso de confianza (por ejemplo, la subred bridge de Docker).                                                                                                    |
 | `MULTI_USER`             |       `false`       | Habilita cuentas de usuarios clientes (`client`) con cuotas de RAM/CPU/Disco/Backups, bloqueo de puertos e IP personalizada por servidor.                                                                                  |
 | `INSTANCES_DIR`          | `/server_instances` | Directorio base donde se almacenan los datos y respaldos de las instancias adicionales creadas desde el Hub.                                                                                                               |
-| `PLAYIT_ENABLED`         |       `false`       | Inicia automáticamente el agente integrado de Playit.gg al arrancar Dockraft.                                                                                                                                              |
-| `PLAYIT_SECRET_KEY`      |      _(vacía)_      | Clave secreta del agente Playit.gg (si se define, activa `PLAYIT_ENABLED` automáticamente).                                                                                                                                |
 
 ---
 
@@ -275,7 +263,7 @@ docker run -d \
 - **`/server_data`**: Aloja el servidor principal (`default`: mundos, plugins, mods, configuraciones y logs).
 - **`/server_backups`**: Carpeta aislada donde se guardan las copias de seguridad `.zip` del servidor principal.
 - **`/server_instances`**: Aloja los datos y respaldos de las instancias adicionales creadas desde el Hub de servidores.
-- **`/app/.dockraft_state`**: Estado interno del panel (incluye `dockraft.db` en SQLite WAL, `.secret_key` y `playit.toml`).
+- **`/app/.dockraft_state`**: Estado interno del panel (incluye `dockraft.db` en SQLite WAL y `.secret_key`).
 
 > **Permisos en Linux (`PUID`/`PGID`)**: El contenedor nunca ejecuta Dockraft ni Minecraft como `root`. Desde `v1.8.0`, el script de entrada alinea automáticamente la propiedad de `./data` y `./backups` con `PUID`/`PGID` (por defecto `1000:1000`) al arrancar y baja privilegios inmediatamente mediante `setpriv` antes de iniciar el servicio.
 
@@ -307,7 +295,7 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
 
 - **Embedded SQLite (WAL mode)**: Configuration, users, server instances, scheduled tasks, logs, and webhooks live in a single local file (`.dockraft_state/dockraft.db`) with automatic migration from v1.x.
 - **Multi-Instance by default + Optional Multi-User (`MULTI_USER=true`)**: Manage multiple servers from the Hub directory under your `admin` account, or enable client accounts with RAM/CPU/disk/backup quotas and custom addresses.
-- **Built-in Playit.gg (`PLAYIT_ENABLED` / `PLAYIT_SECRET_KEY`)**: Optional integrated agent with 1-click claim URL, tunnel auto-sync, and live RX/TX network & tunnel latency telemetry.
+- **Manual Per-Server Connect IP & Live Network Telemetry**: Assign each instance's Playit.gg address (running on the host) or custom domain manually and monitor **live download/upload throughput (`KB/s`, `MB/s`, `Mbps`)**, peaks, session totals, active connections, and endpoint latency with a dedicated chart in **Metrics**.
 - **Maximum hardware efficiency**: Runs as a single async FastAPI/Uvicorn process consuming **~50–80 MB of RAM** and **~0% CPU at idle**.
 
 ---
@@ -416,15 +404,15 @@ Create a new directory and save the following as `docker-compose.yml`:
 services:
   dockraft:
     image: marcusm99/dockraft:latest
+    container_name: dockraft
     restart: unless-stopped
     ports:
       - "8000:8000" # Web Panel
-      - "25565:25565" # Minecraft Java (TCP)
-      - "19132:19132/udp" # Minecraft Bedrock (UDP)
+      - "25565-25569:25565-25569" # 5 Minecraft Java servers (TCP)
+      - "19132-19141:19132-19141/udp" # 5 Minecraft Bedrock server pairs (IPv4+IPv6 UDP)
     environment:
       - PUID=1000 # Host user UID for folder/volume permissions
       - PGID=1000 # Host group GID for folder/volume permissions
-      - INSTANCE_NAME= # Visible label in Login & left sidebar (empty = server name fallback)
       - TZ=America/Guayaquil # Timezone for backups and scheduled tasks
       - ADMIN_USER=admin # Web panel administrator username
       - ADMIN_PASSWORD=MySecurePassword # Mandatory password (if empty, a random one is printed in startup logs)
@@ -439,6 +427,8 @@ services:
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
+      - ./instances:/server_instances
+      - ./.dockraft_state:/app/.dockraft_state
 ```
 
 Then launch the container:
@@ -469,20 +459,9 @@ docker compose up -d
 
 Open your browser at **`http://localhost:8000`** (or your server's public IP).
 
-#### Option 3: Multiple Servers (1 Container = 1 Server)
+#### Option 3: Multiple Servers in a Single Container (Hub)
 
-Because `docker-compose.yml` leaves container naming to Compose, aligns host bind-mount ownership automatically on startup via `PUID`/`PGID` (while always dropping privileges via `setpriv` before running Dockraft/Minecraft), and parameterizes ports, visible `INSTANCE_NAME`, and volume paths via `.env`, you can run multiple isolated containers smoothly:
-
-- **Separate directories:** copy `docker-compose.yml` and `.env` into a new folder (`instance-1/`, `instance-2/`, etc.), change `INSTANCE_NAME`, `PANEL_PORT`, `MC_JAVA_PORT`, and `MC_BEDROCK_PORT` in `.env`, and run `docker compose up -d`.
-- **Same repository directory using `-p` and `--env-file`:**
-  ```bash
-  cp .env.example .env.cobblemon
-  # Edit .env.cobblemon with unique identifier, ports, and folders, e.g.:
-  # INSTANCE_NAME=Cobblemon, PUID=1000, PGID=1000
-  # PANEL_PORT=8001, MC_JAVA_PORT=25566, MC_BEDROCK_PORT=19133
-  # DATA_DIR=./instancias/cobblemon/data, BACKUPS_DIR=./instancias/cobblemon/backups
-  docker compose -p dockraft-cobblemon --env-file .env.cobblemon up -d
-  ```
+You no longer need one container per server: from the main Hub (**Servers → + New Instance**) you can create and manage multiple Java and Bedrock servers inside the single `dockraft` container using the pre-mapped port ranges (`25565-25569` for Java and `19132, 19134, 19136, 19138, 19140` for Bedrock). Expand `MC_JAVA_PORTS` or `MC_BEDROCK_PORTS` in `.env` if you need more.
 
 ---
 
@@ -511,7 +490,6 @@ docker run -d \
 | :----------------------- | :-----------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PORT`                   |       `8000`        | Web panel port.                                                                                                                                                                                                |
 | `PUID` / `PGID`          |       `1000`        | Host UID/GID used for `/server_data` and `/server_backups`; the entrypoint aligns ownership on startup and drops privileges via `setpriv` before starting the app.                                             |
-| `INSTANCE_NAME`          |      _(auto)_       | Visible label on Login, left sidebar, and browser tab title. If omitted/empty, falls back to the configured `server_name` (or `"Mi Servidor Dockraft"` by default).                                            |
 | `ADMIN_USER`             |       `admin`       | Administrator username for login.                                                                                                                                                                              |
 | `ADMIN_PASSWORD`         |    _(ephemeral)_    | Web panel password (mandatory). If left empty, a random ephemeral password is generated on startup and printed to the container logs.                                                                          |
 | `SECRET_KEY`             |    _(ephemeral)_    | Cryptographic key used to sign HMAC session tokens. Stored in `DOCKRAFT_STATE_DIR` (`/app/.dockraft_state`, outside `/server_data`) when unset; define it in `.env` so sessions survive container recreations. |
@@ -522,8 +500,6 @@ docker run -d \
 | `TRUSTED_PROXIES`        |   `127.0.0.1,::1`   | Comma-separated list of trusted reverse proxy IPs or CIDR ranges (e.g., your Docker bridge subnet).                                                                                                            |
 | `MULTI_USER`             |       `false`       | Enables client user accounts (`client`) with RAM/CPU/Disk/Backup quotas, locked ports, and custom per-server addresses.                                                                                        |
 | `INSTANCES_DIR`          | `/server_instances` | Base directory storing data and backups for additional server instances created from the Hub.                                                                                                                  |
-| `PLAYIT_ENABLED`         |       `false`       | Automatically starts the built-in Playit.gg agent on Dockraft startup.                                                                                                                                         |
-| `PLAYIT_SECRET_KEY`      |      _(empty)_      | Playit.gg agent secret key (when set, `PLAYIT_ENABLED` is enabled automatically).                                                                                                                              |
 
 ---
 
@@ -532,7 +508,7 @@ docker run -d \
 - **`/server_data`**: Holds the primary (`default`) Minecraft server (worlds, plugins, mods, configs, and logs).
 - **`/server_backups`**: Isolated directory storing compressed `.zip` backup archives for the primary server.
 - **`/server_instances`**: Holds data and backups for additional server instances created from the Hub.
-- **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db`, `.secret_key`, and `playit.toml`).
+- **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db` and `.secret_key`).
 
 > **Linux Volume Permissions (`PUID`/`PGID`)**: Dockraft and Minecraft never run as `root`. Since `v1.8.0`, the entrypoint automatically aligns ownership of `./data` and `./backups` with `PUID`/`PGID` (default `1000:1000`) on startup and drops privileges via `setpriv` before launching the service.
 

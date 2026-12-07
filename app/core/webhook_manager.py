@@ -461,12 +461,26 @@ class WebhookManager:
 
     def dispatch(self, event_type: str, title: str, message: str, color: int = 0x388bfd, fields: Optional[List[Dict[str, Any]]] = None) -> None:
         """Dispatches event notifications asynchronously to all configured and enabled channels."""
+        # Ensure fields are populated if not provided
+        effective_fields = fields if fields is not None else self._build_default_fields(event_type, color)
+
+        # Forward critical operational alerts (crashes / low TPS failures) to Admin Telegram
+        if event_type == "server_crash":
+            try:
+                from app.core.admin_notifications import dispatch_admin_telegram_bg
+                dispatch_admin_telegram_bg("crashes", title, message, effective_fields)
+            except Exception:
+                pass
+        elif event_type == "low_tps":
+            try:
+                from app.core.admin_notifications import dispatch_admin_telegram_bg
+                dispatch_admin_telegram_bg("failures", title, message, effective_fields)
+            except Exception:
+                pass
+
         events_cfg = self.config.get("events", {})
         if not events_cfg.get(event_type, True):
             return  # Event is disabled by user
-
-        # Ensure fields are populated if not provided
-        effective_fields = fields if fields is not None else self._build_default_fields(event_type, color)
 
         # Run non-blocking in active event loop (or daemon thread when called from worker thread)
         try:

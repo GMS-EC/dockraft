@@ -6,8 +6,8 @@
     </div>
     <div class="logo-text">
       <h1>Dockraft</h1>
-      {% if instance_name %}
-      <div class="sidebar-instance-badge" id="sidebar-instance-name" data-locked="{{ 'true' if instance_name_locked else 'false' }}" title="{{ instance_name }}">
+      {% if view_mode == 'server' and instance_name %}
+      <div class="sidebar-instance-badge" id="sidebar-instance-name" title="{{ instance_name }}">
         <span class="instance-badge-dot" aria-hidden="true"></span>
         <span class="instance-badge-name">{{ instance_name }}</span>
       </div>
@@ -23,15 +23,34 @@
         <span data-i18n="nav_hub_servers">Servidores</span>
       </button>
       {% if is_admin %}
-      <button class="nav-btn" data-tab="hub-playit" id="tab-btn-hub-playit">
-        <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        <span data-i18n="nav_hub_playit">Playit.gg &amp; Red</span>
+      <button class="nav-btn" data-tab="hub-network" id="tab-btn-hub-network">
+        <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        <span data-i18n="nav_hub_network">Monitor</span>
+      </button>
+      <button class="nav-btn" data-tab="hub-notifications" id="tab-btn-hub-notifications">
+        <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span data-i18n="nav_hub_notifications">Notificaciones</span>
       </button>
       {% endif %}
       {% if is_admin and multi_user %}
       <button class="nav-btn" data-tab="hub-users" id="tab-btn-hub-users">
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span data-i18n="nav_hub_users">Usuarios</span>
+      </button>
+      {% endif %}
+      {% if is_admin %}
+      <button class="nav-btn" data-tab="hub-billing" id="tab-btn-hub-billing">
+        <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+        <span data-i18n="nav_hub_billing">Facturación</span>
+        <span class="nav-alert-badge" id="nav-billing-badge" style="display:none;">0</span>
+      </button>
+      <button class="nav-btn" data-tab="hub-plans" id="tab-btn-hub-plans">
+        <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <span data-i18n="nav_hub_plans">Planes</span>
+      </button>
+      <button class="nav-btn" data-tab="hub-create-server" id="tab-btn-hub-create-server">
+        <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        <span data-i18n="nav_hub_create_server">Crear servidor</span>
       </button>
       {% endif %}
     </div>
@@ -50,6 +69,18 @@
         {% endfor %}
       </select>
       {% endif %}
+
+      <div class="sidebar-connect-box" id="sidebar-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress();}" title="Copiar IP de conexión" data-i18n-title="banner_copy_ip">
+        <div class="sidebar-connect-head">
+          <span data-i18n="banner_connect_ip_label">IP de Conexión:</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </div>
+        {% if display_address %}
+        <code class="sidebar-connect-addr" id="sidebar-display-address">{{ display_address }}</code>
+        {% else %}
+        <code class="sidebar-connect-addr" id="sidebar-display-address" data-fallback-port="{{ active_instance.mc_port if active_instance and active_instance.mc_port else 25565 }}">:{{ active_instance.mc_port if active_instance and active_instance.mc_port else 25565 }}</code>
+        {% endif %}
+      </div>
 
       <button class="nav-btn {{ 'active' if view_mode == 'server' else '' }}" data-tab="console" id="tab-btn-console">
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -96,10 +127,10 @@
 
   <div class="header-status">
     {% if multi_user and current_user %}
-    <div class="user-role-pill" title="{{ current_user.username }}">
+    <button type="button" class="user-role-pill" id="btn-open-account-modal" onclick="App.openAccountModal()" title="Mi Cuenta y Contraseña" data-i18n-title="account_modal_title">
       <span class="user-pill-name">{{ current_user.username }}</span>
-      <span class="role-badge role-{{ current_user.role }}">{{ current_user.role }}</span>
-    </div>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7; flex-shrink:0;" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+    </button>
     {% endif %}
     <!-- Secure Header Logout Button -->
     <a href="/logout"

@@ -10,6 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from pydantic import BaseModel
 
 from app.config import settings
+from app.core.database import db
+from app.core.instance_context import get_current_instance_id, get_current_user_ctx
 from app.core.security import get_current_user
 from app.core.process_manager import process_manager as _default_process_manager
 from app.core.downloader import downloader as _default_downloader
@@ -26,6 +28,41 @@ from app.core.modpack_manager import (
 logger = logging.getLogger("dockraft.installer")
 
 router = APIRouter(tags=["installer"])
+
+
+def _format_quota_ram(mb: int) -> str:
+    if mb >= 1024 and mb % 1024 == 0:
+        return f"{mb // 1024}G"
+    return f"{mb}M"
+
+
+def _resolve_install_resources(
+    min_ram: Optional[str],
+    max_ram: Optional[str],
+    cpu_cores: Optional[int],
+    disk_limit_gb: Optional[float],
+    *,
+    default_min: str = "1G",
+    default_max: str = "2G",
+) -> tuple[str, str, int, float]:
+    """Enforces admin-assigned instance quotas for non-admin client users during installation."""
+    if settings.multi_user:
+        user = get_current_user_ctx()
+        if user and user.get("role") != "admin":
+            inst = db.get_instance(get_current_instance_id())
+            if inst:
+                max_ram_mb = int(inst.get("max_ram_mb", 2048))
+                eff_max_ram = _format_quota_ram(max_ram_mb)
+                eff_min_ram = _format_quota_ram(min(1024, max_ram_mb))
+                eff_cpu_cores = int(inst.get("max_cpu_cores", 2))
+                eff_disk_limit_gb = float(inst.get("max_disk_gb", 10.0))
+                return eff_min_ram, eff_max_ram, eff_cpu_cores, eff_disk_limit_gb
+    return (
+        min_ram or default_min,
+        max_ram or default_max,
+        int(cpu_cores if cpu_cores is not None else 2),
+        float(disk_limit_gb if disk_limit_gb is not None else 10.0),
+    )
 
 _background_tasks: set = set()
 
@@ -470,17 +507,22 @@ async def install_server(req: InstallRequest):
             else (("run.bat" if sys.platform == "win32" else "run.sh") if req.server_type in ("forge", "neoforge") else "server.jar")
         )
 
+        eff_min_ram, eff_max_ram, eff_cpu_cores, eff_disk_limit_gb = _resolve_install_resources(
+            req.min_ram, req.max_ram, req.cpu_cores, req.disk_limit_gb,
+            default_min="1G", default_max="2G",
+        )
+
         cfg_to_save = {
             "server_type": req.server_type,
             "server_version": req.version,
             "server_file": resolved_server_file,
             "server_name": req.server_name or "Mi Servidor Dockraft",
             "java_path": req.java_path or "java",
-            "min_ram": req.min_ram or "1G",
-            "max_ram": req.max_ram or "2G",
+            "min_ram": eff_min_ram,
+            "max_ram": eff_max_ram,
             "aikar_flags": req.aikar_flags if req.aikar_flags is not None else True,
-            "cpu_cores": req.cpu_cores if req.cpu_cores is not None else 2,
-            "disk_limit_gb": req.disk_limit_gb if req.disk_limit_gb is not None else 10.0,
+            "cpu_cores": eff_cpu_cores,
+            "disk_limit_gb": eff_disk_limit_gb,
         }
         if server_build is not None:
             try:
@@ -1126,6 +1168,11 @@ async def install_modpack_or_mod(req: ModpackInstallRequest):
     )
     _set_install_stage(downloader, initial_stage, percent=2, filename=req.project_id, detail=initial_detail)
 
+    eff_min_ram, eff_max_ram, eff_cpu_cores, eff_disk_limit_gb = _resolve_install_resources(
+        req.min_ram, req.max_ram, req.cpu_cores, req.disk_limit_gb,
+        default_min="2G", default_max="4G",
+    )
+
     def _stage_cb(stage: str, pct: int, detail_msg: Optional[str] = None) -> None:
         _set_install_stage(downloader, stage, percent=pct, filename=req.project_id, detail=detail_msg)
 
@@ -1138,11 +1185,11 @@ async def install_modpack_or_mod(req: ModpackInstallRequest):
                     downloader_obj=downloader,
                     activity_manager_obj=activity_manager,
                     server_name=req.server_name or "Mi Servidor Dockraft",
-                    min_ram=req.min_ram or "2G",
-                    max_ram=req.max_ram or "4G",
+                    min_ram=eff_min_ram,
+                    max_ram=eff_max_ram,
                     aikar_flags=req.aikar_flags if req.aikar_flags is not None else True,
-                    cpu_cores=req.cpu_cores if req.cpu_cores is not None else 2,
-                    disk_limit_gb=req.disk_limit_gb if req.disk_limit_gb is not None else 10.0,
+                    cpu_cores=eff_cpu_cores,
+                    disk_limit_gb=eff_disk_limit_gb,
                     java_path=req.java_path,
                     force=bool(req.force),
                     stage_cb=_stage_cb,
@@ -1156,11 +1203,11 @@ async def install_modpack_or_mod(req: ModpackInstallRequest):
                     preferred_loader=req.loader,
                     preferred_mc_version=req.mc_version,
                     server_name=req.server_name or "Mi Servidor Dockraft",
-                    min_ram=req.min_ram or "2G",
-                    max_ram=req.max_ram or "4G",
+                    min_ram=eff_min_ram,
+                    max_ram=eff_max_ram,
                     aikar_flags=req.aikar_flags if req.aikar_flags is not None else True,
-                    cpu_cores=req.cpu_cores if req.cpu_cores is not None else 2,
-                    disk_limit_gb=req.disk_limit_gb if req.disk_limit_gb is not None else 10.0,
+                    cpu_cores=eff_cpu_cores,
+                    disk_limit_gb=eff_disk_limit_gb,
                     java_path=req.java_path,
                     force=bool(req.force),
                     stage_cb=_stage_cb,
@@ -1244,6 +1291,11 @@ async def upload_and_install_mrpack(
         detail=f"Archivo {filename} validado ({manifest['loader_type']} {manifest['mc_version']})...",
     )
 
+    eff_min_ram, eff_max_ram, eff_cpu_cores, eff_disk_limit_gb = _resolve_install_resources(
+        min_ram, max_ram, cpu_cores, disk_limit_gb,
+        default_min="2G", default_max="4G",
+    )
+
     def _stage_cb(stage: str, pct: int, detail_msg: Optional[str] = None) -> None:
         _set_install_stage(downloader, stage, percent=pct, filename=filename, detail=detail_msg)
 
@@ -1254,11 +1306,11 @@ async def upload_and_install_mrpack(
                 downloader_obj=downloader,
                 activity_manager_obj=activity_manager,
                 server_name=server_name or manifest["name"],
-                min_ram=min_ram or "2G",
-                max_ram=max_ram or "4G",
+                min_ram=eff_min_ram,
+                max_ram=eff_max_ram,
                 aikar_flags=aikar_flags,
-                cpu_cores=cpu_cores,
-                disk_limit_gb=disk_limit_gb,
+                cpu_cores=eff_cpu_cores,
+                disk_limit_gb=eff_disk_limit_gb,
                 java_path=java_path,
                 force=force,
                 pack_meta={
@@ -1379,6 +1431,11 @@ async def install_mod_stack_endpoint(req: ModStackInstallRequest):
 
     _set_install_stage(downloader, "preparing", percent=2, filename="mod-stack", detail="Resolviendo compatibilidad del stack de mods...")
 
+    eff_min_ram, eff_max_ram, eff_cpu_cores, eff_disk_limit_gb = _resolve_install_resources(
+        req.min_ram, req.max_ram, req.cpu_cores, req.disk_limit_gb,
+        default_min="2G", default_max="4G",
+    )
+
     def _stage_cb(stage: str, pct: int, detail_msg: Optional[str] = None) -> None:
         _set_install_stage(downloader, stage, percent=pct, filename="mod-stack", detail=detail_msg)
 
@@ -1391,11 +1448,11 @@ async def install_mod_stack_endpoint(req: ModStackInstallRequest):
                 downloader_obj=downloader,
                 activity_manager_obj=activity_manager,
                 server_name=req.server_name or "Mi Servidor Dockraft",
-                min_ram=req.min_ram or "2G",
-                max_ram=req.max_ram or "4G",
+                min_ram=eff_min_ram,
+                max_ram=eff_max_ram,
                 aikar_flags=req.aikar_flags if req.aikar_flags is not None else True,
-                cpu_cores=req.cpu_cores if req.cpu_cores is not None else 2,
-                disk_limit_gb=req.disk_limit_gb if req.disk_limit_gb is not None else 10.0,
+                cpu_cores=eff_cpu_cores,
+                disk_limit_gb=eff_disk_limit_gb,
                 java_path=req.java_path,
                 allow_beta=req.allow_beta,
                 force=bool(req.force),

@@ -26,7 +26,7 @@ from app.core.instance_context import (
     set_current_user_ctx,
 )
 from app.core.instance_registry import instance_registry
-from app.core.playit_manager import playit_manager
+from app.core.network_monitor import network_monitor
 from app.core.security import (
     decode_session_token,
     get_token_from_request,
@@ -182,8 +182,10 @@ async def lifespan(app: FastAPI):
     db.bootstrap_and_migrate(settings)
     instance_registry.ensure_all_loaded()
 
-    if "pytest" not in sys.modules and playit_manager.is_enabled():
-        await playit_manager.start()
+    if "pytest" not in sys.modules:
+        network_monitor.start()
+        from app.core.billing_lifecycle import billing_lifecycle
+        billing_lifecycle.start()
 
     autostart_tasks: List[asyncio.Task] = []
     for inst_id in instance_registry.list_loaded_ids():
@@ -210,7 +212,12 @@ async def lifespan(app: FastAPI):
             t.cancel()
     for inst_id in instance_registry.list_loaded_ids():
         instance_registry.get(inst_id).stop_background_tasks()
-    await playit_manager.stop()
+    try:
+        from app.core.billing_lifecycle import billing_lifecycle
+        await billing_lifecycle.stop()
+    except Exception:
+        pass
+    await network_monitor.stop()
 
 
 app = FastAPI(
@@ -425,7 +432,6 @@ async def login_page(request: Request):
 
     client_ip = get_client_ip(request)
     is_locked, remaining = login_limiter.is_locked(client_ip)
-    instance_name = settings.get_instance_label()
 
     resp = templates.TemplateResponse(
         request=request,
@@ -439,7 +445,6 @@ async def login_page(request: Request):
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,
             "session_expired": session_expired,
-            "instance_name": instance_name,
         },
     )
     if session_expired:
@@ -497,13 +502,22 @@ async def root(request: Request):
     else:
         view_mode = "hub"
 
-    with instance_scope(active_inst_id):
-        stats = process_manager.get_stats()
-        cfg = settings.runtime_config
-        is_installed = bool(stats.get("is_installed", False))
-        server_status = stats.get("status", "OFFLINE")
-        instance_name = settings.get_instance_label()
-        instance_name_locked = bool(getattr(settings, "instance_name", ""))
+    if settings.multi_instance and not active_inst_row:
+        cfg = dict(settings._default_runtime_config)
+        stats = {"status": "OFFLINE", "is_installed": False}
+        is_installed = False
+        server_status = "OFFLINE"
+        instance_name = ""
+    else:
+        with instance_scope(active_inst_id):
+            stats = process_manager.get_stats()
+            cfg = settings.runtime_config
+            is_installed = bool(stats.get("is_installed", False))
+            server_status = stats.get("status", "OFFLINE")
+            if view_mode == "server" and active_inst_row:
+                instance_name = str(active_inst_row.get("name") or settings.get_instance_label())
+            else:
+                instance_name = ""
 
     def _safe_json_embed(data: Any) -> str:
         return json.dumps(data).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
@@ -545,7 +559,6 @@ async def root(request: Request):
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,
             "instance_name": instance_name,
-            "instance_name_locked": instance_name_locked,
             "stats": stats,
             "cfg": cfg,
             "is_installed": is_installed,

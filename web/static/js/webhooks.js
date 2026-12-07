@@ -45,34 +45,6 @@ const Webhooks = {
     if (dEn) dEn.checked = !!discord.enabled;
     if (dUrl) dUrl.value = discord.webhook_url || '';
 
-    // Telegram
-    const tg = cfg.telegram || {};
-    const tgEn = document.getElementById('webhook-telegram-enable');
-    const tgTok = document.getElementById('webhook-telegram-token');
-    const tgChat = document.getElementById('webhook-telegram-chatid');
-    if (tgEn) tgEn.checked = !!tg.enabled;
-    if (tgTok) tgTok.value = tg.bot_token || '';
-    if (tgChat) tgChat.value = tg.chat_id || '';
-
-    // Email
-    const em = cfg.email || {};
-    const emEn = document.getElementById('webhook-email-enable');
-    const emHost = document.getElementById('webhook-email-host');
-    const emPort = document.getElementById('webhook-email-port');
-    const emUser = document.getElementById('webhook-email-user');
-    const emPass = document.getElementById('webhook-email-pass');
-    const emTls = document.getElementById('webhook-email-tls');
-    const emFrom = document.getElementById('webhook-email-from');
-    const emTo = document.getElementById('webhook-email-to');
-    if (emEn) emEn.checked = !!em.enabled;
-    if (emHost) emHost.value = em.smtp_host || '';
-    if (emPort) emPort.value = em.smtp_port || 587;
-    if (emUser) emUser.value = em.smtp_user || '';
-    if (emPass) emPass.value = em.smtp_password || '';
-    if (emTls) emTls.checked = em.smtp_use_tls !== false;
-    if (emFrom) emFrom.value = em.from_email || '';
-    if (emTo) emTo.value = em.to_emails || '';
-
     // Events
     const ev = cfg.events || {};
     const evStart = document.getElementById('webhook-event-start');
@@ -253,21 +225,6 @@ const Webhooks = {
       discord: {
         enabled: document.getElementById('webhook-discord-enable')?.checked || false,
         webhook_url: (document.getElementById('webhook-discord-url')?.value || '').trim()
-      },
-      telegram: {
-        enabled: document.getElementById('webhook-telegram-enable')?.checked || false,
-        bot_token: (document.getElementById('webhook-telegram-token')?.value || '').trim(),
-        chat_id: (document.getElementById('webhook-telegram-chatid')?.value || '').trim()
-      },
-      email: {
-        enabled: document.getElementById('webhook-email-enable')?.checked || false,
-        smtp_host: (document.getElementById('webhook-email-host')?.value || '').trim(),
-        smtp_port: parseInt(document.getElementById('webhook-email-port')?.value || '587', 10),
-        smtp_user: (document.getElementById('webhook-email-user')?.value || '').trim(),
-        smtp_password: document.getElementById('webhook-email-pass')?.value || '',
-        smtp_use_tls: document.getElementById('webhook-email-tls')?.checked || false,
-        from_email: (document.getElementById('webhook-email-from')?.value || '').trim(),
-        to_emails: (document.getElementById('webhook-email-to')?.value || '').trim()
       },
       events: {
         server_start: document.getElementById('webhook-event-start')?.checked || false,

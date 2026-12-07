@@ -7,20 +7,14 @@ FROM python:3.12-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install system utilities, Bedrock C++ dependencies, and official Playit.gg agent
+# Install system utilities and Bedrock C++ dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    gnupg \
     libcurl4 \
     libssl3 \
     ca-certificates \
     unzip \
     tzdata \
-    && curl -SsL https://packages.playit.gg/keys/playit.gpg | gpg --dearmor -o /usr/share/keyrings/playit.gpg \
-    && chmod 0644 /usr/share/keyrings/playit.gpg \
-    && curl -fsSL -o /etc/apt/sources.list.d/playit.list https://packages.playit.gg/repo-files/playit-debian.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends playit \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy official Eclipse Temurin Java 17, 21, and 25 runtimes
@@ -57,7 +51,6 @@ ENV DATA_DIR="/server_data"
 ENV BACKUPS_DIR="/server_backups"
 ENV INSTANCES_DIR="/server_instances"
 ENV DOCKRAFT_STATE_DIR="/app/.dockraft_state"
-ENV PLAYIT_ENABLED="false"
 ENV ADMIN_USER="admin"
 ENV HOST="0.0.0.0"
 ENV PORT="8000"

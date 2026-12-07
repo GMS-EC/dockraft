@@ -1,9 +1,10 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.core.database import db
 from app.core.security import (
     authenticate_user,
     create_session_token,
@@ -17,6 +18,7 @@ from app.core.security import (
     clear_token_refresh_chain,
     get_all_tokens_from_request,
     get_client_ip,
+    verify_password,
 )
 from app.core.instance_context import get_current_instance_id
 from app.core.activity_manager import activity_manager
@@ -27,6 +29,19 @@ router = APIRouter(tags=["auth"])
 class LoginRequest(BaseModel):
     username: Optional[str] = "admin"
     password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+def _is_env_root_admin(user: dict) -> bool:
+    return (
+        user.get("role") == "admin"
+        and str(user.get("username", "")).strip().lower() == str(getattr(settings, "admin_user", "admin")).strip().lower()
+        and bool(settings.admin_password)
+    )
 
 
 def set_session_cookies(response: Response, token: str, max_age: int) -> None:
@@ -71,6 +86,103 @@ async def auth_status(user: dict = Depends(get_current_user_info)):
         "active_instance": get_current_instance_id(),
         "session_timeout_minutes": get_configured_session_timeout_minutes(),
     }
+
+
+@router.get("/api/auth/me")
+async def auth_me(user: dict = Depends(get_current_user_info)):
+    """Returns the authenticated user's profile and billing metadata."""
+    db_user = None
+    if user.get("id") is not None:
+        try:
+            db_user = db.get_user_by_id(int(user["id"]))
+        except Exception:
+            db_user = None
+    src = db_user or user
+    servers_billing = []
+    if src.get("id") is not None:
+        try:
+            for inst in db.list_instances(owner_id=int(src["id"])):
+                servers_billing.append(
+                    {
+                        "id": inst["id"],
+                        "name": inst["name"],
+                        "plan_id": inst.get("plan_id", "") or "",
+                        "plan_name": inst.get("plan_name", "") or "",
+                        "billing_type": inst.get("billing_type", "recurring") or "recurring",
+                        "billing_cycle": inst.get("billing_cycle", "monthly") or "monthly",
+                        "billing_amount": float(inst.get("billing_amount") or 0.0),
+                        "billing_currency": inst.get("billing_currency", "USD") or "USD",
+                        "next_billing_date": inst.get("next_billing_date", "") or "",
+                        "billing_status": inst.get("billing_status", "active") or "active",
+                    }
+                )
+        except Exception:
+            servers_billing = []
+    return {
+        "id": src.get("id"),
+        "username": src.get("username"),
+        "role": src.get("role", "admin"),
+        "full_name": src.get("full_name", "") or "",
+        "email": src.get("email", "") or "",
+        "phone": src.get("phone", "") or "",
+        "billing_cycle": src.get("billing_cycle", "none") or "none",
+        "billing_amount": float(src.get("billing_amount") or 0.0),
+        "billing_currency": src.get("billing_currency", "USD") or "USD",
+        "next_billing_date": src.get("next_billing_date", "") or "",
+        "billing_status": src.get("billing_status", "active") or "active",
+        "servers_billing": servers_billing,
+        "created_at": src.get("created_at", "") or "",
+        "can_change_password": not _is_env_root_admin(user),
+    }
+
+
+@router.post("/api/auth/change-password")
+async def auth_change_password(
+    req: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    user: dict = Depends(get_current_user_info),
+):
+    """Allows a SQLite-backed user (client or secondary admin) to change their own password."""
+    if _is_env_root_admin(user):
+        raise HTTPException(
+            status_code=400,
+            detail="La contraseña del administrador principal se gestiona mediante ADMIN_PASSWORD en .env / docker-compose.yml.",
+        )
+
+    uid = user.get("id")
+    db_user = db.get_user_by_id(int(uid)) if uid is not None else None
+    if not db_user:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+    if not verify_password(req.current_password, str(db_user.get("password_hash", ""))):
+        raise HTTPException(status_code=400, detail="La contraseña actual es incorrecta.")
+
+    if req.new_password == req.current_password:
+        raise HTTPException(status_code=400, detail="La nueva contraseña debe ser diferente a la actual.")
+
+    updated = db.update_user(int(db_user["id"]), password=req.new_password)
+    if not updated:
+        raise HTTPException(status_code=500, detail="No se pudo actualizar la contraseña.")
+
+    new_token = create_session_token(user=updated)
+    for tok in get_all_tokens_from_request(request):
+        revoke_token(tok)
+        mark_token_refreshed(tok, new_token)
+    set_session_cookies(response, new_token, get_session_max_age())
+
+    try:
+        activity_manager.log(
+            "security",
+            "Cambio de contraseña",
+            f"El usuario '{updated.get('username')}' actualizó su contraseña",
+            user=str(updated.get("username") or "client"),
+            status="success",
+        )
+    except Exception:
+        pass
+
+    return {"status": "success", "message": "Contraseña actualizada correctamente."}
 
 
 @router.post("/api/auth/refresh")

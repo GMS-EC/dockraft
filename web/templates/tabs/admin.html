@@ -11,7 +11,7 @@
       <input type="search" class="form-input" id="hub-server-search" placeholder="Buscar servidor..." data-i18n-placeholder="hub_search_placeholder" oninput="Admin.filterServers(this.value)" style="width:200px; padding:6px 10px; font-size:0.84rem;">
       <button type="button" class="btn btn-outline btn-sm" onclick="Admin.loadHub()" data-i18n="admin_refresh_btn">Actualizar</button>
       {% if is_admin %}
-      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openInstanceModal()" data-i18n="admin_new_instance_btn">+ Nueva Instancia</button>
+      <button type="button" class="btn btn-primary btn-sm" onclick="App.switchTab('hub-create-server')" data-i18n="admin_new_instance_btn">+ Nueva Instancia</button>
       {% endif %}
     </div>
   </div>
@@ -32,7 +32,7 @@
       <div class="admin-stat-val" id="admin-stat-instances">--</div>
     </div>
     <div class="card admin-stat-card">
-      <div class="admin-stat-label" data-i18n="hub_stat_network">Red (RX / TX)</div>
+      <div class="admin-stat-label" data-i18n="hub_stat_network">Red (Bajada / Subida)</div>
       <div class="admin-stat-val" id="admin-stat-net">--</div>
     </div>
     {% if multi_user %}
@@ -41,6 +41,24 @@
       <div class="admin-stat-val" id="admin-stat-users">--</div>
     </div>
     {% endif %}
+  </div>
+  {% endif %}
+
+  {% if is_admin %}
+  <div class="card credentials-result-banner" id="hub-new-credentials-banner" style="display:none; margin-bottom:16px;">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+      <div>
+        <strong data-i18n="hub_cred_banner_title">Credenciales generadas para el cliente</strong>
+        <div style="margin-top:6px; font-size:0.86rem; display:flex; gap:16px; flex-wrap:wrap;">
+          <span><span data-i18n="hub_cred_user">Usuario:</span> <code id="hub-new-cred-user"></code></span>
+          <span><span data-i18n="hub_cred_pwd">Contraseña temporal:</span> <code id="hub-new-cred-pwd"></code></span>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-primary btn-xs" onclick="Admin.copyCreatedCredentials()" data-i18n="hub_cred_copy">Copiar</button>
+        <button type="button" class="btn btn-outline btn-xs" onclick="Admin.dismissCreatedCredentials()" data-i18n="hub_cred_close">Cerrar</button>
+      </div>
+    </div>
   </div>
   {% endif %}
 
@@ -54,7 +72,7 @@
   <div class="card admin-form-panel" id="admin-instance-form-card" style="display:none; margin-top:16px;">
     <div class="card-title" id="admin-instance-form-title" data-i18n="admin_inst_form_new">Nueva Instancia</div>
     <input type="hidden" id="admin-inst-edit-id" value="">
-    <div class="grid-2">
+    <div class="admin-form-grid">
       <div class="form-group">
         <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
         <input type="text" class="form-input" id="admin-inst-name" placeholder="Cobblemon Amigos">
@@ -65,12 +83,14 @@
       </div>
       <div class="form-group">
         <label class="form-label" data-i18n="admin_field_mc_port">Puerto Minecraft</label>
-        <input type="number" class="form-input" id="admin-inst-port" value="25566" min="1024" max="65535">
+        <input type="number" class="form-input" id="admin-inst-port" value="25566" min="1024" max="65535" oninput="Admin.validateInstancePort()">
+        <div class="field-error-msg" id="admin-inst-port-error" style="display:none;"></div>
         <div class="field-hint" data-i18n="admin_field_mc_port_hint">Java: 25565–25569 · Bedrock (salta de 2 en 2 por IPv6): 19132, 19134, 19136, 19138, 19140.</div>
       </div>
       <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_display_addr">IP / Dominio de Conexión (Playit.gg)</label>
+        <label class="form-label" data-i18n="admin_field_display_addr">IP / Dominio de Conexión (Playit.gg / Dominio)</label>
         <input type="text" class="form-input" id="admin-inst-display-addr" placeholder="amigo.gl.joinmc.link:12345">
+        <div class="field-hint" data-i18n="admin_field_display_addr_hint">Configúrala manualmente si ejecutas Playit.gg u otro túnel en el servidor base.</div>
       </div>
       <div class="form-group">
         <label class="form-label" data-i18n="admin_field_ram_mb">RAM Máxima (MB)</label>
@@ -89,8 +109,9 @@
         <input type="number" class="form-input" id="admin-inst-backups" value="5" min="1" max="100">
       </div>
     </div>
-    <div style="display:flex; gap:8px; margin-top:10px;">
-      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.saveInstance()" data-i18n="admin_save_btn">Guardar</button>
+    <div class="admin-form-error" id="admin-instance-form-error" role="alert" style="display:none;"></div>
+    <div class="admin-form-actions" style="display:flex; gap:10px; margin-top:14px;">
+      <button type="button" class="btn btn-primary btn-sm" id="admin-inst-save-btn" onclick="Admin.saveInstance()" data-i18n="admin_save_btn">Guardar</button>
       <button type="button" class="btn btn-outline btn-sm" onclick="Admin.closeInstanceModal()" data-i18n="t_modal_cancel">Cancelar</button>
     </div>
   </div>
@@ -98,50 +119,311 @@
 </section>
 
 {% if is_admin %}
-<!-- HUB TAB 2: PLAYIT.GG & NETWORK -->
-<section class="tab-pane" id="tab-hub-playit">
-  <div class="admin-header-row">
+<!-- HUB TAB 2: ADMIN GENERAL & NETWORK MONITOR -->
+<section class="tab-pane" id="tab-hub-network">
+  <div class="admin-header-row" style="align-items: center;">
     <div>
-      <h2 style="margin:0; font-size:1.25rem;" data-i18n="admin_playit_title">Playit.gg — Túnel Automático y Red</h2>
-      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_playit_subtitle">
-        Configura el agente integrado de Playit.gg, vincula tu cuenta y monitorea los túneles y el tráfico de red.
+      <h2 style="margin:0; font-size:1.25rem; display:flex; align-items:center; gap:8px;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        <span data-i18n="hub_net_title">Monitor General (Todos los Servidores)</span>
+      </h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_net_subtitle">
+        CPU, RAM, jugadores y tráfico de red en vivo del host y de todos los servidores (admin y clientes).
       </p>
     </div>
-    <span class="role-badge" id="admin-playit-status-badge">--</span>
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.resetNetworkHistory()" data-i18n="t_metric_btn_reset">Vaciar Historial</button>
+    </div>
   </div>
 
-  <div class="card">
-    <div id="admin-playit-claim-box" style="display:none; padding:10px 12px; margin-bottom:12px; border-radius:8px; background:rgba(56,139,253,0.1); border:1px solid rgba(56,139,253,0.35); font-size:0.84rem;">
-      <strong data-i18n="admin_playit_claim_label">Enlace de vinculación (Claim):</strong>
-      <a id="admin-playit-claim-link" href="#" target="_blank" rel="noopener noreferrer" style="color:#79c0ff; margin-left:6px; word-break:break-all;"></a>
+  <!-- General Host + Network KPI Cards -->
+  <div class="admin-stats-grid" style="margin-bottom:16px;">
+    <div class="card admin-stat-card" style="border-left:3px solid #f59e0b;">
+      <div class="admin-stat-label" data-i18n="hub_mon_kpi_cpu">CPU Host</div>
+      <div class="admin-stat-val" id="hub-mon-kpi-cpu" style="font-family:var(--font-mono);">0.0%</div>
+      <div class="field-hint" id="hub-mon-kpi-cpu-sub" style="margin-top:4px; font-family:var(--font-mono);">0 núcleos</div>
     </div>
-    <div class="grid-2" style="margin-bottom:12px;">
-      <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-          <input type="checkbox" id="admin-playit-enabled">
-          <span data-i18n="admin_playit_enable_label">Habilitar agente Playit.gg automático</span>
-        </label>
-        <div class="field-hint" id="admin-playit-net-info" style="margin-top:6px;">RX 0.0 KB/s · TX 0.0 KB/s</div>
-      </div>
-      <div class="form-group" style="margin-bottom:0;">
-        <label class="form-label" data-i18n="admin_playit_secret_label">PLAYIT_SECRET_KEY (opcional)</label>
-        <input type="password" class="form-input" id="admin-playit-secret" placeholder="Dejar vacío para mantener o usar Claim URL">
-      </div>
+    <div class="card admin-stat-card" style="border-left:3px solid #3fb950;">
+      <div class="admin-stat-label" data-i18n="hub_mon_kpi_ram">RAM Host</div>
+      <div class="admin-stat-val" id="hub-mon-kpi-ram" style="font-family:var(--font-mono);">0.0%</div>
+      <div class="field-hint" id="hub-mon-kpi-ram-sub" style="margin-top:4px; font-family:var(--font-mono);">0 / 0 GB</div>
     </div>
-    <div id="admin-playit-tunnels" style="font-size:0.84rem; color:var(--text-muted); margin-bottom:12px;"></div>
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.savePlayitConfig()" data-i18n="admin_playit_save_btn">Guardar y Aplicar</button>
-      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.playitAction('restart')" data-i18n="admin_playit_restart_btn">Reiniciar</button>
-      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.playitAction('stop')" data-i18n="admin_playit_stop_btn">Detener</button>
-      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.playitAction('sync_addresses')" data-i18n="admin_playit_sync_btn">Sincronizar IPs</button>
+    <div class="card admin-stat-card" style="border-left:3px solid #22d3ee;">
+      <div class="admin-stat-label" data-i18n="hub_net_kpi_live">Tráfico Actual (Host)</div>
+      <div class="admin-stat-val" id="hub-net-kpi-live" style="font-family:var(--font-mono);">↓ 0.0 KB/s · ↑ 0.0 KB/s</div>
+      <div class="field-hint" id="hub-net-kpi-mbps" style="margin-top:4px; font-family:var(--font-mono);">0.00 / 0.00 Mbps</div>
     </div>
-    <pre id="admin-playit-logs" style="display:none; margin-top:14px; max-height:240px; overflow:auto; background:#0d1117; border:1px solid var(--border-color); border-radius:6px; padding:10px 12px; font-size:0.76rem; color:#8b949e;"></pre>
+    <div class="card admin-stat-card" style="border-left:3px solid #a78bfa;">
+      <div class="admin-stat-label" data-i18n="hub_net_kpi_peaks">Picos de Sesión</div>
+      <div class="admin-stat-val" id="hub-net-kpi-peaks" style="font-family:var(--font-mono);">↓ 0.0 KB/s · ↑ 0.0 KB/s</div>
+      <div class="field-hint" id="hub-net-kpi-avg" style="margin-top:4px; font-family:var(--font-mono);">Media: ↓ 0.0 · ↑ 0.0 KB/s</div>
+    </div>
+    <div class="card admin-stat-card" style="border-left:3px solid #38bdf8;">
+      <div class="admin-stat-label" data-i18n="hub_net_kpi_total">Transferido (Sesión)</div>
+      <div class="admin-stat-val" id="hub-net-kpi-total" style="font-family:var(--font-mono);">↓ 0.0 MB · ↑ 0.0 MB</div>
+      <div class="field-hint" id="hub-net-kpi-drops" style="margin-top:4px; font-family:var(--font-mono);">0 drop · 0 err</div>
+    </div>
+    <div class="card admin-stat-card" style="border-left:3px solid #10b981;">
+      <div class="admin-stat-label" data-i18n="hub_net_kpi_conns">Jugadores / Conexiones</div>
+      <div class="admin-stat-val" id="hub-net-kpi-conns" style="font-family:var(--font-mono);">0 jug · 0 conn</div>
+      <div class="field-hint" id="hub-net-kpi-servers" style="margin-top:4px;">0 / 0 online</div>
+    </div>
   </div>
+
+  <!-- General Multi-Server Resources Chart (CPU / RAM / Players) -->
+  <div class="card" style="padding:20px; margin-bottom:16px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px; border-bottom:1px solid var(--border-color); padding-bottom:14px;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+        <span style="font-weight:600; font-size:0.95rem; color:#f0f6fc;" data-i18n="hub_mon_res_title">Rendimiento General por Servidor</span>
+        <span class="badge" style="background-color:var(--bg-subtle); color:var(--text-dim); font-size:0.72rem;" id="hub-res-sample-count">0 muestras</span>
+        <div class="billing-filter-bar" style="margin-left:8px;">
+          <button type="button" class="btn btn-outline btn-xs billing-filter-btn active" id="hub-res-mode-cpu" onclick="Admin.setMonitorResourceMode('cpu')" data-i18n="hub_mon_mode_cpu">CPU %</button>
+          <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="hub-res-mode-ram" onclick="Admin.setMonitorResourceMode('ram')" data-i18n="hub_mon_mode_ram">RAM %</button>
+          <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="hub-res-mode-players" onclick="Admin.setMonitorResourceMode('players')" data-i18n="hub_mon_mode_players">Jugadores</button>
+        </div>
+      </div>
+      <div id="hub-res-legend" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;"></div>
+    </div>
+
+    <div class="metrics-chart-container" style="position:relative; width:100%; height:290px; background:rgba(13, 17, 23, 0.95); border:1px solid #232b42; border-radius:8px; overflow:hidden;">
+      <canvas id="hub-res-chart-canvas" style="width:100%; height:100%; display:block;"></canvas>
+      <div id="hub-res-tooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(22, 27, 34, 0.96); border:1px solid #30363d; border-radius:6px; padding:8px 12px; font-size:0.78rem; color:#c9d1d9; box-shadow:0 4px 12px rgba(0,0,0,0.5); z-index:10;">
+        <div id="hub-res-tooltip-time" style="font-weight:600; color:#f59e0b; margin-bottom:4px; font-family:var(--font-mono);">--:--:--</div>
+        <div id="hub-res-tooltip-body" style="display:flex; flex-direction:column; gap:3px;"></div>
+      </div>
+      <div id="hub-res-empty-overlay" style="position:absolute; top:0; left:0; right:0; bottom:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(13, 17, 23, 0.75); color:var(--text-dim); font-size:0.88rem;">
+        <span data-i18n="hub_net_gathering">Recopilando muestras del host y servidores...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Multi-Server Network Chart -->
+  <div class="card" style="padding:20px; margin-bottom:16px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:16px; border-bottom:1px solid var(--border-color); padding-bottom:14px;">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span style="font-weight:600; font-size:0.95rem; color:#f0f6fc;" data-i18n="hub_net_chart_title">Tráfico en Vivo por Servidor</span>
+        <span class="badge" style="background-color:var(--bg-subtle); color:var(--text-dim); font-size:0.72rem;" id="hub-net-sample-count">0 muestras</span>
+      </div>
+      <div id="hub-net-legend" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;"></div>
+    </div>
+
+    <div class="metrics-chart-container" style="position:relative; width:100%; height:300px; background:rgba(13, 17, 23, 0.95); border:1px solid #232b42; border-radius:8px; overflow:hidden;">
+      <canvas id="hub-net-chart-canvas" style="width:100%; height:100%; display:block;"></canvas>
+      <div id="hub-net-tooltip" style="position:absolute; display:none; pointer-events:none; background:rgba(22, 27, 34, 0.96); border:1px solid #30363d; border-radius:6px; padding:8px 12px; font-size:0.78rem; color:#c9d1d9; box-shadow:0 4px 12px rgba(0,0,0,0.5); z-index:10;">
+        <div id="hub-net-tooltip-time" style="font-weight:600; color:#22d3ee; margin-bottom:4px; font-family:var(--font-mono);">--:--:--</div>
+        <div id="hub-net-tooltip-body" style="display:flex; flex-direction:column; gap:3px;"></div>
+      </div>
+      <div id="hub-net-empty-overlay" style="position:absolute; top:0; left:0; right:0; bottom:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(13, 17, 23, 0.75); color:var(--text-dim); font-size:0.88rem;">
+        <span data-i18n="hub_net_gathering">Recopilando muestras de red del host y servidores...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Per-Server Live General + Network Breakdown Table -->
+  <div class="card">
+    <div class="card-title" data-i18n="hub_net_table_title">Detalle General y de Red por Servidor</div>
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th data-i18n="admin_col_instance">Instancia</th>
+            <th data-i18n="admin_col_status">Estado</th>
+            <th data-i18n="hub_mon_col_cpu">CPU</th>
+            <th data-i18n="hub_mon_col_ram">RAM</th>
+            <th data-i18n="hub_net_col_conns">Jugadores / Conn</th>
+            <th data-i18n="hub_mon_col_net">Red (↓ / ↑)</th>
+            <th data-i18n="hub_net_col_ping">Latencia</th>
+          </tr>
+        </thead>
+        <tbody id="hub-net-servers-tbody">
+          <tr><td colspan="7" style="text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- HUB TAB: ADMIN NOTIFICATIONS (SMTP FOR CLIENTS + TELEGRAM FOR ADMIN) -->
+<section class="tab-pane" id="tab-hub-notifications">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="hub_notifications_title">Notificaciones</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_notifications_subtitle">
+        Configura el correo SMTP para tus clientes y las alertas de Telegram para el administrador.
+      </p>
+    </div>
+  </div>
+
+  <!-- Collapsible Global SMTP Configuration (closed by default) -->
+  <details class="card admin-collapsible-card" id="admin-smtp-details">
+    <summary class="admin-collapsible-summary">
+      <div>
+        <strong data-i18n="admin_smtp_title">Configuración SMTP (Correo de bienvenida)</strong>
+        <span id="admin-smtp-status-badge" class="badge badge-muted" style="margin-left:8px;">Deshabilitado</span>
+      </div>
+      <span class="admin-collapsible-chevron" aria-hidden="true">▾</span>
+    </summary>
+    <div class="admin-collapsible-body">
+      <div class="admin-form-grid">
+        <div class="form-group" style="grid-column: 1 / -1; display:flex; gap:20px; flex-wrap:wrap; align-items:center;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.86rem;">
+            <input type="checkbox" id="admin-smtp-enabled">
+            <span data-i18n="admin_smtp_enabled">Habilitar envío de correos SMTP</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.86rem;">
+            <input type="checkbox" id="admin-smtp-use-tls" checked>
+            <span data-i18n="admin_smtp_tls">Usar STARTTLS (puerto 587)</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_host">Servidor SMTP (Host)</label>
+          <input type="text" class="form-input" id="admin-smtp-host" placeholder="smtp.gmail.com">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_port">Puerto</label>
+          <input type="number" class="form-input" id="admin-smtp-port" value="587" min="1" max="65535">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_user">Usuario SMTP</label>
+          <input type="text" class="form-input" id="admin-smtp-username" placeholder="notificaciones@tudominio.com">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_pass">Contraseña / App Password</label>
+          <input type="password" class="form-input" id="admin-smtp-password" placeholder="••••••••">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_from_name">Nombre remitente</label>
+          <input type="text" class="form-input" id="admin-smtp-from-name" placeholder="Dockraft">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_from_addr">Correo remitente (From)</label>
+          <input type="email" class="form-input" id="admin-smtp-from-addr" placeholder="panel@tudominio.com">
+        </div>
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label class="form-label" data-i18n="admin_smtp_panel_url">URL pública del panel (para el correo de bienvenida)</label>
+          <input type="url" class="form-input" id="admin-smtp-panel-url" placeholder="https://panel.tudominio.com">
+        </div>
+      </div>
+
+      <div class="admin-form-error" id="admin-smtp-error" role="alert" style="display:none;"></div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+        <button type="button" class="btn btn-primary btn-sm" id="admin-smtp-save-btn" onclick="Admin.saveSmtpConfig()" data-i18n="admin_smtp_save_btn">Guardar SMTP</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <input type="email" class="form-input" id="admin-smtp-test-to" placeholder="prueba@correo.com" style="width:220px; padding:6px 10px; font-size:0.84rem;">
+          <button type="button" class="btn btn-outline btn-sm" id="admin-smtp-test-btn" onclick="Admin.sendSmtpTest()" data-i18n="admin_smtp_test_btn">Enviar prueba</button>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <!-- Collapsible Global Admin Telegram Alerts (closed by default) -->
+  <details class="card admin-collapsible-card" id="admin-telegram-details" style="margin-top:16px;">
+    <summary class="admin-collapsible-summary">
+      <div>
+        <strong data-i18n="admin_tg_title">Notificaciones Telegram (Admin: Caídas, Fallas y Renovaciones)</strong>
+        <span id="admin-tg-status-badge" class="badge badge-muted" style="margin-left:8px;">Deshabilitado</span>
+      </div>
+      <span class="admin-collapsible-chevron" aria-hidden="true">▾</span>
+    </summary>
+    <div class="admin-collapsible-body">
+      <div class="admin-form-grid">
+        <div class="form-group" style="grid-column: 1 / -1;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.86rem;">
+            <input type="checkbox" id="admin-tg-enabled">
+            <span data-i18n="admin_tg_enabled">Habilitar alertas globales de administrador por Telegram</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_tg_token">Bot Token</label>
+          <input type="password" class="form-input" id="admin-tg-token" placeholder="123456789:ABCdefGhIJK...">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_tg_chat_id">Chat ID</label>
+          <input type="text" class="form-input" id="admin-tg-chat-id" placeholder="12345678 o -100123456789">
+        </div>
+        <div class="form-group" style="grid-column: 1 / -1; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="admin-tg-crashes" checked>
+            <span data-i18n="admin_tg_ev_crashes">Caídas y crasheos de servidores</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="admin-tg-failures" checked>
+            <span data-i18n="admin_tg_ev_failures">Fallas de correo / TPS críticos</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="admin-tg-renewals" checked>
+            <span data-i18n="admin_tg_ev_renewals">Renovaciones de servidores</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="admin-tg-expirations" checked>
+            <span data-i18n="admin_tg_ev_expirations">Resumen de vencimientos</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="admin-form-error" id="admin-tg-error" role="alert" style="display:none;"></div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+        <button type="button" class="btn btn-primary btn-sm" id="admin-tg-save-btn" onclick="Admin.saveTelegramConfig()" data-i18n="admin_tg_save_btn">Guardar Telegram</button>
+        <button type="button" class="btn btn-outline btn-sm" id="admin-tg-test-btn" onclick="Admin.sendTelegramTest()" data-i18n="admin_tg_test_btn">Enviar prueba a Telegram</button>
+      </div>
+    </div>
+  </details>
+
+  <!-- Collapsible Billing Lifecycle Automation (closed by default) -->
+  <details class="card admin-collapsible-card" id="admin-billing-auto-details" style="margin-top:16px;">
+    <summary class="admin-collapsible-summary">
+      <div>
+        <strong data-i18n="admin_bauto_title">Automatización de Facturación (Avisos, Suspensión y Eliminación)</strong>
+        <span id="admin-bauto-status-badge" class="badge badge-success" style="margin-left:8px;">Activo</span>
+      </div>
+      <span class="admin-collapsible-chevron" aria-hidden="true">▾</span>
+    </summary>
+    <div class="admin-collapsible-body">
+      <p style="font-size:0.83rem; color:var(--text-muted); margin-top:0;" data-i18n="admin_bauto_desc">
+        Envía avisos por correo al cliente y por Telegram al administrador antes y el día del vencimiento, suspende al día siguiente y elimina tras el plazo de gracia avisando 1 día antes para descargar respaldos.
+      </p>
+      <div class="admin-form-grid">
+        <div class="form-group" style="grid-column: 1 / -1; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.86rem;">
+            <input type="checkbox" id="admin-bauto-enabled" checked>
+            <span data-i18n="admin_bauto_enabled">Habilitar automatización de vencimientos</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="admin-bauto-auto-suspend" checked>
+            <span data-i18n="admin_bauto_auto_suspend">Suspender automáticamente al día siguiente de vencer</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="admin-bauto-auto-delete" checked>
+            <span data-i18n="admin_bauto_auto_delete">Eliminar servidor tras días de gracia (avisando 1 día antes)</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_bauto_remind_days">Días antes para primer aviso</label>
+          <input type="number" class="form-input" id="admin-bauto-remind-days" value="3" min="1" max="30">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_bauto_grace_days">Días de gracia antes de eliminar</label>
+          <input type="number" class="form-input" id="admin-bauto-grace-days" value="7" min="1" max="60">
+        </div>
+      </div>
+
+      <div class="admin-form-error" id="admin-bauto-error" role="alert" style="display:none;"></div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+        <button type="button" class="btn btn-primary btn-sm" id="admin-bauto-save-btn" onclick="Admin.saveBillingAutomation()" data-i18n="admin_bauto_save_btn">Guardar Automatización</button>
+        <button type="button" class="btn btn-outline btn-sm" id="admin-bauto-run-btn" onclick="Admin.runBillingLifecycleNow()" data-i18n="admin_bauto_run_btn">Ejecutar revisión ahora</button>
+      </div>
+    </div>
+  </details>
 </section>
 {% endif %}
 
 {% if is_admin and multi_user %}
-<!-- HUB TAB 3: USERS MANAGEMENT (MULTI_USER=true) -->
+<!-- HUB TAB 2: USERS MANAGEMENT (MULTI_USER=true) -->
 <section class="tab-pane" id="tab-hub-users">
   <div class="admin-header-row">
     <div>
@@ -158,16 +440,15 @@
       <table class="admin-table">
         <thead>
           <tr>
-            <th data-i18n="admin_col_username">Usuario</th>
+            <th data-i18n="admin_col_username">Usuario / Cliente</th>
             <th data-i18n="admin_col_role">Rol</th>
             <th data-i18n="admin_col_active">Estado</th>
             <th data-i18n="admin_col_owned">Instancias</th>
-            <th data-i18n="admin_col_notes">Notas</th>
             <th data-i18n="admin_col_actions">Acciones</th>
           </tr>
         </thead>
         <tbody id="admin-users-tbody">
-          <tr><td colspan="6" style="text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</td></tr>
+          <tr><td colspan="5" style="text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</td></tr>
         </tbody>
       </table>
     </div>
@@ -177,7 +458,7 @@
   <div class="card admin-form-panel" id="admin-user-form-card" style="display:none; margin-top:16px;">
     <div class="card-title" id="admin-user-form-title" data-i18n="admin_user_form_new">Nuevo Usuario</div>
     <input type="hidden" id="admin-user-edit-id" value="">
-    <div class="grid-2">
+    <div class="admin-form-grid">
       <div class="form-group">
         <label class="form-label" data-i18n="admin_field_username">Nombre de usuario</label>
         <input type="text" class="form-input" id="admin-user-username" placeholder="juan_mc">
@@ -185,6 +466,7 @@
       <div class="form-group">
         <label class="form-label" data-i18n="admin_field_password">Contraseña (mín. 6 caracteres)</label>
         <input type="password" class="form-input" id="admin-user-password" placeholder="••••••••">
+        <div class="field-hint" id="admin-user-password-hint" style="display:none;" data-i18n="admin_field_password_edit_hint">Déjalo vacío para mantener la contraseña actual, o escribe una nueva para cambiarla.</div>
       </div>
       <div class="form-group">
         <label class="form-label" data-i18n="admin_field_role">Rol</label>
@@ -194,13 +476,332 @@
         </select>
       </div>
       <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_full_name">Nombre completo</label>
+        <input type="text" class="form-input" id="admin-user-full-name" placeholder="Juan Pérez">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_email">Correo electrónico</label>
+        <input type="email" class="form-input" id="admin-user-email" placeholder="cliente@ejemplo.com">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_phone">Teléfono / WhatsApp / Discord</label>
+        <input type="text" class="form-input" id="admin-user-phone" placeholder="+593 99 999 9999">
+      </div>
+      <div class="form-group" style="grid-column: 1 / -1;">
         <label class="form-label" data-i18n="admin_field_notes">Notas</label>
         <input type="text" class="form-input" id="admin-user-notes" placeholder="Opcional">
       </div>
     </div>
-    <div style="display:flex; gap:8px; margin-top:10px;">
-      <button type="button" class="btn btn-primary btn-sm" onclick="Admin.saveUser()" data-i18n="admin_save_btn">Guardar</button>
+    <div class="admin-form-error" id="admin-user-form-error" role="alert" style="display:none;"></div>
+    <div class="admin-form-actions" style="display:flex; gap:10px; margin-top:14px;">
+      <button type="button" class="btn btn-primary btn-sm" id="admin-user-save-btn" onclick="Admin.saveUser()" data-i18n="admin_save_btn">Guardar</button>
       <button type="button" class="btn btn-outline btn-sm" onclick="Admin.closeUserModal()" data-i18n="t_modal_cancel">Cancelar</button>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if is_admin %}
+<!-- HUB TAB: BILLING & EXPIRATIONS -->
+<section class="tab-pane" id="tab-hub-billing">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="hub_billing_title">Control de Facturación</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_billing_subtitle">
+        Supervisa vencimientos, servidores próximos a expirar y renueva con un solo clic.
+      </p>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <div class="billing-filter-bar">
+        <button type="button" class="btn btn-outline btn-xs billing-filter-btn active" id="billing-filter-all" onclick="Admin.setBillingFilter('all')" data-i18n="billing_filter_all">Todos</button>
+        <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-overdue" onclick="Admin.setBillingFilter('overdue')" data-i18n="billing_filter_overdue">Vencidos</button>
+        <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-expiring" onclick="Admin.setBillingFilter('expiring_soon')" data-i18n="billing_filter_expiring">Por vencer</button>
+        <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-ok" onclick="Admin.setBillingFilter('ok')" data-i18n="billing_filter_ok">Al día</button>
+      </div>
+      <button type="button" class="btn btn-outline btn-sm" id="billing-notify-tg-btn" onclick="Admin.sendBillingExpirationAlert()" data-i18n="billing_notify_tg_btn">Alertar en Telegram</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.loadBilling()" data-i18n="admin_refresh_btn">Actualizar</button>
+    </div>
+  </div>
+
+  <div class="admin-stats-grid" style="margin-bottom:16px;">
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="billing_kpi_overdue">Vencidos</div>
+      <div class="admin-stat-val" id="billing-kpi-overdue" style="color:#f85149;">0</div>
+    </div>
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="billing_kpi_expiring">Por vencer (≤ 5 días)</div>
+      <div class="admin-stat-val" id="billing-kpi-expiring" style="color:#d29922;">0</div>
+    </div>
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="billing_kpi_active">Suscripciones activas</div>
+      <div class="admin-stat-val" id="billing-kpi-active">0</div>
+    </div>
+    <div class="card admin-stat-card">
+      <div class="admin-stat-label" data-i18n="billing_kpi_revenue">Ingreso mensual est.</div>
+      <div class="admin-stat-val" id="billing-kpi-revenue">--</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th data-i18n="billing_col_server">Servidor / Cliente</th>
+            <th data-i18n="billing_col_plan">Plan y Cobro</th>
+            <th data-i18n="billing_col_due">Próximo cobro</th>
+            <th data-i18n="admin_col_status">Estado</th>
+            <th data-i18n="admin_col_actions">Acciones</th>
+          </tr>
+        </thead>
+        <tbody id="admin-billing-tbody">
+          <tr><td colspan="5" style="text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- HUB TAB 3: PLANS -->
+<section class="tab-pane" id="tab-hub-plans">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="hub_plans_title">Planes</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_plans_subtitle">
+        Define plantillas de recursos y precios para asignar rápidamente al crear servidores.
+      </p>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openPlanForm()" data-i18n="admin_new_plan_btn">+ Nuevo Plan</button>
+  </div>
+
+  <div class="card">
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th data-i18n="admin_plan_col_name">Plan</th>
+            <th data-i18n="admin_plan_col_resources">Recursos</th>
+            <th data-i18n="admin_plan_col_billing">Cobro y Ciclo</th>
+            <th data-i18n="admin_col_active">Estado</th>
+            <th data-i18n="admin_col_actions">Acciones</th>
+          </tr>
+        </thead>
+        <tbody id="admin-plans-tbody">
+          <tr><td colspan="5" style="text-align:center; color:var(--text-muted);" data-i18n="admin_loading">Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Inline Create/Edit Plan Form -->
+  <div class="card admin-form-panel" id="admin-plan-form-card" style="display:none; margin-top:16px;">
+    <div class="card-title" id="admin-plan-form-title" data-i18n="admin_plan_form_new">Nuevo Plan</div>
+    <input type="hidden" id="admin-plan-edit-id" value="">
+    <div class="admin-form-grid">
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_plan_field_name">Nombre del Plan</label>
+        <input type="text" class="form-input" id="admin-plan-name" placeholder="Plan Esmeralda 4GB">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_plan_field_desc">Descripción</label>
+        <input type="text" class="form-input" id="admin-plan-desc" placeholder="Ideal para Survival con amigos">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_ram">RAM Máxima (MB)</label>
+        <input type="number" class="form-input" id="admin-plan-ram" value="4096" min="512" step="512">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_cpu">Núcleos CPU</label>
+        <input type="number" class="form-input" id="admin-plan-cpu" value="2" min="1" max="128">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_disk">Cuota Disco (GB)</label>
+        <input type="number" class="form-input" id="admin-plan-disk" value="15" min="0" step="1">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
+        <input type="number" class="form-input" id="admin-plan-backups" value="5" min="1" max="200">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_type">Tipo de cobro</label>
+        <select class="form-select" id="admin-plan-billing-type">
+          <option value="recurring" data-i18n="admin_btype_recurring">Recurrente</option>
+          <option value="one_time" data-i18n="admin_btype_one_time">Pago único</option>
+          <option value="free" data-i18n="admin_btype_free">Gratuito / Cortesía</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_cycle">Ciclo de facturación</label>
+        <select class="form-select" id="admin-plan-billing-cycle">
+          <option value="monthly" data-i18n="admin_cycle_monthly">Mensual</option>
+          <option value="quarterly" data-i18n="admin_cycle_quarterly">Trimestral</option>
+          <option value="semiannual" data-i18n="admin_cycle_semiannual">Semestral</option>
+          <option value="annual" data-i18n="admin_cycle_annual">Anual</option>
+          <option value="none" data-i18n="admin_cycle_none">Sin cobro</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_amount">Monto y Moneda</label>
+        <div style="display:flex; gap:8px;">
+          <input type="number" class="form-input" id="admin-plan-price" value="5.00" min="0" step="0.01" style="flex:1;">
+          <select class="form-select" id="admin-plan-currency" style="width:92px;">
+            <option value="USD">USD</option>
+            <option value="EUR">EUR</option>
+            <option value="MXN">MXN</option>
+            <option value="COP">COP</option>
+            <option value="PEN">PEN</option>
+            <option value="ARS">ARS</option>
+            <option value="CLP">CLP</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group" style="display:flex; align-items:flex-end;">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.86rem; padding-bottom:8px;">
+          <input type="checkbox" id="admin-plan-active" checked>
+          <span data-i18n="admin_plan_field_active">Plan activo y disponible</span>
+        </label>
+      </div>
+    </div>
+    <div class="admin-form-error" id="admin-plan-form-error" role="alert" style="display:none;"></div>
+    <div class="admin-form-actions" style="display:flex; gap:10px; margin-top:14px;">
+      <button type="button" class="btn btn-primary btn-sm" id="admin-plan-save-btn" onclick="Admin.savePlan()" data-i18n="admin_save_btn">Guardar</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.closePlanForm()" data-i18n="t_modal_cancel">Cancelar</button>
+    </div>
+  </div>
+</section>
+
+<!-- HUB TAB 4: CREATE SERVER WIZARD -->
+<section class="tab-pane" id="tab-hub-create-server">
+  <div class="admin-header-row">
+    <div>
+      <h2 style="margin:0; font-size:1.25rem;" data-i18n="hub_create_server_title">Crear Nuevo Servidor</h2>
+      <p style="margin:4px 0 0; font-size:0.84rem; color:var(--text-muted);" data-i18n="hub_create_server_subtitle">
+        Asigna un cliente, selecciona un plan o recursos personalizados, configura su cobro y envía sus credenciales por correo.
+      </p>
+    </div>
+    <button type="button" class="btn btn-outline btn-sm" onclick="App.switchTab('hub-servers')" data-i18n="hub_back_to_servers">← Volver a Servidores</button>
+  </div>
+
+  <div class="card admin-form-panel">
+    <div class="admin-form-grid">
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
+        <input type="text" class="form-input" id="create-srv-name" placeholder="Survival Amigos">
+      </div>
+      {% if multi_user %}
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_owner">Cliente / Propietario</label>
+        <select class="form-select" id="create-srv-owner" onchange="Admin.onCreateOwnerChange(this.value)"></select>
+      </div>
+      {% endif %}
+      <div class="form-group">
+        <label class="form-label" data-i18n="create_srv_plan_label">Plan</label>
+        <select class="form-select" id="create-srv-plan" onchange="Admin.applyPlanToCreateForm(this.value)">
+          <option value="">Personalizado (manual)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_port">Puerto Minecraft</label>
+        <input type="number" class="form-input" id="create-srv-port" value="25565" min="1024" max="65535" oninput="Admin.validateCreateServerPort()">
+        <div class="field-hint" id="create-srv-port-hint">Java: 25565-25569 · Bedrock (salto de 2 en 2 por IPv6): 19132, 19134, 19136...</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_display_address">IP / Dominio de Conexión (Playit.gg / Dominio)</label>
+        <input type="text" class="form-input" id="create-srv-address" placeholder="amigo.gl.joinmc.link:12345">
+      </div>
+      <div class="form-group" id="create-srv-billing-cycle-group">
+        <label class="form-label" data-i18n="admin_field_billing_cycle">Ciclo de facturación</label>
+        <select class="form-select" id="create-srv-billing-cycle" onchange="Admin.updateCreateNextBillingPreview()">
+          <option value="monthly" data-i18n="admin_cycle_monthly">Mensual</option>
+          <option value="quarterly" data-i18n="admin_cycle_quarterly">Trimestral</option>
+          <option value="semiannual" data-i18n="admin_cycle_semiannual">Semestral</option>
+          <option value="annual" data-i18n="admin_cycle_annual">Anual</option>
+          <option value="none" data-i18n="admin_cycle_none">Sin cobro</option>
+        </select>
+        <div class="field-hint" id="create-srv-next-preview"></div>
+      </div>
+      <div class="form-group" id="create-srv-billing-status-group">
+        <label class="form-label" data-i18n="admin_field_billing_status">Estado de pago</label>
+        <select class="form-select" id="create-srv-billing-status" onchange="Admin.updateCreateNextBillingPreview()">
+          <option value="active" data-i18n="admin_bstatus_active">Al día</option>
+          <option value="free" data-i18n="admin_bstatus_free">Cortesía</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="create-srv-plan-summary" class="create-plan-summary" style="display:none;"></div>
+
+    {% if multi_user %}
+    <div id="create-srv-new-client-fields" class="new-client-box admin-form-grid" style="display:none; margin-top:12px;">
+      <div class="form-group">
+        <label class="form-label" data-i18n="create_srv_client_fullname">Nombre y apellido del cliente</label>
+        <input type="text" class="form-input" id="create-srv-client-fullname" placeholder="Juan Pérez" oninput="Admin.updateNewClientUsernamePreview()">
+        <div class="field-hint" id="create-srv-client-username-preview"></div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="create_srv_client_email">Correo electrónico del cliente</label>
+        <input type="email" class="form-input" id="create-srv-client-email" placeholder="cliente@ejemplo.com">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="create_srv_client_phone">Teléfono / WhatsApp / Discord (opcional)</label>
+        <input type="text" class="form-input" id="create-srv-client-phone" placeholder="+593 99 999 9999">
+      </div>
+    </div>
+    {% endif %}
+
+    <div id="create-srv-custom-fields" class="admin-form-grid" style="margin-top:12px;">
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_ram">RAM Máxima (MB)</label>
+        <input type="number" class="form-input" id="create-srv-ram" value="2048" min="512" step="512">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_cpu">Núcleos CPU</label>
+        <input type="number" class="form-input" id="create-srv-cpu" value="2" min="1" max="128">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_disk">Cuota Disco (GB)</label>
+        <input type="number" class="form-input" id="create-srv-disk" value="10" min="0" step="1">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
+        <input type="number" class="form-input" id="create-srv-backups" value="5" min="1" max="200">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_type">Tipo de cobro</label>
+        <select class="form-select" id="create-srv-billing-type" onchange="Admin.updateCreateNextBillingPreview()">
+          <option value="recurring" data-i18n="admin_btype_recurring">Recurrente</option>
+          <option value="one_time" data-i18n="admin_btype_one_time">Pago único</option>
+          <option value="free" data-i18n="admin_btype_free">Gratuito / Cortesía</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="create_srv_custom_amount">Monto</label>
+        <input type="number" class="form-input" id="create-srv-billing-amount" value="0" min="0" step="0.01">
+      </div>
+    </div>
+
+    {% if multi_user %}
+    <div id="create-srv-email-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:10px;">
+      <div style="font-size:0.84rem; color:var(--text-muted);" data-i18n="create_srv_auto_email_note">
+        El correo de bienvenida con los datos de acceso y recursos se enviará automáticamente al cliente al crear el servidor.
+      </div>
+      <div id="create-srv-existing-pwd-wrap">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+          <input type="checkbox" id="create-srv-reset-pwd" onchange="Admin.toggleCreateTempPwd()">
+          <span data-i18n="create_srv_reset_pwd">Generar / asignar nueva contraseña temporal para el cliente e incluirla en el correo</span>
+        </label>
+      </div>
+      <div class="form-group" id="create-srv-temp-pwd-group" style="display:none; max-width:340px;">
+        <label class="form-label" data-i18n="create_srv_temp_pwd">Contraseña temporal personalizada (opcional)</label>
+        <input type="text" class="form-input" id="create-srv-temp-pwd" placeholder="Automática si se deja vacío">
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="admin-form-error" id="create-srv-error" role="alert" style="display:none;"></div>
+    <div class="admin-form-actions" style="display:flex; gap:10px; margin-top:16px;">
+      <button type="button" class="btn btn-primary btn-sm" id="create-srv-submit-btn" onclick="Admin.submitCreateServer()" data-i18n="create_srv_submit_btn">Crear Servidor</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.resetCreateServerForm()" data-i18n="create_srv_reset_btn">Limpiar</button>
     </div>
   </div>
 </section>

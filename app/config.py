@@ -131,14 +131,8 @@ class Settings:
         else:
             def_backups_dir = inst_dir / "backups"
         self.instance_dir: Path = inst_dir
-        self.instance_name: str = os.getenv("INSTANCE_NAME", "").strip()
         self.multi_instance: bool = True
         self.multi_user: bool = os.getenv("MULTI_USER", "false").lower() in ("true", "1", "yes")
-        self.playit_secret_key: str = os.getenv("PLAYIT_SECRET_KEY", "").strip()
-        self.playit_enabled: bool = bool(self.playit_secret_key) or (
-            os.getenv("PLAYIT_ENABLED", "false").lower() in ("true", "1", "yes")
-        )
-        self.playit_bin: str = os.getenv("PLAYIT_BIN", "").strip()
         self.host: str = os.getenv("HOST", "0.0.0.0")
         self.port: int = int(os.getenv("PORT", "8000"))
         self._default_data_dir: Path = Path(os.getenv("DATA_DIR", str(def_data_dir))).resolve()
@@ -378,15 +372,12 @@ class Settings:
             atomic_write_json(self.config_file, self.runtime_config, indent=2)
 
     def get_instance_label(self) -> str:
-        """Returns the display identifier for this instance across login, sidebar, and page titles."""
+        """Returns the display identifier for the active server instance."""
         inst_id = current_instance_id.get()
         if inst_id != "default":
             inst = db.get_instance(inst_id)
             if inst and inst.get("name"):
                 return str(inst["name"])
-        explicit = (getattr(self, "instance_name", "") or "").strip()
-        if explicit:
-            return explicit
         cfg_name = str(self.runtime_config.get("server_name") or "").strip()
         if cfg_name and cfg_name != "Mi Servidor Dockraft":
             return cfg_name
