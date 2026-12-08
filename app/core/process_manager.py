@@ -1182,7 +1182,7 @@ class ProcessManager:
                     max_ram = f"{cap_mb}M"
                 if self.parse_memory_to_mb(min_ram) > cap_mb:
                     min_ram = f"{cap_mb}M"
-            effective_ram_mb = self.parse_memory_to_mb(max_ram)
+            effective_ram_mb = int(self.parse_memory_to_mb(max_ram))
             direct_mb = max(256, effective_ram_mb // 4)
             jvm_args = [f"-Xms{min_ram}", f"-Xmx{max_ram}", f"-XX:MaxDirectMemorySize={direct_mb}M"]
             if cpu_cores > 0:
@@ -1232,7 +1232,7 @@ class ProcessManager:
                 if self.parse_memory_to_mb(min_ram) > cap_mb:
                     min_ram = f"{cap_mb}M"
 
-            effective_ram_mb = self.parse_memory_to_mb(max_ram)
+            effective_ram_mb = int(self.parse_memory_to_mb(max_ram))
             direct_mb = max(256, effective_ram_mb // 4)
             cmd = [java_bin, f"-Xms{min_ram}", f"-Xmx{max_ram}", f"-XX:MaxDirectMemorySize={direct_mb}M"]
 

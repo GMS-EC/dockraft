@@ -255,6 +255,10 @@ async def test_velocity_proxy_runtime_and_port_sync(isolated_pm_env, monkeypatch
     assert res["status"] == "success"
     assert "nogui" not in captured_cmd
     assert "-XX:G1HeapRegionSize=4M" in captured_cmd
+    direct_flags = [a for a in captured_cmd if a.startswith("-XX:MaxDirectMemorySize=")]
+    assert len(direct_flags) == 1
+    assert "." not in direct_flags[0]
+    assert direct_flags[0].endswith("M")
     assert not (data_dir / "eula.txt").exists()
 
     sent_cmds = []
@@ -306,3 +310,69 @@ def test_velocity_process_detection_and_snapshot_classification(tmp_path, monkey
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     classified = asyncio.run(dl.get_paper_classified_versions("velocity"))
     assert classified["latest_stable"] == "3.4.0-SNAPSHOT"
+
+
+@pytest.mark.asyncio
+async def test_jvm_max_direct_memory_flag_is_integer(tmp_path, monkeypatch):
+    """Regression test: -XX:MaxDirectMemorySize must be an integer (e.g. 1536M, never 1536.0M)."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "server.jar").write_bytes(b"fake-jar")
+    (data_dir / "eula.txt").write_text("eula=true\n", encoding="utf-8")
+
+    db_path = tmp_path / "dockraft.db"
+    orig_db = db.db_path
+    db.rebind(db_path)
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    monkeypatch.setattr(settings, "_default_data_dir", data_dir)
+    monkeypatch.setattr(settings, "backups_dir", tmp_path / "backups")
+    monkeypatch.setattr(settings, "_default_backups_dir", tmp_path / "backups")
+    db.bootstrap_and_migrate(settings)
+    try:
+        settings.save_runtime_config({
+            "server_type": "paper",
+            "server_file": "server.jar",
+            "min_ram": "2G",
+            "max_ram": "6G",
+            "aikar_flags": True,
+        })
+        pm = ProcessManager(instance_id="default")
+        captured_cmd = []
+        fake_proc = MagicMock()
+        fake_proc.pid = 5151
+        fake_proc.returncode = None
+        fake_proc.stdin = MagicMock()
+        fake_proc.stdout = MagicMock()
+        fake_proc.stdout.readline = AsyncMock(return_value=b"")
+
+        async def fake_exec(*args, **kwargs):
+            captured_cmd.extend(args)
+            return fake_proc
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(pm, "find_running_server_processes", lambda: [])
+        monkeypatch.setattr(pm, "_apply_process_resource_limits", lambda *a, **kw: [])
+        monkeypatch.setattr(pm, "_process_supervisor", AsyncMock())
+
+        res = await pm.start_server()
+        assert res["status"] == "success"
+        assert "-XX:MaxDirectMemorySize=1536M" in captured_cmd
+        assert not any(".0M" in str(a) for a in captured_cmd)
+
+        # Also verify Forge/NeoForge user_jvm_args.txt writer
+        (data_dir / "run.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        settings.save_runtime_config({
+            "server_type": "neoforge",
+            "server_file": "run.sh",
+            "min_ram": "2G",
+            "max_ram": "6G",
+        })
+        pm.process = None
+        pm.status = "OFFLINE"
+        res2 = await pm.start_server()
+        assert res2["status"] == "success"
+        jvm_args_txt = (data_dir / "user_jvm_args.txt").read_text(encoding="utf-8")
+        assert "-XX:MaxDirectMemorySize=1536M" in jvm_args_txt
+        assert ".0M" not in jvm_args_txt
+    finally:
+        db.rebind(orig_db)
