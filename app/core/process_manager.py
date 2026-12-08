@@ -2,25 +2,36 @@ import os
 import re
 import sys
 import time
+import zlib
 import shutil
 import asyncio
 import threading
 import psutil
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
-from typing import Set, List, Deque, Dict, Any, Optional
+from typing import Set, List, Deque, Dict, Any, Optional, Tuple
 from fastapi import WebSocket
 from app.config import settings
 from app.core.database import db
 from app.core.fs_utils import atomic_write_text
-from app.core.instance_context import ScopedManagerProxy, get_current_instance_id
-from app.core.security import build_sanitized_subprocess_env, verify_session_token
+from app.core.instance_context import ScopedManagerProxy, get_current_instance_id, get_current_user_ctx
+from app.core.security import build_sanitized_subprocess_env
 from app.core.activity_manager import activity_manager
+from app.core.java_manager import JavaManager
 from app.core.server_properties import ensure_initial_server_properties, update_server_properties_port
 import logging
 
 logger = logging.getLogger("dockraft.process_manager")
+
+
+def _select_cpu_affinity_cores(instance_id: str, max_cores: int, total_cores: int) -> List[int]:
+    """Deterministically selects `max_cores` logical CPUs spread across `total_cores` for an instance."""
+    if max_cores <= 0 or total_cores <= 1 or max_cores >= total_cores:
+        return []
+    start = zlib.crc32((instance_id or "default").encode("utf-8")) % total_cores
+    return sorted({(start + i) % total_cores for i in range(max_cores)})
 
 # Optimized Aikar's flags for modern Paper/Purpur/Java servers
 AIKAR_FLAGS = [
@@ -53,6 +64,11 @@ class ProcessManager:
         self._reader_task: Optional[asyncio.Task] = None
         self._stats_task: Optional[asyncio.Task] = None
         self._psutil_proc: Optional[psutil.Process] = None
+        self._psutil_children: Dict[int, psutil.Process] = {}
+        self._last_proc_sample_ts: float = 0.0
+        self._last_cpu_percent: float = 0.0
+        self._last_memory_mb: float = 0.0
+        self._proc_sample_lock = threading.Lock()
         self._cached_disk_bytes: int = 0
         self._last_disk_check: float = 0.0
         self._disk_check_running: bool = False
@@ -63,6 +79,11 @@ class ProcessManager:
         }
         self.started_at: Optional[float] = None
         self.online_players: Set[str] = set()
+        self._cpu_affinity_cores: List[int] = []
+        self._ram_overage_streak: int = 0
+        self._last_disk_warn_ts: float = 0.0
+        self._last_quota_stop_reason: str = ""
+        self._ram_auto_restart_timestamps: List[float] = []
         self._recent_crashes: List[float] = []
         self._intentional_stop: bool = False
         self._stop_task: Optional[asyncio.Task] = None
@@ -118,45 +139,83 @@ class ProcessManager:
             return f"{days}d {hours:02d}:{minutes:02d}:{secs:02d}"
         return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
+    @staticmethod
+    def _path_is_within(candidate: str, target_dir: Path) -> bool:
+        """Returns True if candidate path equals or sits inside target_dir (respecting path boundaries)."""
+        raw = str(candidate or "").strip().strip('"').strip("'")
+        if not raw:
+            return False
+        try:
+            cand_res = Path(raw).resolve()
+            targ_res = target_dir.resolve()
+            if cand_res == targ_res or cand_res.is_relative_to(targ_res):
+                return True
+        except Exception:
+            pass
+        norm_c = os.path.normcase(os.path.normpath(raw))
+        norm_t = os.path.normcase(os.path.normpath(str(target_dir)))
+        return norm_c == norm_t or norm_c.startswith(norm_t + os.sep)
+
     def find_running_server_processes(self) -> List[psutil.Process]:
-        """Finds any running Java or Bedrock Minecraft server process on the host/container."""
+        """Finds any running Java or Bedrock Minecraft server process belonging strictly to this instance."""
         found = []
-        data_dir_str = str(settings.data_dir).lower()
+        target_dir = Path(settings.data_dir)
+        legacy_default_dir = Path("/server_data")
+        is_legacy_default = self.instance_id == "default" and str(settings._default_data_dir) == "/server_data"
         current_pid = os.getpid()
+
         for p in psutil.process_iter(['pid', 'name', 'cmdline']):
             try:
                 if p.pid == current_pid:
                     continue
+
                 name = (p.info.get('name') or "").lower()
                 cmdline = p.info.get('cmdline') or []
                 cmd_str = " ".join(cmdline).lower()
 
+                is_bedrock = "bedrock_server" in name or "bedrock_server" in cmd_str
+                is_java = "java" in name or "java" in cmd_str
+                if not (is_bedrock or is_java):
+                    continue
+
+                try:
+                    proc_env = p.environ()
+                except Exception:
+                    proc_env = {}
+                env_inst = proc_env.get("DOCKRAFT_INSTANCE_ID")
+                if env_inst is not None and str(env_inst) != self.instance_id:
+                    continue
+                env_match = (env_inst == self.instance_id)
+
                 p_cwd = ""
                 try:
-                    p_cwd = p.cwd().lower()
+                    p_cwd = p.cwd()
                 except Exception:
                     pass
 
-                is_mc = False
-                # Must be located in or reference this instance's data_dir
-                in_data_dir = (data_dir_str in p_cwd) or (data_dir_str in cmd_str)
-                if not in_data_dir and (self.instance_id == "default" and str(settings._default_data_dir) == "/server_data"):
-                    in_data_dir = ("/server_data" in p_cwd) or ("/server_data" in cmd_str)
+                cwd_match = self._path_is_within(p_cwd, target_dir)
+                arg_match = any(self._path_is_within(arg, target_dir) for arg in cmdline if arg)
+                if not (cwd_match or arg_match) and is_legacy_default:
+                    cwd_match = self._path_is_within(p_cwd, legacy_default_dir)
+                    arg_match = any(self._path_is_within(arg, legacy_default_dir) for arg in cmdline if arg)
 
-                # Filter out Minecraft game clients (e.g., CurseForge, Prism, Lunar, client instances)
-                is_client = any(cl in cmd_str or cl in p_cwd for cl in ["curseforge", "prism", "lunar", "instances", "tlauncher", "technic", "modcitos"])
+                in_data_dir = env_match or cwd_match or arg_match
+
+                # Filter out desktop Minecraft game clients when not inside this instance's data_dir
+                is_client = any(cl in cmd_str or cl in p_cwd.lower() for cl in ["curseforge", "prism", "lunar", "tlauncher", "technic", "modcitos"])
                 if is_client and not in_data_dir:
                     continue
 
-                if "bedrock_server" in name or "bedrock_server" in cmd_str:
+                is_mc = False
+                if is_bedrock:
                     if in_data_dir:
                         is_mc = True
-                elif "java" in name or "java" in cmd_str:
+                elif is_java:
                     if in_data_dir:
                         if any(k in cmd_str for k in ["server.jar", "paper", "purpur", "fabric", "forge", "neoforge", "quilt", "quilt-server-launch", "paperclip", "nogui", "spigot", "server"]):
                             is_mc = True
-                    elif (self.instance_id == "default" and str(settings._default_data_dir) == "/server_data") and (("/server_data" in p_cwd) or ("/server_data" in cmd_str)):
-                        is_mc = True
+                        elif env_match:
+                            is_mc = True
 
                 if is_mc:
                     found.append(p)
@@ -224,13 +283,15 @@ class ProcessManager:
         except Exception:
             return 2048.0
 
-    def _compute_disk_size_worker(self) -> None:
-        """Background thread worker to compute directory size without blocking the asyncio event loop."""
+    def _compute_disk_size_worker(self, target_dir: Path) -> None:
+        """Worker to compute directory size of a specific instance's data_dir without symlinks."""
         total = 0
         try:
-            for root, _, files in os.walk(settings.data_dir):
+            for root, _, files in os.walk(target_dir, followlinks=False):
                 for f in files:
                     fp = os.path.join(root, f)
+                    if os.path.islink(fp):
+                        continue
                     try:
                         total += os.path.getsize(fp)
                     except (OSError, FileNotFoundError):
@@ -241,29 +302,94 @@ class ProcessManager:
         self._last_disk_check = time.time()
         self._disk_check_running = False
 
-    def get_data_dir_size_bytes(self) -> int:
-        """Calculates total size of files in settings.data_dir with 60s cache and background worker."""
+    def get_data_dir_size_bytes(self, sync: bool = False) -> int:
+        """Calculates total size of files in settings.data_dir with 60s cache."""
+        target_dir = Path(settings.data_dir)
         now = time.time()
-        # If cache is valid (within 60s) or check is already running, return cached bytes
-        if (now - self._last_disk_check) < 60.0 and self._cached_disk_bytes > 0:
+        if not sync and (now - self._last_disk_check) < 60.0 and self._cached_disk_bytes > 0:
             return self._cached_disk_bytes
 
-        # If already calculating in background thread, return current cached value
+        if sync:
+            self._disk_check_running = True
+            self._compute_disk_size_worker(target_dir)
+            return self._cached_disk_bytes
+
         if self._disk_check_running:
             return self._cached_disk_bytes
 
-        # Trigger non-blocking background thread update (also on first ever call,
-        # so a large data_dir never blocks the asyncio event loop).
         self._disk_check_running = True
-        t = threading.Thread(target=self._compute_disk_size_worker, daemon=True)
+        t = threading.Thread(target=self._compute_disk_size_worker, args=(target_dir,), daemon=True)
         t.start()
         return self._cached_disk_bytes
+
+    def _sample_process_cpu_ram(self, active_pid: Optional[int], quotas: Dict[str, Any]) -> Tuple[float, float]:
+        """Samples CPU % (normalized to assigned cores) and RSS MB across the process tree with persistent child handles."""
+        with self._proc_sample_lock:
+            if not active_pid:
+                self._psutil_proc = None
+                self._psutil_children.clear()
+                self._last_cpu_percent = 0.0
+                self._last_memory_mb = 0.0
+                self._last_proc_sample_ts = 0.0
+                return 0.0, 0.0
+
+            now_mono = time.monotonic()
+            if (
+                self._psutil_proc is not None
+                and self._psutil_proc.pid == active_pid
+                and (now_mono - self._last_proc_sample_ts) < 1.2
+            ):
+                return self._last_cpu_percent, self._last_memory_mb
+
+            try:
+                if self._psutil_proc is None or self._psutil_proc.pid != active_pid:
+                    self._psutil_proc = psutil.Process(active_pid)
+                    self._psutil_children.clear()
+                    self._psutil_proc.cpu_percent(interval=None)
+
+                memory_mb = self._psutil_proc.memory_info().rss / (1024 * 1024)
+                proc_cpu = float(self._psutil_proc.cpu_percent(interval=None) or 0.0)
+
+                seen_cids: Set[int] = set()
+                for child in self._psutil_proc.children(recursive=True):
+                    try:
+                        cid = child.pid
+                        seen_cids.add(cid)
+                        cached_child = self._psutil_children.get(cid)
+                        if cached_child is None:
+                            self._psutil_children[cid] = child
+                            child.cpu_percent(interval=None)
+                            c_cpu = 0.0
+                        else:
+                            c_cpu = float(cached_child.cpu_percent(interval=None) or 0.0)
+                        memory_mb += (cached_child or child).memory_info().rss / (1024 * 1024)
+                        proc_cpu += c_cpu
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                        pass
+
+                for stale_cid in [cid for cid in self._psutil_children if cid not in seen_cids]:
+                    self._psutil_children.pop(stale_cid, None)
+
+                host_cores = max(1, int(psutil.cpu_count(logical=True) or 1))
+                assigned_cores = int(quotas.get("max_cpu_cores") or 0)
+                effective_cores = assigned_cores if (0 < assigned_cores < host_cores) else host_cores
+                cpu_percent = round(min(100.0, proc_cpu / effective_cores), 1)
+
+                self._last_cpu_percent = cpu_percent
+                self._last_memory_mb = memory_mb
+                self._last_proc_sample_ts = now_mono
+                return cpu_percent, memory_mb
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                self._psutil_proc = None
+                self._psutil_children.clear()
+                self._last_cpu_percent = 0.0
+                self._last_memory_mb = 0.0
+                self._last_proc_sample_ts = 0.0
+                return 0.0, 0.0
 
     def get_stats(self) -> Dict[str, Any]:
         """Collects memory, CPU, and disk usage of the server process."""
         status = self.get_status()
-        cpu_percent = 0.0
-        memory_mb = 0.0
         active_pid = None
 
         if self.process and self.process.pid and self.process.returncode is None:
@@ -273,43 +399,23 @@ class ProcessManager:
             if rogue:
                 active_pid = rogue[0].pid
 
-        if active_pid:
-            try:
-                if self._psutil_proc is None or self._psutil_proc.pid != active_pid:
-                    self._psutil_proc = psutil.Process(active_pid)
-                    # Prime the CPU calculation
-                    self._psutil_proc.cpu_percent(interval=None)
+        cfg = settings.runtime_config
+        quotas = self._get_effective_quotas()
+        cpu_percent, memory_mb = self._sample_process_cpu_ram(active_pid, quotas)
 
-                # Process RSS memory and delta CPU
-                memory_mb = self._psutil_proc.memory_info().rss / (1024 * 1024)
-                proc_cpu = self._psutil_proc.cpu_percent(interval=None)
-
-                for child in self._psutil_proc.children(recursive=True):
-                    try:
-                        memory_mb += child.memory_info().rss / (1024 * 1024)
-                        proc_cpu += child.cpu_percent(interval=None)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                        pass
-
-                num_cores = psutil.cpu_count() or 1
-                cpu_percent = min(100.0, proc_cpu / num_cores)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                self._psutil_proc = None
-        else:
-            self._psutil_proc = None
+        host_cores = max(1, int(psutil.cpu_count(logical=True) or 1))
+        assigned_cores_cfg = int(quotas.get("max_cpu_cores") or 0)
+        effective_cores = assigned_cores_cfg if (0 < assigned_cores_cfg < host_cores) else host_cores
 
         sys_mem = psutil.virtual_memory()
-        
-        # Check if server binary/jar is present
-        cfg = settings.runtime_config
         is_installed = self.is_installed()
 
         # Assigned RAM & percent relative to allocated limit
-        assigned_memory_mb = self.parse_memory_to_mb(cfg.get("max_ram", "2G"))
+        assigned_memory_mb = float(quotas["max_ram_mb"])
         memory_percent = round(min(100.0, (memory_mb / assigned_memory_mb) * 100), 1) if assigned_memory_mb > 0 else 0.0
 
         # Disk usage & configured disk limit
-        disk_limit_gb = float(cfg.get("disk_limit_gb", 10.0) or 0)
+        disk_limit_gb = float(quotas["max_disk_gb"])
         used_disk_bytes = self.get_data_dir_size_bytes()
         used_disk_mb = round(used_disk_bytes / (1024 * 1024), 1)
 
@@ -396,6 +502,17 @@ class ProcessManager:
             online_players_count = len(self.online_players)
 
         inst_row = db.get_instance(self.instance_id) if settings.multi_instance else None
+        cur_user = get_current_user_ctx()
+        is_client_viewer = bool(cur_user and cur_user.get("role") != "admin")
+        if is_client_viewer:
+            host_mem_total = round(assigned_memory_mb, 1)
+            host_mem_avail = round(max(0.0, assigned_memory_mb - memory_mb), 1)
+            host_cpu_pct = round(cpu_percent, 1)
+        else:
+            host_mem_total = round(sys_mem.total / (1024 * 1024), 1)
+            host_mem_avail = round(sys_mem.available / (1024 * 1024), 1)
+            host_cpu_pct = psutil.cpu_percent(interval=None)
+
         return {
             "instance_id": self.instance_id,
             "status": status,
@@ -410,6 +527,7 @@ class ProcessManager:
             "server_version": server_version,
             "pid": active_pid,
             "cpu_percent": round(cpu_percent, 1),
+            "assigned_cpu_cores": effective_cores,
             "memory_mb": round(memory_mb, 1),
             "assigned_memory_mb": round(assigned_memory_mb, 1),
             "memory_percent": memory_percent,
@@ -417,9 +535,9 @@ class ProcessManager:
             "disk_limit_mb": disk_limit_mb,
             "disk_free_mb": disk_free_mb,
             "disk_percent": disk_percent,
-            "host_memory_total_mb": round(sys_mem.total / (1024 * 1024), 1),
-            "host_memory_available_mb": round(sys_mem.available / (1024 * 1024), 1),
-            "host_cpu_percent": psutil.cpu_percent(interval=None),
+            "host_memory_total_mb": host_mem_total,
+            "host_memory_available_mb": host_mem_avail,
+            "host_cpu_percent": host_cpu_pct,
             "started_at": self.started_at,
             "started_at_str": started_at_str,
             "uptime_seconds": uptime_seconds,
@@ -428,6 +546,9 @@ class ProcessManager:
             "timezone": tz_name,
             "online_players": online_players_count,
             "max_players": max_players,
+            "cpu_affinity_cores": list(self._cpu_affinity_cores),
+            "quota_stop_reason": self._last_quota_stop_reason,
+            "disk_quota_exceeded": bool(disk_limit_gb > 0 and used_disk_mb >= (disk_limit_gb * 1024.0 * 1.05)),
             "motd": motd,
             "tps": self.current_tps if status == "RUNNING" else {
                 "1m": None, "5m": None, "15m": None, "status": "offline"
@@ -913,22 +1034,54 @@ class ProcessManager:
                     )
                     if min_java:
                         await _log_heal(
-                            f"[Dockraft] ADVERTENCIA: No se encontró un runtime Java compatible en el sistema para los mods instalados."
+                            "[Dockraft] ADVERTENCIA: No se encontró un runtime Java compatible en el sistema para los mods instalados."
                         )
             except Exception as heal_exc:
                 logger.warning("[ProcessManager] Auto-heal mod dependencies warning: %s", heal_exc)
 
-        # Build command line
+        # Build command line & enforce quotas
+        quotas = self._get_effective_quotas()
+        if quotas["max_disk_gb"] > 0:
+            used_mb = self.get_data_dir_size_bytes() / (1024 * 1024)
+            limit_mb = quotas["max_disk_gb"] * 1024.0
+            if used_mb >= limit_mb * 1.05:
+                used_gb = used_mb / 1024.0
+                err_msg = (
+                    f"Cuota de disco superada ({used_gb:.2f} GB / {quotas['max_disk_gb']:.1f} GB). "
+                    "Libera espacio antes de iniciar el servidor."
+                )
+                self._append_log(f"[Dockraft] {err_msg}")
+                try:
+                    from app.core.admin_notifications import dispatch_admin_telegram_bg
+                    dispatch_admin_telegram_bg(
+                        "failures",
+                        "🛑 Arranque bloqueado: exceso de disco",
+                        f"El servidor '{cfg.get('server_name', self.instance_id)}' supera su cuota de disco.",
+                        fields=[
+                            {"name": "Instancia", "value": self.instance_id},
+                            {"name": "Uso / Cuota", "value": f"{used_gb:.2f} GB / {quotas['max_disk_gb']:.1f} GB"},
+                        ],
+                        severity="warning",
+                        action_hint="Libera respaldos/logs o amplía la cuota de disco de la instancia.",
+                    )
+                except Exception:
+                    pass
+                try:
+                    db.create_instance_alert(
+                        self.instance_id,
+                        "disk_start_blocked",
+                        "danger",
+                        "Arranque bloqueado por límite de disco",
+                        f"El servidor no pudo iniciarse porque supera su cuota de disco ({used_gb:.2f} GB de {quotas['max_disk_gb']:.1f} GB). Libera archivos/respaldos o solicita más espacio al administrador.",
+                    )
+                except Exception:
+                    pass
+                return {"status": "error", "message": err_msg}
+
         cmd: List[str] = []
         env = build_sanitized_subprocess_env({"DOCKRAFT_INSTANCE_ID": self.instance_id})
-        cpu_cores = int(cfg.get("cpu_cores", 0) or 0)
-        is_client_owned = False
-        if settings.multi_user and inst_row and inst_row.get("owner_id"):
-            owner = db.get_user_by_id(int(inst_row["owner_id"]))
-            is_client_owned = bool(owner and owner.get("role") != "admin")
-        if is_client_owned and inst_row and inst_row.get("max_cpu_cores"):
-            max_cores = int(inst_row["max_cpu_cores"])
-            cpu_cores = max_cores if cpu_cores <= 0 else min(cpu_cores, max_cores)
+        cpu_cores = int(quotas["max_cpu_cores"])
+        is_client_owned = bool(quotas["is_client_owned"])
 
         if server_type == "bedrock":
             # Bedrock Native Binary
@@ -966,7 +1119,9 @@ class ProcessManager:
                     max_ram = f"{cap_mb}M"
                 if self.parse_memory_to_mb(min_ram) > cap_mb:
                     min_ram = f"{cap_mb}M"
-            jvm_args = [f"-Xms{min_ram}", f"-Xmx{max_ram}"]
+            effective_ram_mb = self.parse_memory_to_mb(max_ram)
+            direct_mb = max(256, effective_ram_mb // 4)
+            jvm_args = [f"-Xms{min_ram}", f"-Xmx{max_ram}", f"-XX:MaxDirectMemorySize={direct_mb}M"]
             if cpu_cores > 0:
                 jvm_args.append(f"-XX:ActiveProcessorCount={cpu_cores}")
             custom_flags = cfg.get("custom_jvm_flags", "").strip()
@@ -1014,7 +1169,9 @@ class ProcessManager:
                 if self.parse_memory_to_mb(min_ram) > cap_mb:
                     min_ram = f"{cap_mb}M"
 
-            cmd = [java_bin, f"-Xms{min_ram}", f"-Xmx{max_ram}"]
+            effective_ram_mb = self.parse_memory_to_mb(max_ram)
+            direct_mb = max(256, effective_ram_mb // 4)
+            cmd = [java_bin, f"-Xms{min_ram}", f"-Xmx{max_ram}", f"-XX:MaxDirectMemorySize={direct_mb}M"]
 
             if cpu_cores > 0:
                 cmd.append(f"-XX:ActiveProcessorCount={cpu_cores}")
@@ -1053,6 +1210,10 @@ class ProcessManager:
             self.started_at = time.time()
             self.last_start_time = self.started_at
             self.online_players.clear()
+            self._ram_overage_streak = 0
+            self._last_quota_stop_reason = ""
+            if self.process and self.process.pid:
+                self._apply_process_resource_limits(self.process.pid, cpu_cores, is_client_owned)
 
             # Clear stale plugin update notices from the previous session so that
             # plugins which were already updated don't keep appearing as outdated.
@@ -1086,6 +1247,307 @@ class ProcessManager:
             self._append_log(err_msg)
             await self.broadcast_message({"type": "log", "data": err_msg})
             return {"status": "error", "message": str(e)}
+
+    def is_disk_quota_exceeded(self) -> bool:
+        """Returns True when data_dir exceeds 105% of the effective disk quota."""
+        quotas = self._get_effective_quotas()
+        max_disk_gb = float(quotas.get("max_disk_gb") or 0.0)
+        if max_disk_gb <= 0:
+            return False
+        used_mb = self.get_data_dir_size_bytes(sync=(self._last_disk_check == 0.0)) / (1024 * 1024)
+        return used_mb >= (max_disk_gb * 1024.0 * 1.05)
+
+    def _get_effective_quotas(self) -> Dict[str, Any]:
+        """Returns effective RAM (MB), CPU cores, disk (GB), server_type, and ownership."""
+        cfg = settings.runtime_config
+        cfg_ram_mb = self.parse_memory_to_mb(cfg.get("max_ram", "2G"))
+        cfg_cpu = int(cfg.get("cpu_cores", 0) or 0)
+        cfg_disk = float(cfg.get("disk_limit_gb", 10.0) or 0.0)
+        server_type = str(cfg.get("server_type") or "paper").lower()
+
+        inst_row = db.get_instance(self.instance_id) if settings.multi_instance else None
+        is_client_owned = False
+        if inst_row and inst_row.get("owner_id") is not None:
+            try:
+                owner = db.get_user_by_id(int(inst_row["owner_id"]))
+                is_client_owned = bool(owner and owner.get("role") != "admin")
+            except Exception:
+                is_client_owned = False
+
+        eff_ram_mb = cfg_ram_mb
+        eff_cpu = cfg_cpu
+        eff_disk = cfg_disk
+        if is_client_owned and inst_row:
+            db_ram = int(inst_row.get("max_ram_mb") or 0)
+            if db_ram > 0:
+                eff_ram_mb = min(cfg_ram_mb, db_ram)
+            db_cpu = int(inst_row.get("max_cpu_cores") or 0)
+            if db_cpu > 0:
+                eff_cpu = db_cpu if cfg_cpu <= 0 else min(cfg_cpu, db_cpu)
+            db_disk = float(inst_row.get("max_disk_gb") or 0.0)
+            if db_disk > 0:
+                eff_disk = db_disk if cfg_disk <= 0 else min(cfg_disk, db_disk)
+
+        return {
+            "is_client_owned": is_client_owned,
+            "max_ram_mb": eff_ram_mb,
+            "max_cpu_cores": eff_cpu,
+            "max_disk_gb": eff_disk,
+            "server_type": server_type,
+        }
+
+    def _apply_process_resource_limits(self, pid: int, cpu_cores: int, is_client_owned: bool) -> List[int]:
+        """Applies OS-level CPU affinity and nice priority (on POSIX) to a server process tree."""
+        total_cores = psutil.cpu_count(logical=True) or 1
+        cores = _select_cpu_affinity_cores(self.instance_id, cpu_cores, total_cores)
+        self._cpu_affinity_cores = cores
+        try:
+            proc = psutil.Process(pid)
+            targets = [proc]
+            try:
+                targets.extend(proc.children(recursive=True))
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                pass
+            for target in targets:
+                if cores:
+                    try:
+                        target.cpu_affinity(cores)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, AttributeError, ValueError):
+                        pass
+                if sys.platform != "win32" and is_client_owned:
+                    try:
+                        target.nice(5)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, AttributeError):
+                        pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+        return cores
+
+    async def enforce_runtime_quotas(self, sample: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Monitors live RAM/Disk usage and enforces CPU affinity on child processes."""
+        status = sample.get("status") if sample else self.get_status()
+        if status not in ("RUNNING", "ONLINE", "STARTING"):
+            self._ram_overage_streak = 0
+            return {"action": "none"}
+
+        quotas = self._get_effective_quotas()
+        if self._cpu_affinity_cores and self.process and self.process.pid:
+            self._apply_process_resource_limits(
+                self.process.pid,
+                int(quotas["max_cpu_cores"]),
+                bool(quotas["is_client_owned"]),
+            )
+
+        # 1. Live RAM RSS Watchdog (Bedrock native binary + Java off-heap/native leaks)
+        ram_mb = float(sample.get("memory_mb", 0.0)) if sample is not None else 0.0
+        max_ram_mb = float(quotas["max_ram_mb"] or 0.0)
+        if max_ram_mb > 0 and ram_mb > 0:
+            if quotas["server_type"] == "bedrock":
+                hard_ram_mb = max_ram_mb * 1.15
+            else:
+                hard_ram_mb = max_ram_mb * 1.35 + 256.0
+            if ram_mb > hard_ram_mb:
+                self._ram_overage_streak += 1
+            else:
+                self._ram_overage_streak = 0
+
+            if self._ram_overage_streak >= 3:
+                now_ts = time.time()
+                self._ram_auto_restart_timestamps = [
+                    ts for ts in self._ram_auto_restart_timestamps if (now_ts - ts) < 1800.0
+                ]
+                self._ram_overage_streak = 0
+
+                if len(self._ram_auto_restart_timestamps) < 2:
+                    self._ram_auto_restart_timestamps.append(now_ts)
+                    attempt = len(self._ram_auto_restart_timestamps)
+                    self._last_quota_stop_reason = "ram_restart"
+                    msg = (
+                        f"[Dockraft] 🔄 Servidor reiniciado automáticamente por exceso de RAM "
+                        f"({ram_mb:.0f} MB / límite {hard_ram_mb:.0f} MB, intento {attempt}/2)."
+                    )
+                    self._append_log(msg)
+                    await self.broadcast_message({"type": "log", "data": msg})
+                    try:
+                        activity_manager.log(
+                            category="server",
+                            action="Reiniciado por límite de RAM",
+                            details=f"{ram_mb:.0f} MB > {hard_ram_mb:.0f} MB (intento {attempt}/2)",
+                            user="system",
+                            status="warning",
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        from app.core.admin_notifications import dispatch_admin_telegram_bg
+                        dispatch_admin_telegram_bg(
+                            "failures",
+                            "🔄 Servidor reiniciado por exceso de RAM",
+                            f"La instancia '{self.instance_id}' superó su límite de memoria y se reinició para estabilizarse.",
+                            fields=[
+                                {"name": "Instancia", "value": self.instance_id},
+                                {"name": "RAM RSS / Tope", "value": f"{ram_mb:.0f} MB / {hard_ram_mb:.0f} MB"},
+                                {"name": "Intento", "value": f"{attempt}/2 (30 min)"},
+                            ],
+                            severity="warning",
+                            action_hint="Si vuelve a ocurrir en menos de 30 min, se detendrá definitivamente.",
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        db.create_instance_alert(
+                            self.instance_id,
+                            "ram_limit_restart",
+                            "warning",
+                            "Servidor reiniciado por exceso de RAM",
+                            f"Tu servidor superó su límite de RAM ({ram_mb:.0f} MB / tope {hard_ram_mb:.0f} MB) y se reinició automáticamente para estabilizarlo (intento {attempt}/2). Si el problema persiste, se detendrá automáticamente.",
+                        )
+                    except Exception:
+                        pass
+                    await self.restart_server()
+                    return {
+                        "action": "restarted_ram",
+                        "attempt": attempt,
+                        "ram_mb": ram_mb,
+                        "hard_ram_mb": hard_ram_mb,
+                    }
+
+                self._intentional_stop = True
+                self._last_quota_stop_reason = "ram_limit"
+                msg = (
+                    f"[Dockraft] 🛑 Servidor detenido automáticamente por exceso persistente de RAM "
+                    f"({ram_mb:.0f} MB / límite {hard_ram_mb:.0f} MB)."
+                )
+                self._append_log(msg)
+                await self.broadcast_message({"type": "log", "data": msg})
+                try:
+                    activity_manager.log(
+                        category="server",
+                        action="Detenido por límite persistente de RAM",
+                        details=f"{ram_mb:.0f} MB > {hard_ram_mb:.0f} MB",
+                        user="system",
+                        status="error",
+                    )
+                except Exception:
+                    pass
+                try:
+                    from app.core.admin_notifications import dispatch_admin_telegram_bg
+                    dispatch_admin_telegram_bg(
+                        "failures",
+                        "🛑 Servidor detenido por exceso persistente de RAM",
+                        f"La instancia '{self.instance_id}' superó su límite de memoria repetidamente tras reiniciarse.",
+                        fields=[
+                            {"name": "Instancia", "value": self.instance_id},
+                            {"name": "RAM RSS / Tope", "value": f"{ram_mb:.0f} MB / {hard_ram_mb:.0f} MB"},
+                        ],
+                        severity="critical",
+                        action_hint="Revisa plugins/mods con fugas de memoria o amplía la RAM asignada.",
+                    )
+                except Exception:
+                    pass
+                try:
+                    db.create_instance_alert(
+                        self.instance_id,
+                        "ram_limit_stop",
+                        "danger",
+                        "Servidor detenido por exceso persistente de RAM",
+                        f"Tu servidor superó de forma repetida la memoria RAM asignada ({ram_mb:.0f} MB / tope {hard_ram_mb:.0f} MB) incluso tras reiniciarse y se guardó/detuvo automáticamente. Revisa plugins/mods con fugas de memoria o solicita un plan con más RAM.",
+                    )
+                except Exception:
+                    pass
+                await self.stop_server()
+                return {"action": "stopped_ram", "ram_mb": ram_mb, "hard_ram_mb": hard_ram_mb}
+
+        # 2. Live Disk Quota Watchdog
+        max_disk_gb = float(quotas["max_disk_gb"] or 0.0)
+        if max_disk_gb > 0 and sample is not None:
+            limit_mb = max_disk_gb * 1024.0
+            used_mb = float(sample.get("disk_used_mb", 0.0) or 0.0)
+            pct = (used_mb / limit_mb) * 100.0 if limit_mb > 0 else 0.0
+            if pct >= 105.0:
+                self._intentional_stop = True
+                self._last_quota_stop_reason = "disk_limit"
+                msg = (
+                    f"[Dockraft] 🛑 Servidor detenido automáticamente por superar la cuota de disco "
+                    f"({used_mb / 1024.0:.2f} GB / {max_disk_gb:.1f} GB)."
+                )
+                self._append_log(msg)
+                await self.broadcast_message({"type": "log", "data": msg})
+                try:
+                    activity_manager.log(
+                        category="server",
+                        action="Detenido por límite de disco",
+                        details=f"{used_mb / 1024.0:.2f} GB / {max_disk_gb:.1f} GB",
+                        user="system",
+                        status="error",
+                    )
+                except Exception:
+                    pass
+                try:
+                    from app.core.admin_notifications import dispatch_admin_telegram_bg
+                    dispatch_admin_telegram_bg(
+                        "failures",
+                        "🛑 Servidor detenido por exceso de disco",
+                        f"La instancia '{self.instance_id}' superó el 105% de su cuota de disco.",
+                        fields=[
+                            {"name": "Instancia", "value": self.instance_id},
+                            {"name": "Uso / Cuota", "value": f"{used_mb / 1024.0:.2f} GB / {max_disk_gb:.1f} GB"},
+                        ],
+                        severity="critical",
+                        action_hint="Libera respaldos/logs o amplía el límite de disco antes de reiniciar.",
+                    )
+                except Exception:
+                    pass
+                try:
+                    db.create_instance_alert(
+                        self.instance_id,
+                        "disk_limit_stop",
+                        "danger",
+                        "Servidor detenido por límite de disco",
+                        f"Tu servidor superó el 105% de su cuota de disco ({used_mb / 1024.0:.2f} GB de {max_disk_gb:.1f} GB) y se guardó/detuvo automáticamente. Libera mundos antiguos, logs o respaldos antes de volver a encenderlo.",
+                    )
+                except Exception:
+                    pass
+                await self.stop_server()
+                return {"action": "stopped_disk", "used_mb": used_mb, "limit_mb": limit_mb}
+
+            now_ts = time.time()
+            if pct >= 95.0 and (now_ts - self._last_disk_warn_ts) >= 1800.0:
+                self._last_disk_warn_ts = now_ts
+                warn_msg = (
+                    f"[Dockraft] ⚠️ Aviso: uso de disco al {pct:.1f}% "
+                    f"({used_mb / 1024.0:.2f} GB / {max_disk_gb:.1f} GB)."
+                )
+                self._append_log(warn_msg)
+                await self.broadcast_message({"type": "log", "data": warn_msg})
+                try:
+                    from app.core.admin_notifications import dispatch_admin_telegram_bg
+                    dispatch_admin_telegram_bg(
+                        "failures",
+                        "⚠️ Disco casi lleno",
+                        f"La instancia '{self.instance_id}' alcanzó el {pct:.1f}% de su cuota de disco.",
+                        fields=[
+                            {"name": "Instancia", "value": self.instance_id},
+                            {"name": "Uso / Cuota", "value": f"{used_mb / 1024.0:.2f} GB / {max_disk_gb:.1f} GB"},
+                        ],
+                        severity="warning",
+                        action_hint="Se detendrá automáticamente si supera el 105%.",
+                    )
+                except Exception:
+                    pass
+                try:
+                    db.create_instance_alert(
+                        self.instance_id,
+                        "disk_near_limit",
+                        "warning",
+                        "Espacio en disco casi lleno",
+                        f"El servidor está usando el {pct:.1f}% de su cuota de disco ({used_mb / 1024.0:.2f} GB de {max_disk_gb:.1f} GB). Si supera el 105% se detendrá automáticamente para proteger tus archivos.",
+                    )
+                except Exception:
+                    pass
+                return {"action": "warned_disk", "pct": pct}
+
+        return {"action": "ok"}
 
     async def stop_server(self) -> Dict[str, Any]:
         """Sends 'stop' command to server stdin and waits for graceful shutdown."""
@@ -1173,7 +1635,30 @@ class ProcessManager:
             pass
 
     async def restart_server(self) -> Dict[str, Any]:
-        """Stops and automatically restarts once offline."""
+        """Stops and automatically restarts once offline (blocked if disk quota exceeded)."""
+        if self.is_disk_quota_exceeded():
+            quotas = self._get_effective_quotas()
+            used_gb = self.get_data_dir_size_bytes() / (1024 * 1024 * 1024)
+            max_disk_gb = float(quotas.get("max_disk_gb") or 0.0)
+            if self.get_status() != "OFFLINE":
+                await self.stop_server()
+            err_msg = (
+                f"Cuota de disco superada ({used_gb:.2f} GB / {max_disk_gb:.1f} GB). "
+                "Libera espacio antes de reiniciar el servidor."
+            )
+            self._append_log(f"[Dockraft] {err_msg}")
+            try:
+                db.create_instance_alert(
+                    self.instance_id,
+                    "disk_start_blocked",
+                    "danger",
+                    "Reinicio bloqueado por límite de disco",
+                    f"No se puede reiniciar el servidor porque supera su cuota de disco ({used_gb:.2f} GB de {max_disk_gb:.1f} GB). Libera archivos o respaldos primero.",
+                )
+            except Exception:
+                pass
+            return {"status": "error", "message": err_msg}
+
         if self.get_status() != "OFFLINE":
             await self.stop_server()
             # Wait until it is offline

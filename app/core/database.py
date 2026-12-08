@@ -11,11 +11,90 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("dockraft.database")
 
 _PBKDF2_ITERATIONS = 260_000
+
+
+def _get_db_secret_key() -> str:
+    try:
+        from app.config import settings
+        return str(getattr(settings, "secret_key", "") or "")
+    except Exception:
+        return os.getenv("SECRET_KEY", "")
+
+
+def _derive_enc_keys(secret_key: str) -> Tuple[bytes, bytes]:
+    base = secret_key.encode("utf-8")
+    enc_key = hashlib.sha256(b"dockraft:db-enc:v1:" + base).digest()
+    mac_key = hashlib.sha256(b"dockraft:db-mac:v1:" + base).digest()
+    return enc_key, mac_key
+
+
+def _encrypt_secret(plain: str) -> str:
+    val = str(plain or "")
+    if not val:
+        return ""
+    if val.startswith("enc1$"):
+        return val
+    secret_key = _get_db_secret_key()
+    if not secret_key:
+        return val
+    enc_key, mac_key = _derive_enc_keys(secret_key)
+    nonce = secrets.token_bytes(16)
+    pt = val.encode("utf-8")
+    ct = bytearray(len(pt))
+    counter = 0
+    offset = 0
+    while offset < len(pt):
+        block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        take = min(len(block), len(pt) - offset)
+        for i in range(take):
+            ct[offset + i] = pt[offset + i] ^ block[i]
+        offset += take
+        counter += 1
+    ct_bytes = bytes(ct)
+    tag = hmac.new(mac_key, b"enc1:" + nonce + ct_bytes, hashlib.sha256).hexdigest()
+    return f"enc1${nonce.hex()}${ct_bytes.hex()}${tag}"
+
+
+def _decrypt_secret(stored: str) -> str:
+    val = str(stored or "")
+    if not val:
+        return ""
+    if not val.startswith("enc1$"):
+        return val
+    secret_key = _get_db_secret_key()
+    if not secret_key:
+        return ""
+    try:
+        parts = val.split("$")
+        if len(parts) != 4 or parts[0] != "enc1":
+            return ""
+        nonce = bytes.fromhex(parts[1])
+        ct_bytes = bytes.fromhex(parts[2])
+        tag = parts[3]
+        enc_key, mac_key = _derive_enc_keys(secret_key)
+        expected_tag = hmac.new(mac_key, b"enc1:" + nonce + ct_bytes, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(tag, expected_tag):
+            logger.warning("[Dockraft] Secret decryption MAC mismatch in kv_meta.")
+            return ""
+        pt = bytearray(len(ct_bytes))
+        counter = 0
+        offset = 0
+        while offset < len(ct_bytes):
+            block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+            take = min(len(block), len(ct_bytes) - offset)
+            for i in range(take):
+                pt[offset + i] = ct_bytes[offset + i] ^ block[i]
+            offset += take
+            counter += 1
+        return bytes(pt).decode("utf-8")
+    except Exception:
+        logger.warning("[Dockraft] Failed to decrypt secret in kv_meta.")
+        return ""
 
 
 def _now_iso() -> str:
@@ -98,6 +177,14 @@ class DockraftDB:
                         is_active INTEGER NOT NULL DEFAULT 1,
                         token_version INTEGER NOT NULL DEFAULT 1,
                         notes TEXT NOT NULL DEFAULT '',
+                        full_name TEXT NOT NULL DEFAULT '',
+                        email TEXT NOT NULL DEFAULT '',
+                        phone TEXT NOT NULL DEFAULT '',
+                        billing_cycle TEXT NOT NULL DEFAULT 'none',
+                        billing_amount REAL NOT NULL DEFAULT 0.0,
+                        billing_currency TEXT NOT NULL DEFAULT 'USD',
+                        next_billing_date TEXT NOT NULL DEFAULT '',
+                        billing_status TEXT NOT NULL DEFAULT 'active',
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
@@ -117,6 +204,14 @@ class DockraftDB:
                         max_backups INTEGER NOT NULL DEFAULT 5,
                         suspended INTEGER NOT NULL DEFAULT 0,
                         runtime_config_json TEXT NOT NULL DEFAULT '{}',
+                        plan_id TEXT NOT NULL DEFAULT '',
+                        plan_name TEXT NOT NULL DEFAULT '',
+                        billing_type TEXT NOT NULL DEFAULT 'recurring',
+                        billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+                        billing_amount REAL NOT NULL DEFAULT 0.0,
+                        billing_currency TEXT NOT NULL DEFAULT 'USD',
+                        next_billing_date TEXT NOT NULL DEFAULT '',
+                        billing_status TEXT NOT NULL DEFAULT 'active',
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
@@ -176,8 +271,101 @@ class DockraftDB:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS plans (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        max_ram_mb INTEGER NOT NULL DEFAULT 2048,
+                        max_cpu_cores INTEGER NOT NULL DEFAULT 2,
+                        max_disk_gb REAL NOT NULL DEFAULT 10.0,
+                        max_backups INTEGER NOT NULL DEFAULT 5,
+                        billing_type TEXT NOT NULL DEFAULT 'recurring',
+                        billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+                        price REAL NOT NULL DEFAULT 0.0,
+                        currency TEXT NOT NULL DEFAULT 'USD',
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS billing_payments (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        instance_id TEXT NOT NULL,
+                        instance_name TEXT NOT NULL DEFAULT '',
+                        owner_username TEXT NOT NULL DEFAULT '',
+                        plan_name TEXT NOT NULL DEFAULT '',
+                        billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+                        amount REAL NOT NULL DEFAULT 0.0,
+                        currency TEXT NOT NULL DEFAULT 'USD',
+                        previous_due_date TEXT NOT NULL DEFAULT '',
+                        new_due_date TEXT NOT NULL DEFAULT '',
+                        recorded_by TEXT NOT NULL DEFAULT 'admin',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_billing_payments_created
+                        ON billing_payments(created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS notification_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        channel TEXT NOT NULL,
+                        recipient TEXT NOT NULL DEFAULT '',
+                        subject TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'ok',
+                        detail TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_notif_logs_created
+                        ON notification_logs(created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS instance_alerts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        instance_id TEXT NOT NULL,
+                        alert_type TEXT NOT NULL,
+                        severity TEXT NOT NULL DEFAULT 'warning',
+                        title TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        dismissed INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        dismissed_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_instance_alerts_active
+                        ON instance_alerts(instance_id, dismissed, id DESC);
                     """
                 )
+                existing_user_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()
+                }
+                user_migrations = [
+                    ("full_name", "TEXT NOT NULL DEFAULT ''"),
+                    ("email", "TEXT NOT NULL DEFAULT ''"),
+                    ("phone", "TEXT NOT NULL DEFAULT ''"),
+                    ("billing_cycle", "TEXT NOT NULL DEFAULT 'none'"),
+                    ("billing_amount", "REAL NOT NULL DEFAULT 0.0"),
+                    ("billing_currency", "TEXT NOT NULL DEFAULT 'USD'"),
+                    ("next_billing_date", "TEXT NOT NULL DEFAULT ''"),
+                    ("billing_status", "TEXT NOT NULL DEFAULT 'active'"),
+                ]
+                for col_name, col_def in user_migrations:
+                    if col_name not in existing_user_cols:
+                        conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+                existing_inst_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(instances)").fetchall()
+                }
+                inst_migrations = [
+                    ("plan_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("plan_name", "TEXT NOT NULL DEFAULT ''"),
+                    ("billing_type", "TEXT NOT NULL DEFAULT 'recurring'"),
+                    ("billing_cycle", "TEXT NOT NULL DEFAULT 'monthly'"),
+                    ("billing_amount", "REAL NOT NULL DEFAULT 0.0"),
+                    ("billing_currency", "TEXT NOT NULL DEFAULT 'USD'"),
+                    ("next_billing_date", "TEXT NOT NULL DEFAULT ''"),
+                    ("billing_status", "TEXT NOT NULL DEFAULT 'active'"),
+                ]
+                for col_name, col_def in inst_migrations:
+                    if col_name not in existing_inst_cols:
+                        conn.execute(f"ALTER TABLE instances ADD COLUMN {col_name} {col_def}")
                 conn.commit()
             finally:
                 conn.close()
@@ -252,6 +440,15 @@ class DockraftDB:
         role: str = "client",
         notes: str = "",
         is_active: bool = True,
+        *,
+        full_name: str = "",
+        email: str = "",
+        phone: str = "",
+        billing_cycle: str = "none",
+        billing_amount: float = 0.0,
+        billing_currency: str = "USD",
+        next_billing_date: str = "",
+        billing_status: str = "active",
     ) -> Dict[str, Any]:
         now = _now_iso()
         pwd_hash = hash_password(password)
@@ -261,10 +458,31 @@ class DockraftDB:
             try:
                 cur = conn.execute(
                     """
-                    INSERT INTO users(username, password_hash, role, is_active, token_version, notes, created_at, updated_at)
-                    VALUES(?, ?, ?, ?, 1, ?, ?, ?)
+                    INSERT INTO users(
+                        username, password_hash, role, is_active, token_version, notes,
+                        full_name, email, phone, billing_cycle, billing_amount,
+                        billing_currency, next_billing_date, billing_status,
+                        created_at, updated_at
+                    )
+                    VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (clean_user, pwd_hash, role, 1 if is_active else 0, notes or "", now, now),
+                    (
+                        clean_user,
+                        pwd_hash,
+                        role,
+                        1 if is_active else 0,
+                        notes or "",
+                        full_name or "",
+                        email or "",
+                        phone or "",
+                        billing_cycle or "none",
+                        float(billing_amount or 0.0),
+                        (billing_currency or "USD").upper(),
+                        next_billing_date or "",
+                        billing_status or "active",
+                        now,
+                        now,
+                    ),
                 )
                 conn.commit()
                 row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -276,11 +494,20 @@ class DockraftDB:
         self,
         user_id: int,
         *,
+        username: Optional[str] = None,
         role: Optional[str] = None,
         is_active: Optional[bool] = None,
         notes: Optional[str] = None,
         password: Optional[str] = None,
         bump_token_version: bool = False,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        billing_cycle: Optional[str] = None,
+        billing_amount: Optional[float] = None,
+        billing_currency: Optional[str] = None,
+        next_billing_date: Optional[str] = None,
+        billing_status: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         now = _now_iso()
         with self._lock:
@@ -289,18 +516,47 @@ class DockraftDB:
                 existing = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
                 if not existing:
                     return None
+                new_username = username.strip() if username is not None else existing["username"]
+                username_changed = new_username != existing["username"]
                 new_role = role if role is not None else existing["role"]
                 new_active = (1 if is_active else 0) if is_active is not None else existing["is_active"]
                 new_notes = notes if notes is not None else existing["notes"]
                 new_hash = hash_password(password) if password else existing["password_hash"]
-                new_tv = existing["token_version"] + (1 if (password or bump_token_version or (is_active is False and existing["is_active"] == 1)) else 0)
+                new_tv = existing["token_version"] + (1 if (password or username_changed or bump_token_version or (is_active is False and existing["is_active"] == 1)) else 0)
+                new_full_name = full_name if full_name is not None else (existing["full_name"] or "")
+                new_email = email if email is not None else (existing["email"] or "")
+                new_phone = phone if phone is not None else (existing["phone"] or "")
+                new_cycle = billing_cycle if billing_cycle is not None else (existing["billing_cycle"] or "none")
+                new_amount = float(billing_amount) if billing_amount is not None else float(existing["billing_amount"] or 0.0)
+                new_currency = (billing_currency or "USD").upper() if billing_currency is not None else (existing["billing_currency"] or "USD")
+                new_next_date = next_billing_date if next_billing_date is not None else (existing["next_billing_date"] or "")
+                new_bstatus = billing_status if billing_status is not None else (existing["billing_status"] or "active")
                 conn.execute(
                     """
                     UPDATE users
-                    SET role = ?, is_active = ?, notes = ?, password_hash = ?, token_version = ?, updated_at = ?
+                    SET username = ?, role = ?, is_active = ?, notes = ?, password_hash = ?, token_version = ?,
+                        full_name = ?, email = ?, phone = ?, billing_cycle = ?, billing_amount = ?,
+                        billing_currency = ?, next_billing_date = ?, billing_status = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (new_role, new_active, new_notes, new_hash, new_tv, now, int(user_id)),
+                    (
+                        new_username,
+                        new_role,
+                        new_active,
+                        new_notes,
+                        new_hash,
+                        new_tv,
+                        new_full_name,
+                        new_email,
+                        new_phone,
+                        new_cycle,
+                        new_amount,
+                        new_currency,
+                        new_next_date,
+                        new_bstatus,
+                        now,
+                        int(user_id),
+                    ),
                 )
                 conn.commit()
                 row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
@@ -421,6 +677,14 @@ class DockraftDB:
         max_backups: int = 5,
         suspended: bool = False,
         runtime_config: Optional[Dict[str, Any]] = None,
+        plan_id: str = "",
+        plan_name: str = "",
+        billing_type: str = "recurring",
+        billing_cycle: str = "monthly",
+        billing_amount: float = 0.0,
+        billing_currency: str = "USD",
+        next_billing_date: str = "",
+        billing_status: str = "active",
     ) -> Dict[str, Any]:
         now = _now_iso()
         cfg_json = json.dumps(runtime_config or {}, ensure_ascii=False)
@@ -432,9 +696,11 @@ class DockraftDB:
                     INSERT INTO instances(
                         id, name, owner_id, data_dir, backups_dir, mc_port, display_address, web_url,
                         max_ram_mb, max_cpu_cores, max_disk_gb, max_backups, suspended,
-                        runtime_config_json, created_at, updated_at
+                        runtime_config_json, plan_id, plan_name, billing_type, billing_cycle,
+                        billing_amount, billing_currency, next_billing_date, billing_status,
+                        created_at, updated_at
                     )
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         instance_id,
@@ -451,6 +717,14 @@ class DockraftDB:
                         int(max_backups),
                         1 if suspended else 0,
                         cfg_json,
+                        (plan_id or "").strip(),
+                        (plan_name or "").strip(),
+                        (billing_type or "recurring").strip() or "recurring",
+                        (billing_cycle or "monthly").strip() or "monthly",
+                        float(billing_amount or 0.0),
+                        ((billing_currency or "USD").strip().upper() or "USD")[:10],
+                        (next_billing_date or "").strip(),
+                        (billing_status or "active").strip() or "active",
                         now,
                         now,
                     ),
@@ -465,6 +739,8 @@ class DockraftDB:
             "name", "owner_id", "data_dir", "backups_dir", "mc_port",
             "display_address", "web_url", "max_ram_mb", "max_cpu_cores",
             "max_disk_gb", "max_backups", "suspended", "runtime_config_json",
+            "plan_id", "plan_name", "billing_type", "billing_cycle",
+            "billing_amount", "billing_currency", "next_billing_date", "billing_status",
         }
         clean_fields = {k: v for k, v in fields.items() if k in allowed}
         if not clean_fields:
@@ -793,7 +1069,7 @@ class DockraftDB:
                 pass
 
             inst = self.get_instance("default")
-            if not inst:
+            if not inst and self.get_meta("default_instance_deleted") != "1":
                 def_cfg = getattr(settings_obj, "_default_runtime_config", {}) or {}
                 max_cpu = int(def_cfg.get("cpu_cores", 2) or 2)
                 max_disk = float(def_cfg.get("disk_limit_gb", 10.0) or 10.0)
@@ -902,6 +1178,440 @@ class DockraftDB:
                     logger.warning("[Dockraft DB] Error migrating .revoked_tokens.json: %s", e)
 
             self.set_meta("legacy_json_migrated", "1")
+
+    # --- Plans ---
+    def list_plans(self, active_only: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if active_only:
+                    rows = conn.execute(
+                        "SELECT * FROM plans WHERE is_active = 1 ORDER BY price ASC, created_at ASC"
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM plans ORDER BY is_active DESC, price ASC, created_at ASC"
+                    ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_plan(self, plan_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
+                return self._row_to_dict(row)
+            finally:
+                conn.close()
+
+    def create_plan(
+        self,
+        plan_id: str,
+        name: str,
+        *,
+        description: str = "",
+        max_ram_mb: int = 2048,
+        max_cpu_cores: int = 2,
+        max_disk_gb: float = 10.0,
+        max_backups: int = 5,
+        billing_type: str = "recurring",
+        billing_cycle: str = "monthly",
+        price: float = 0.0,
+        currency: str = "USD",
+        is_active: bool = True,
+    ) -> Dict[str, Any]:
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO plans(
+                        id, name, description, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
+                        billing_type, billing_cycle, price, currency, is_active, created_at, updated_at
+                    )
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        plan_id,
+                        name.strip(),
+                        (description or "").strip(),
+                        int(max_ram_mb),
+                        int(max_cpu_cores),
+                        float(max_disk_gb),
+                        int(max_backups),
+                        (billing_type or "recurring").strip() or "recurring",
+                        (billing_cycle or "monthly").strip() or "monthly",
+                        float(price or 0.0),
+                        ((currency or "USD").strip().upper() or "USD")[:10],
+                        1 if is_active else 0,
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+                return self.get_plan(plan_id)  # type: ignore
+            finally:
+                conn.close()
+
+    def update_plan(self, plan_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        allowed = {
+            "name", "description", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
+            "max_backups", "billing_type", "billing_cycle", "price", "currency", "is_active",
+        }
+        clean_fields = {k: v for k, v in fields.items() if k in allowed}
+        if not clean_fields:
+            return self.get_plan(plan_id)
+        if "is_active" in clean_fields:
+            clean_fields["is_active"] = 1 if clean_fields["is_active"] else 0
+        if "currency" in clean_fields and clean_fields["currency"] is not None:
+            clean_fields["currency"] = (str(clean_fields["currency"]).strip().upper() or "USD")[:10]
+        clean_fields["updated_at"] = _now_iso()
+        set_clause = ", ".join(f"{k} = ?" for k in clean_fields.keys())
+        values = list(clean_fields.values()) + [plan_id]
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(f"UPDATE plans SET {set_clause} WHERE id = ?", values)
+                conn.commit()
+                if cur.rowcount == 0:
+                    return None
+                return self.get_plan(plan_id)
+            finally:
+                conn.close()
+
+    def delete_plan(self, plan_id: str) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM plans WHERE id = ?", (plan_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    # --- Global SMTP Configuration ---
+    def get_smtp_config(self) -> Dict[str, Any]:
+        raw = self.get_meta("smtp_config", "")
+        defaults: Dict[str, Any] = {
+            "enabled": False,
+            "host": "",
+            "port": 587,
+            "username": "",
+            "password": "",
+            "from_addr": "",
+            "from_name": "Dockraft",
+            "use_tls": True,
+            "panel_url": "",
+            "support_contact": "",
+        }
+        if not raw:
+            return defaults
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                defaults.update(parsed)
+        except Exception:
+            pass
+        defaults["password"] = _decrypt_secret(str(defaults.get("password") or ""))
+        return defaults
+
+    def save_smtp_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        current = self.get_smtp_config()
+        plain_pwd = str(cfg.get("password", current.get("password", "")) or "")
+        merged = {
+            "enabled": bool(cfg.get("enabled", current.get("enabled", False))),
+            "host": str(cfg.get("host", current.get("host", "")) or "").strip(),
+            "port": int(cfg.get("port", current.get("port", 587)) or 587),
+            "username": str(cfg.get("username", current.get("username", "")) or "").strip(),
+            "password": plain_pwd,
+            "from_addr": str(cfg.get("from_addr", current.get("from_addr", "")) or "").strip(),
+            "from_name": str(cfg.get("from_name", current.get("from_name", "Dockraft")) or "Dockraft").strip() or "Dockraft",
+            "use_tls": bool(cfg.get("use_tls", current.get("use_tls", True))),
+            "panel_url": str(cfg.get("panel_url", current.get("panel_url", "")) or "").strip(),
+            "support_contact": str(cfg.get("support_contact", current.get("support_contact", "")) or "").strip(),
+        }
+        stored = dict(merged)
+        stored["password"] = _encrypt_secret(plain_pwd)
+        self.set_meta("smtp_config", json.dumps(stored, ensure_ascii=False))
+        return merged
+
+    # --- Global Admin Telegram Configuration ---
+    def get_telegram_config(self) -> Dict[str, Any]:
+        raw = self.get_meta("admin_telegram_config", "")
+        defaults: Dict[str, Any] = {
+            "enabled": False,
+            "bot_token": "",
+            "chat_id": "",
+            "notify_crashes": True,
+            "notify_failures": True,
+            "notify_renewals": True,
+            "notify_expirations": True,
+        }
+        if not raw:
+            return defaults
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                defaults.update(parsed)
+        except Exception:
+            pass
+        defaults["bot_token"] = _decrypt_secret(str(defaults.get("bot_token") or ""))
+        return defaults
+
+    def save_telegram_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        current = self.get_telegram_config()
+        plain_tok = str(cfg.get("bot_token", current.get("bot_token", "")) or "").strip()
+        merged = {
+            "enabled": bool(cfg.get("enabled", current.get("enabled", False))),
+            "bot_token": plain_tok,
+            "chat_id": str(cfg.get("chat_id", current.get("chat_id", "")) or "").strip(),
+            "notify_crashes": bool(cfg.get("notify_crashes", current.get("notify_crashes", True))),
+            "notify_failures": bool(cfg.get("notify_failures", current.get("notify_failures", True))),
+            "notify_renewals": bool(cfg.get("notify_renewals", current.get("notify_renewals", True))),
+            "notify_expirations": bool(cfg.get("notify_expirations", current.get("notify_expirations", True))),
+        }
+        stored = dict(merged)
+        stored["bot_token"] = _encrypt_secret(plain_tok)
+        self.set_meta("admin_telegram_config", json.dumps(stored, ensure_ascii=False))
+        return merged
+
+    # --- Billing Automation & Lifecycle State ---
+    def get_billing_automation_config(self) -> Dict[str, Any]:
+        raw = self.get_meta("billing_automation_config", "")
+        defaults: Dict[str, Any] = {
+            "enabled": True,
+            "remind_days_before": 3,
+            "suspend_after_days": 1,
+            "grace_days_before_delete": 7,
+            "auto_suspend": True,
+            "auto_delete": True,
+        }
+        if not raw:
+            return defaults
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                defaults.update(parsed)
+        except Exception:
+            pass
+        return defaults
+
+    def save_billing_automation_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        current = self.get_billing_automation_config()
+        merged = {
+            "enabled": bool(cfg.get("enabled", current.get("enabled", True))),
+            "remind_days_before": max(1, min(30, int(cfg.get("remind_days_before", current.get("remind_days_before", 3))))),
+            "suspend_after_days": max(1, min(14, int(cfg.get("suspend_after_days", current.get("suspend_after_days", 1))))),
+            "grace_days_before_delete": max(1, min(60, int(cfg.get("grace_days_before_delete", current.get("grace_days_before_delete", 7))))),
+            "auto_suspend": bool(cfg.get("auto_suspend", current.get("auto_suspend", True))),
+            "auto_delete": bool(cfg.get("auto_delete", current.get("auto_delete", True))),
+        }
+        self.set_meta("billing_automation_config", json.dumps(merged, ensure_ascii=False))
+        return merged
+
+    def get_billing_lifecycle_state(self) -> Dict[str, Any]:
+        raw = self.get_meta("billing_lifecycle_state", "")
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+
+    def save_billing_lifecycle_state(self, state: Dict[str, Any]) -> None:
+        self.set_meta("billing_lifecycle_state", json.dumps(state, ensure_ascii=False))
+
+    # --- Billing Payments History ---
+    def record_billing_payment(
+        self,
+        *,
+        instance_id: str,
+        instance_name: str = "",
+        owner_username: str = "",
+        plan_name: str = "",
+        billing_cycle: str = "monthly",
+        amount: float = 0.0,
+        currency: str = "USD",
+        previous_due_date: str = "",
+        new_due_date: str = "",
+        recorded_by: str = "admin",
+    ) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO billing_payments (
+                        instance_id, instance_name, owner_username, plan_name,
+                        billing_cycle, amount, currency, previous_due_date,
+                        new_due_date, recorded_by, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(instance_id),
+                        str(instance_name or ""),
+                        str(owner_username or ""),
+                        str(plan_name or ""),
+                        str(billing_cycle or "monthly"),
+                        float(amount or 0.0),
+                        str(currency or "USD"),
+                        str(previous_due_date or ""),
+                        str(new_due_date or ""),
+                        str(recorded_by or "admin"),
+                        _now_iso(),
+                    ),
+                )
+                conn.commit()
+                return int(cur.lastrowid or 0)
+            finally:
+                conn.close()
+
+    def list_billing_payments(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM billing_payments ORDER BY id DESC LIMIT ?",
+                    (max(1, min(200, int(limit))),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    # --- Notification Delivery Logs ---
+    def record_notification_log(
+        self,
+        channel: str,
+        recipient: str = "",
+        subject: str = "",
+        status: str = "ok",
+        detail: str = "",
+    ) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO notification_logs (channel, recipient, subject, status, detail, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(channel or ""),
+                        str(recipient or "")[:200],
+                        str(subject or "")[:240],
+                        str(status or "ok")[:32],
+                        str(detail or "")[:400],
+                        _now_iso(),
+                    ),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM notification_logs
+                    WHERE id NOT IN (
+                        SELECT id FROM notification_logs ORDER BY id DESC LIMIT 150
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_notification_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM notification_logs ORDER BY id DESC LIMIT ?",
+                    (max(1, min(150, int(limit))),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def create_backup_file(self, dest_path: Path) -> Path:
+        """Creates a consistent WAL-safe SQLite backup at dest_path."""
+        dest = Path(dest_path).resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            src_conn = self._connect()
+            dst_conn = sqlite3.connect(str(dest), timeout=10.0)
+            try:
+                src_conn.backup(dst_conn)
+                dst_conn.commit()
+            finally:
+                dst_conn.close()
+                src_conn.close()
+        return dest
+
+    # --- Persistent Per-Instance Panel Alerts ---
+    def create_instance_alert(
+        self,
+        instance_id: str,
+        alert_type: str,
+        severity: str,
+        title: str,
+        message: str,
+    ) -> int:
+        iid = str(instance_id or "default")
+        atype = str(alert_type or "info")
+        sev = str(severity or "warning")
+        ttl = str(title or "")
+        msg = str(message or "")
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT id FROM instance_alerts WHERE instance_id = ? AND alert_type = ? AND dismissed = 0 ORDER BY id DESC LIMIT 1",
+                    (iid, atype),
+                ).fetchone()
+                if existing:
+                    alert_id = int(existing["id"])
+                    conn.execute(
+                        "UPDATE instance_alerts SET severity = ?, title = ?, message = ?, created_at = ? WHERE id = ?",
+                        (sev, ttl, msg, now, alert_id),
+                    )
+                    conn.commit()
+                    return alert_id
+                cur = conn.execute(
+                    """
+                    INSERT INTO instance_alerts (instance_id, alert_type, severity, title, message, dismissed, created_at, dismissed_at)
+                    VALUES (?, ?, ?, ?, ?, 0, ?, '')
+                    """,
+                    (iid, atype, sev, ttl, msg, now),
+                )
+                conn.commit()
+                return int(cur.lastrowid or 0)
+            finally:
+                conn.close()
+
+    def list_active_instance_alerts(self, instance_id: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM instance_alerts WHERE instance_id = ? AND dismissed = 0 ORDER BY id DESC",
+                    (str(instance_id or "default"),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def dismiss_instance_alert(self, instance_id: str, alert_id: int) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "UPDATE instance_alerts SET dismissed = 1, dismissed_at = ? WHERE id = ? AND instance_id = ? AND dismissed = 0",
+                    (_now_iso(), int(alert_id), str(instance_id or "default")),
+                )
+                conn.commit()
+                return int(cur.rowcount or 0) > 0
+            finally:
+                conn.close()
 
 
 def _parse_ram_mb_safe(val: str) -> int:

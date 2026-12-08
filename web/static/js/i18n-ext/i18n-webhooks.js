@@ -4,6 +4,7 @@
   I18n.registerModule({
     t_webhook_heading: 'Centro de Notificaciones & Webhooks',
     t_webhook_subtitle: 'Configura alertas automáticas en tiempo real para Discord, Telegram o Correo Electrónico.',
+    t_webhook_subtitle_discord: 'Configura alertas automáticas en tiempo real de este servidor hacia tu canal de Discord.',
     t_webhook_btn_save: 'Guardar Configuración',
     t_webhook_channel_email: 'Correo Electrónico',
     t_webhook_desc_discord: 'Envía alertas enriquecidas con colores dinámicos a través de un Webhook de canal de texto de Discord.',
@@ -55,6 +56,7 @@
   }, {
     t_webhook_heading: 'Notification Center & Webhooks',
     t_webhook_subtitle: 'Set up real-time automatic alerts for Discord, Telegram or Email.',
+    t_webhook_subtitle_discord: 'Configure real-time automated alerts for this server to your Discord channel.',
     t_webhook_btn_save: 'Save Configuration',
     t_webhook_channel_email: 'Email',
     t_webhook_desc_discord: 'Send rich alerts with dynamic colors through a Discord text-channel Webhook.',

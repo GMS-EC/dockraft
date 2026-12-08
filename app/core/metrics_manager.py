@@ -6,8 +6,6 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional
 
 from app.core.process_manager import process_manager
-from app.core.playit_manager import playit_manager
-from app.core.database import db
 from app.core.instance_context import ScopedManagerProxy, get_current_instance_id, instance_scope
 
 logger = logging.getLogger("dockraft.metrics")
@@ -44,12 +42,6 @@ class MetricsManager:
         disk_used_mb = round(stats.get("disk_used_mb", 0.0), 1)
         disk_limit_mb = round(stats.get("disk_limit_mb", 10240.0), 1)
         disk_percent = round(stats.get("disk_percent", 0.0), 1)
-        mc_port = stats.get("mc_port")
-        net_stats = playit_manager.sample_network_stats(mc_port=mc_port)
-        inst_row = db.get_instance(self.instance_id)
-        tunnel_addr = (inst_row.get("display_address", "") if inst_row else "") or ""
-        tunnel_ping = playit_manager.get_cached_ping(tunnel_addr) if tunnel_addr else None
-
         # Track peaks
         if cpu > self.peak_cpu:
             self.peak_cpu = cpu
@@ -70,14 +62,6 @@ class MetricsManager:
             "disk_used_mb": disk_used_mb,
             "disk_limit_mb": disk_limit_mb,
             "disk_percent": disk_percent,
-            "net_rx_kbps": net_stats["rx_kbps"],
-            "net_tx_kbps": net_stats["tx_kbps"],
-            "net_rx_total_mb": net_stats["rx_total_mb"],
-            "net_tx_total_mb": net_stats["tx_total_mb"],
-            "net_connections": net_stats["active_connections"],
-            "tunnel_address": tunnel_addr,
-            "tunnel_reachable": tunnel_ping["reachable"] if tunnel_ping else None,
-            "tunnel_latency_ms": tunnel_ping["latency_ms"] if tunnel_ping else None,
         }
 
         self.history.append(sample)
@@ -90,11 +74,9 @@ class MetricsManager:
         while self._is_running:
             try:
                 with instance_scope(self.instance_id):
-                    self.record_sample()
-                    inst_row = db.get_instance(self.instance_id)
-                    t_addr = (inst_row.get("display_address", "") if inst_row else "") or ""
-                    if t_addr:
-                        await playit_manager.ping_address(t_addr)
+                    sample = self.record_sample()
+                    if sample.get("status") in ("RUNNING", "ONLINE", "STARTING"):
+                        await process_manager.enforce_runtime_quotas(sample)
             except Exception as e:
                 logger.debug(f"[Dockraft Metrics] Error muestreando telemetria: {e}")
             await asyncio.sleep(10)
@@ -128,10 +110,6 @@ class MetricsManager:
         is_active = stats.get("status") in ["RUNNING", "ONLINE", "STARTING"]
         uptime_clock = stats.get("uptime_clock", "00:00:00") if is_active else "--"
         uptime_formatted = stats.get("uptime_formatted", "Fuera de línea") if is_active else "Fuera de línea"
-        net_stats = playit_manager.sample_network_stats(mc_port=stats.get("mc_port"))
-        inst_row = db.get_instance(self.instance_id)
-        tunnel_addr = (inst_row.get("display_address", "") if inst_row else "") or ""
-        tunnel_ping = playit_manager.get_cached_ping(tunnel_addr) if tunnel_addr else None
 
         return {
             "current_status": process_manager.get_status(),
@@ -155,14 +133,6 @@ class MetricsManager:
             "disk_percent": round(stats.get("disk_percent", 0.0), 1),
             "disk_limit_gb": round(float(stats.get("disk_limit_mb", 10240.0)) / 1024.0, 1),
             "tps": stats.get("tps"),
-            "net_rx_kbps": net_stats["rx_kbps"],
-            "net_tx_kbps": net_stats["tx_kbps"],
-            "net_rx_total_mb": net_stats["rx_total_mb"],
-            "net_tx_total_mb": net_stats["tx_total_mb"],
-            "net_connections": net_stats["active_connections"],
-            "tunnel_address": tunnel_addr,
-            "tunnel_reachable": tunnel_ping["reachable"] if tunnel_ping else None,
-            "tunnel_latency_ms": tunnel_ping["latency_ms"] if tunnel_ping else None,
         }
 
     def reset(self) -> None:

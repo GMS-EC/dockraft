@@ -57,9 +57,22 @@ def test_webhook_config_load_and_save():
     saved = res_save.json()["config"]
     assert saved["discord"]["enabled"] is True
     assert saved["discord"]["webhook_url"] == "https://discord.com/api/webhooks/123/fake-token"
-    assert saved["telegram"]["bot_token"] == "123456:fake_token"
-    assert saved["email"]["smtp_host"] == "smtp.example.com"
+    assert saved["telegram"]["enabled"] is False
+    assert saved["email"]["enabled"] is False
     assert saved["events"]["server_start"] is True
+
+    # SSRF / non-Discord webhook URLs must be rejected
+    for bad_url in (
+        "http://127.0.0.1:8000/api/health",
+        "https://evil.example.com/api/webhooks/123/abc",
+        "https://discord.com/api/other",
+    ):
+        r_bad = client.post("/api/webhooks/config", json={"discord": {"enabled": True, "webhook_url": bad_url}})
+        assert r_bad.status_code == 400
+
+    # Per-server telegram/email test endpoints are disabled
+    assert client.post("/api/webhooks/test/telegram").status_code == 400
+    assert client.post("/api/webhooks/test/email").status_code == 400
 
 @pytest.mark.asyncio
 async def test_webhook_discord_dispatch_mock():

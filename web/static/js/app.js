@@ -139,7 +139,18 @@
       parseFailed = true;
     }
     if (!res.ok) {
-      const detail = data && (data.detail || data.message || data.error);
+      let detail = data && (data.detail || data.message || data.error);
+      if (Array.isArray(detail)) {
+        detail = detail.map(item => {
+          if (item && typeof item === 'object') {
+            const loc = Array.isArray(item.loc) ? item.loc.slice(1).join('.') : '';
+            return loc ? `${loc}: ${item.msg || ''}` : (item.msg || JSON.stringify(item));
+          }
+          return String(item);
+        }).join(' · ');
+      } else if (detail && typeof detail === 'object') {
+        detail = JSON.stringify(detail);
+      }
       throw new Error(detail || `${fallbackMsg} (HTTP ${res.status})`);
     }
     if (parseFailed || data === null) {
@@ -181,7 +192,7 @@ const App = {
   },
 
   async copyDisplayAddress() {
-    const el = document.getElementById('banner-display-address');
+    const el = document.getElementById('sidebar-display-address');
     const addr = el ? el.textContent.trim() : '';
     if (!addr) return;
     try {
@@ -195,14 +206,24 @@ const App = {
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
-      if (typeof showToast === 'function') {
-        const msg = (typeof I18n !== 'undefined' && I18n.t) ? I18n.t('banner_ip_copied', 'IP copiada al portapapeles') : 'IP copiada al portapapeles';
-        showToast(msg, 'success');
-      }
+      const msg = (typeof I18n !== 'undefined' && I18n.t) ? I18n.t('banner_ip_copied', 'IP copiada al portapapeles') : 'IP copiada al portapapeles';
+      this.showToast(msg, 'success');
     } catch (_) {}
   },
 
+  hydrateConnectAddress() {
+    if (this.viewMode !== 'server') return;
+    const host = window.location.hostname || 'localhost';
+    const el = document.getElementById('sidebar-display-address');
+    if (!el) return;
+    const fallbackPort = el.getAttribute('data-fallback-port');
+    if (fallbackPort) {
+      el.textContent = `${host}:${fallbackPort}`;
+    }
+  },
+
   init() {
+    this.hydrateConnectAddress();
     this.setupTabs();
     this.checkAuth();
     if (this.viewMode === 'hub' && typeof Admin !== 'undefined' && Admin.loadHub) {
@@ -369,8 +390,23 @@ const App = {
         Logs.loadLogs();
         Logs.startPolling();
       }
-    } else if (tabId === 'hub-servers' || tabId === 'hub-playit' || tabId === 'hub-users') {
+    } else if (tabId === 'hub-servers' || tabId === 'hub-users') {
       if (typeof Admin !== 'undefined' && Admin.loadHub) Admin.loadHub();
+      if (typeof Admin !== 'undefined' && Admin.stopNetworkPolling) Admin.stopNetworkPolling();
+    } else if (tabId === 'hub-network') {
+      if (typeof Admin !== 'undefined' && Admin.loadNetworkMonitor) Admin.loadNetworkMonitor();
+    } else if (tabId === 'hub-notifications') {
+      if (typeof Admin !== 'undefined' && Admin.loadNotificationsTab) Admin.loadNotificationsTab();
+    } else if (tabId === 'hub-billing') {
+      if (typeof Admin !== 'undefined' && Admin.loadBilling) Admin.loadBilling();
+    } else if (tabId === 'hub-plans') {
+      if (typeof Admin !== 'undefined' && Admin.loadPlansAndSmtp) Admin.loadPlansAndSmtp();
+    } else if (tabId === 'hub-create-server') {
+      if (typeof Admin !== 'undefined' && Admin.loadCreateServerTab) Admin.loadCreateServerTab();
+    }
+
+    if (tabId !== 'hub-network' && typeof Admin !== 'undefined' && Admin.stopNetworkPolling) {
+      Admin.stopNetworkPolling();
     }
 
     if (tabId !== 'logs' && typeof Logs !== 'undefined') {
@@ -388,6 +424,9 @@ const App = {
     if (typeof Logs !== 'undefined' && !Logs._initialized) Logs.init();
     if (typeof Metrics !== 'undefined' && !Metrics._initialized) Metrics.init();
     if (typeof Installer !== 'undefined' && !Installer._initialized) Installer.init();
+    if (this.viewMode === 'server') {
+      this.loadServerAlerts();
+    }
   },
 
   async checkAuth() {
@@ -709,6 +748,7 @@ const App = {
   },
 
   showToast(message, type = 'info') {
+    const normalizedType = type === 'error' ? 'danger' : type;
     const key = String(message);
     let container = document.getElementById('toast-container');
     if (!container) {
@@ -737,7 +777,7 @@ const App = {
       warning: { bg: '#9e6a03', border: '#d29922' },
       info:    { bg: '#1f6feb', border: '#388bfd' },
     };
-    const style = typeStyles[type] || typeStyles.info;
+    const style = typeStyles[normalizedType] || typeStyles.info;
 
     const toast = document.createElement('div');
     toast.dataset.msg = key;
@@ -1017,6 +1057,7 @@ const App = {
   },
 
   updateInstanceBadge(name) {
+    if (this.viewMode !== 'server') return;
     const label = String(name || '').trim();
     if (!label) return;
     const badge = document.getElementById('sidebar-instance-name');
@@ -1025,11 +1066,197 @@ const App = {
       const span = badge.querySelector('.instance-badge-name');
       if (span) span.textContent = label;
     }
-    document.title = `${label} — Dockraft`;
+  },
+
+  async openAccountModal() {
+    const modal = document.getElementById('account-modal');
+    if (!modal) return;
+    const summaryEl = document.getElementById('account-profile-summary');
+    const pwdSection = document.getElementById('account-password-section');
+    const envNote = document.getElementById('account-env-admin-note');
+    const errBox = document.getElementById('account-pwd-error');
+    const saveBtn = document.getElementById('btn-account-change-pwd');
+    const curEl = document.getElementById('account-current-password');
+    const newEl = document.getElementById('account-new-password');
+    const confEl = document.getElementById('account-confirm-password');
+
+    if (errBox) { errBox.textContent = ''; errBox.style.display = 'none'; }
+    if (curEl) curEl.value = '';
+    if (newEl) newEl.value = '';
+    if (confEl) confEl.value = '';
+    modal.classList.add('open');
+
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const _esc = (v) => String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    try {
+      const res = await fetch('/api/auth/me');
+      const me = await window.readApiJson(res);
+      const canPwd = Boolean(me.can_change_password);
+      if (pwdSection) pwdSection.style.display = canPwd ? 'block' : 'none';
+      if (saveBtn) saveBtn.style.display = canPwd ? 'inline-flex' : 'none';
+      if (envNote) envNote.style.display = canPwd ? 'none' : 'block';
+
+      if (summaryEl) {
+        const cycleMap = {
+          none: _t('admin_cycle_none', 'Sin cobro'),
+          monthly: _t('admin_cycle_monthly', 'Mensual'),
+          quarterly: _t('admin_cycle_quarterly', 'Trimestral'),
+          semiannual: _t('admin_cycle_semiannual', 'Semestral'),
+          annual: _t('admin_cycle_annual', 'Anual')
+        };
+        const statusMap = {
+          active: _t('admin_bstatus_active', 'Al día'),
+          pending: _t('admin_bstatus_pending', 'Pendiente'),
+          overdue: _t('admin_bstatus_overdue', 'Vencido'),
+          free: _t('admin_bstatus_free', 'Cortesía')
+        };
+        const rows = [
+          [_t('admin_field_username', 'Usuario'), me.username || '--'],
+          [_t('admin_field_full_name', 'Nombre completo'), me.full_name || '--'],
+          [_t('admin_field_email', 'Correo electrónico'), me.email || '--'],
+          [_t('admin_field_phone', 'Teléfono / Contacto'), me.phone || '--']
+        ];
+        const srvBilling = Array.isArray(me.servers_billing) ? me.servers_billing : [];
+        if (srvBilling.length > 0) {
+          srvBilling.forEach(sb => {
+            const planLbl = sb.plan_name ? ` [${sb.plan_name}]` : '';
+            const amtTxt = Number(sb.billing_amount || 0) > 0
+              ? `${Number(sb.billing_amount).toFixed(2)} ${sb.billing_currency || 'USD'} (${cycleMap[sb.billing_cycle || 'monthly'] || sb.billing_cycle})`
+              : _t('admin_bstatus_free', 'Cortesía');
+            const stTxt = statusMap[sb.billing_status || 'active'] || sb.billing_status;
+            const dueTxt = sb.next_billing_date ? ` · ${sb.next_billing_date}` : '';
+            rows.push([
+              `${sb.name}${planLbl}`,
+              `${amtTxt} · ${stTxt}${dueTxt}`
+            ]);
+          });
+        } else if (me.billing_cycle && me.billing_cycle !== 'none') {
+          rows.push([
+            _t('admin_field_billing_cycle', 'Ciclo de facturación'),
+            `${cycleMap[me.billing_cycle] || me.billing_cycle}${Number(me.billing_amount || 0) > 0 ? ` (${Number(me.billing_amount).toFixed(2)} ${me.billing_currency || 'USD'})` : ''}`
+          ]);
+          rows.push([_t('admin_field_next_billing', 'Próximo cobro'), me.next_billing_date || '--']);
+          rows.push([_t('admin_field_billing_status', 'Estado de pago'), statusMap[me.billing_status || 'active'] || me.billing_status]);
+        }
+        summaryEl.innerHTML = rows.map(([lbl, val]) =>
+          `<div class="account-info-item"><span class="account-info-label">${_esc(lbl)}</span><strong class="account-info-val">${_esc(val)}</strong></div>`
+        ).join('');
+      }
+    } catch (e) {
+      if (errBox) {
+        errBox.textContent = e.message || 'Error';
+        errBox.style.display = 'block';
+      }
+    }
+  },
+
+  closeAccountModal() {
+    const modal = document.getElementById('account-modal');
+    if (modal) modal.classList.remove('open');
+  },
+
+  async changeOwnPassword() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const curEl = document.getElementById('account-current-password');
+    const newEl = document.getElementById('account-new-password');
+    const confEl = document.getElementById('account-confirm-password');
+    const errBox = document.getElementById('account-pwd-error');
+    const btn = document.getElementById('btn-account-change-pwd');
+
+    const currentPassword = curEl ? curEl.value : '';
+    const newPassword = newEl ? newEl.value : '';
+    const confirmPassword = confEl ? confEl.value : '';
+
+    const showErr = (msg) => {
+      if (errBox) { errBox.textContent = msg; errBox.style.display = 'block'; }
+      this.showToast(msg, 'danger');
+    };
+    if (errBox) { errBox.textContent = ''; errBox.style.display = 'none'; }
+
+    if (!currentPassword) {
+      return showErr(_t('account_err_current_required', 'Ingresa tu contraseña actual.'));
+    }
+    if (newPassword.length < 6) {
+      return showErr(_t('admin_err_password_min', 'La contraseña debe tener al menos 6 caracteres.'));
+    }
+    if (newPassword !== confirmPassword) {
+      return showErr(_t('account_err_pwd_mismatch', 'Las contraseñas nuevas no coinciden.'));
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+      });
+      await window.readApiJson(res);
+      this.showToast(_t('account_pwd_changed_ok', 'Contraseña actualizada correctamente'), 'success');
+      this.closeAccountModal();
+    } catch (e) {
+      showErr(e.message || 'Error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async loadServerAlerts() {
+    const box = document.getElementById('banner-resource-alerts');
+    if (!box) return;
+    try {
+      const res = await fetch('/api/server/alerts');
+      if (!res.ok) return;
+      const data = await res.json();
+      this.renderServerAlerts(Array.isArray(data.alerts) ? data.alerts : []);
+    } catch (_) {}
+  },
+
+  renderServerAlerts(alerts) {
+    const box = document.getElementById('banner-resource-alerts');
+    if (!box) return;
+    const esc = (s) => String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+    const dismissLabel = (typeof I18n !== 'undefined' && I18n.t)
+      ? I18n.t('banner_alert_dismiss', 'Entendido')
+      : 'Entendido';
+    box.innerHTML = (alerts || []).map(al => {
+      const sev = al.severity === 'danger' ? 'danger' : 'warning';
+      const ts = al.created_at ? `<span class="banner-resource-alert-time">${esc(String(al.created_at).slice(0, 16).replace('T', ' '))} UTC</span>` : '';
+      return `<div class="banner-resource-alert severity-${sev}" data-alert-id="${Number(al.id)}">
+        <div class="banner-resource-alert-body">
+          <div class="banner-resource-alert-head">
+            <span class="banner-resource-alert-dot"></span>
+            <strong>${esc(al.title)}</strong>
+            ${ts}
+          </div>
+          <div class="banner-resource-alert-msg">${esc(al.message)}</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" onclick="App.dismissServerAlert(${Number(al.id)})">${esc(dismissLabel)}</button>
+      </div>`;
+    }).join('');
+  },
+
+  async dismissServerAlert(alertId) {
+    try {
+      const res = await fetch(`/api/server/alerts/${encodeURIComponent(alertId)}/dismiss`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (!res.ok) return;
+      const el = document.querySelector(`#banner-resource-alerts [data-alert-id="${Number(alertId)}"]`);
+      if (el) el.remove();
+    } catch (_) {}
   }
 };
 
 window.App = App;
+window.showToast = (message, type = 'info') => App.showToast(message, type);
 window.toggleBannerDetails = () => App.toggleBannerDetails();
 
 document.addEventListener('DOMContentLoaded', () => {

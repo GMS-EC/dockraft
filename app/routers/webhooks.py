@@ -22,7 +22,10 @@ async def get_webhooks_config():
 
 @router.post("/api/webhooks/config", dependencies=[Depends(get_current_user)])
 async def save_webhooks_config(req: WebhookConfigRequest):
-    saved = webhook_manager.save_config(req.model_dump(exclude_unset=True))
+    try:
+        saved = webhook_manager.save_config(req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "saved", "config": saved}
 
 

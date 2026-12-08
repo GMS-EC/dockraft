@@ -134,8 +134,8 @@ class InstanceRegistry:
 
     def ensure_all_loaded(self) -> None:
         """Loads all registered instances from SQLite into memory."""
-        self.get("default")
         if not settings.multi_instance:
+            self.get("default")
             return
         for row in db.list_instances():
             self.get(row["id"])
@@ -156,8 +156,6 @@ class InstanceRegistry:
             return self._runtimes[instance_id]
 
     def remove(self, instance_id: str) -> None:
-        if instance_id == "default":
-            return
         with self._lock:
             rt = self._runtimes.pop(instance_id, None)
         if rt is not None:

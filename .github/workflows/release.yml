@@ -57,19 +57,46 @@ jobs:
             fi
           fi
 
-          # Si estamos en main y el tag aún no existe en el repositorio remoto, crearlo automáticamente
-          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f "${TAG_NAME}"
-            git push origin "refs/tags/${TAG_NAME}"
-          fi
-
           echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Ejecutar Pruebas antes de Release
+    needs: detect-version
+    if: needs.detect-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Verificar sintaxis JavaScript
+        run: |
+          for f in web/static/js/*.js web/static/js/i18n-ext/*.js; do
+            node --check "$f"
+          done
+
+      - name: Ejecutar Suite de Pruebas
+        env:
+          SECRET_KEY: 'test-secret-key-for-github-actions-release-gate'
+          ADMIN_USER: 'admin'
+          ADMIN_PASSWORD: 'TestPassword123!'
+          PYTHONPATH: '.'
+        run: |
+          python -m pytest tests/ -v --color=yes
 
   build-windows:
     name: Construir Windows (.exe)
-    needs: detect-version
+    needs: [detect-version, test]
     if: needs.detect-version.outputs.should_release == 'true'
     runs-on: windows-latest
     steps:
@@ -112,7 +139,7 @@ jobs:
 
   build-linux:
     name: Construir Linux (.AppImage)
-    needs: detect-version
+    needs: [detect-version, test]
     if: needs.detect-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -159,7 +186,7 @@ jobs:
 
   release:
     name: Publicar GitHub Release
-    needs: [detect-version, build-windows, build-linux]
+    needs: [detect-version, test, build-windows, build-linux]
     if: needs.detect-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -206,6 +233,17 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Asegurar etiqueta Git tras pasar pruebas
+        env:
+          TAG_NAME: ${{ needs.detect-version.outputs.tag_name }}
+        run: |
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "${TAG_NAME}"
+            git push origin "refs/tags/${TAG_NAME}"
+          fi
 
       - name: Crear y Publicar GitHub Release
         uses: softprops/action-gh-release@v2

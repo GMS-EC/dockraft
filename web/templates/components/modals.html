@@ -314,68 +314,6 @@
         </div>
       </div>
 
-      <!-- Telegram Configuration Section -->
-      <div id="modal-section-telegram" style="display: none;">
-        <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 14px;" data-i18n="t_modal_webhook_telegram_intro">
-          Ingresa el token de tu bot y el Chat ID de tu cuenta o grupo para recibir alertas oficiales en Telegram.
-        </p>
-        <div class="form-group">
-          <label class="form-label" for="webhook-telegram-token" data-i18n="t_modal_webhook_tg_token_label">Bot Token</label>
-          <input type="password" class="form-input" id="webhook-telegram-token" placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ">
-          <div class="field-hint"><span data-i18n="t_modal_webhook_tg_token_hint_a">Genera o consulta tu bot hablando con </span><strong>@BotFather</strong><span data-i18n="t_modal_webhook_tg_token_hint_b"> en Telegram.</span></div>
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="webhook-telegram-chatid" data-i18n="t_modal_webhook_tg_chat_label">Chat ID</label>
-          <input type="text" class="form-input" id="webhook-telegram-chatid" data-i18n-placeholder="t_modal_webhook_tg_chat_placeholder" placeholder="Ej: 12345678 o -100123456789">
-          <div class="field-hint"><span data-i18n="t_modal_webhook_tg_chat_hint_a">Consulta tu Chat ID personal o de tu grupo con </span><strong>@userinfobot</strong><span data-i18n="t_modal_webhook_tg_chat_hint_b"> en Telegram.</span></div>
-        </div>
-      </div>
-
-      <!-- Email Configuration Section -->
-      <div id="modal-section-email" style="display: none;">
-        <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 14px;" data-i18n="t_modal_webhook_email_intro">
-          Configura los parámetros SMTP de tu proveedor de correo (Gmail, Outlook, servidor privado) para el envío de alertas.
-        </p>
-        <div class="grid-2">
-          <div class="form-group">
-            <label class="form-label" for="webhook-email-host" data-i18n="t_modal_webhook_email_host_label">Servidor SMTP</label>
-            <input type="text" class="form-input" id="webhook-email-host" placeholder="smtp.gmail.com">
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="webhook-email-port" data-i18n="t_modal_webhook_email_port_label">Puerto SMTP</label>
-            <input type="number" class="form-input" id="webhook-email-port" value="587">
-          </div>
-        </div>
-        <div class="grid-2">
-          <div class="form-group">
-            <label class="form-label" for="webhook-email-user" data-i18n="t_modal_webhook_email_user_label">Usuario / Cuenta</label>
-            <input type="text" class="form-input" id="webhook-email-user" placeholder="tu_cuenta@gmail.com">
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="webhook-email-pass" data-i18n="t_modal_webhook_email_pass_label">Contraseña / App Password</label>
-            <input type="password" class="form-input" id="webhook-email-pass" placeholder="••••••••••••••••">
-          </div>
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="webhook-email-from" data-i18n="t_modal_webhook_email_from_label">Remitente (From)</label>
-          <input type="text" class="form-input" id="webhook-email-from" placeholder="Dockraft Alerts <tu_cuenta@gmail.com>">
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="webhook-email-to" data-i18n="t_modal_webhook_email_to_label">Destinatarios (separados por coma)</label>
-          <input type="text" class="form-input" id="webhook-email-to" data-i18n-placeholder="t_modal_webhook_email_to_placeholder" placeholder="admin@ejemplo.com, alertas@ejemplo.com">
-        </div>
-        <div class="toggle-wrapper" style="margin-top: 10px;">
-          <div>
-            <div style="font-weight: 600; font-size: 0.85rem;" data-i18n="t_modal_webhook_email_tls_label">Usar STARTTLS / TLS</div>
-            <div style="font-size: 0.72rem; color: var(--text-dim);" data-i18n="t_modal_webhook_email_tls_hint">Requerido por la mayoría de proveedores de correo modernos.</div>
-          </div>
-          <label class="toggle-switch">
-            <input type="checkbox" id="webhook-email-tls" checked>
-            <span class="slider"></span>
-          </label>
-        </div>
-      </div>
-
     </div>
     <div class="modal-footer" style="display: flex; flex-direction: row; justify-content: space-between; align-items: center;">
       <button type="button" class="btn btn-outline" id="webhook-modal-test-btn" onclick="Webhooks.testCurrentModalChannel()" style="display: inline-flex; align-items: center; gap: 6px;">
@@ -888,6 +826,113 @@
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-outline" onclick="Installer.closeAddModModal()" data-i18n="t_modal_cancel">Cancelar</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: User Account & Change Password -->
+<div class="modal-backdrop" id="account-modal">
+  <div class="modal-box" style="max-width: 480px;">
+    <div class="modal-header">
+      <h3 style="display: flex; align-items: center; gap: 8px;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#3ca374" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span data-i18n="account_modal_title">Mi Cuenta y Contraseña</span>
+      </h3>
+      <button type="button" class="action-icon-btn" onclick="App.closeAccountModal()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div id="account-profile-summary" class="account-info-grid"></div>
+
+      <div id="account-env-admin-note" class="field-hint" style="display:none; margin-top:12px; padding:10px 12px; border-radius:6px; background:rgba(255,255,255,0.04); border:1px solid var(--border-color);" data-i18n="account_env_admin_note">
+        La contraseña del administrador principal se gestiona mediante ADMIN_PASSWORD en .env / docker-compose.yml.
+      </div>
+
+      <div id="account-password-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="font-weight:600; font-size:0.9rem; margin-bottom:10px;" data-i18n="account_change_pwd_title">Cambiar Contraseña</div>
+        <div class="form-group">
+          <label class="form-label" for="account-current-password" data-i18n="account_current_pwd_label">Contraseña actual</label>
+          <input type="password" class="form-input" id="account-current-password" autocomplete="current-password">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="account-new-password" data-i18n="account_new_pwd_label">Nueva contraseña (mín. 6 caracteres)</label>
+          <input type="password" class="form-input" id="account-new-password" autocomplete="new-password">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="account-confirm-password" data-i18n="account_confirm_pwd_label">Confirmar nueva contraseña</label>
+          <input type="password" class="form-input" id="account-confirm-password" autocomplete="new-password">
+        </div>
+        <div class="admin-form-error" id="account-pwd-error" role="alert" style="display:none;"></div>
+      </div>
+    </div>
+    <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:10px;">
+      <button type="button" class="btn btn-outline" onclick="App.closeAccountModal()" data-i18n="t_modal_cancel">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="btn-account-change-pwd" onclick="App.changeOwnPassword()" data-i18n="account_btn_save_pwd">Actualizar Contraseña</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Admin Reset Client Password -->
+<div class="modal-backdrop" id="admin-reset-pwd-modal">
+  <div class="modal-box" style="max-width: 440px;">
+    <div class="modal-header">
+      <h3 style="display: flex; align-items: center; gap: 8px;">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        <span data-i18n="admin_reset_pwd_title">Restablecer Contraseña</span>
+      </h3>
+      <button type="button" class="action-icon-btn" onclick="Admin.closeResetPasswordModal()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="admin-reset-pwd-user-id" value="">
+      <p style="font-size:0.84rem; color:var(--text-muted); margin-top:0; margin-bottom:12px;">
+        <span data-i18n="admin_reset_pwd_desc">Usuario:</span> <strong id="admin-reset-pwd-username" style="color:var(--text-main);"></strong>
+      </p>
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label" for="admin-reset-pwd-input" data-i18n="admin_reset_pwd_label">Nueva contraseña (opcional)</label>
+        <div style="display:flex; gap:8px;">
+          <input type="text" class="form-input" id="admin-reset-pwd-input" placeholder="Dejar vacío para generar aleatoria" data-i18n-placeholder="admin_reset_pwd_ph" style="flex:1; font-family:var(--font-mono);">
+          <button type="button" class="btn btn-outline btn-sm" onclick="Admin.generateRandomPassword()" data-i18n="admin_reset_pwd_gen">Generar</button>
+        </div>
+      </div>
+      <div id="admin-reset-pwd-send-email-wrap" style="margin-top:10px; display:none;">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+          <input type="checkbox" id="admin-reset-pwd-send-email">
+          <span data-i18n="admin_reset_pwd_send_email">Enviar nueva contraseña por correo al cliente (SMTP)</span>
+        </label>
+      </div>
+      <div class="admin-form-error" id="admin-reset-pwd-error" role="alert" style="display:none;"></div>
+      <div id="admin-reset-pwd-result" style="display:none; margin-top:12px; padding:10px 12px; border-radius:6px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35);">
+        <div style="font-size:0.76rem; color:#6ee7b7; margin-bottom:4px;" data-i18n="admin_reset_pwd_result_label">Contraseña temporal asignada (se cerró la sesión anterior del cliente):</div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <code id="admin-reset-pwd-value" style="font-family:var(--font-mono); font-size:0.95rem; font-weight:700; color:#f0f6fc; word-break:break-all;"></code>
+          <button type="button" class="btn btn-outline btn-xs" onclick="Admin.copyResetPassword()" data-i18n="admin_reset_pwd_copy">Copiar</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:10px;">
+      <button type="button" class="btn btn-outline" onclick="Admin.closeResetPasswordModal()" data-i18n="t_modal_cancel">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="btn-admin-reset-pwd-submit" onclick="Admin.submitResetPassword()" data-i18n="admin_reset_pwd_submit">Restablecer Contraseña</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Admin SMTP HTML Email Preview -->
+<div class="modal-backdrop" id="admin-email-preview-modal">
+  <div class="modal-box" style="max-width: 720px; width: 95vw;">
+    <div class="modal-header">
+      <h3 style="display:flex; align-items:center; gap:8px;" data-i18n="admin_smtp_preview_title">Vista Previa de Correo HTML</h3>
+      <button type="button" class="action-icon-btn" onclick="Admin.closeEmailPreview()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:10px;">
+        <span data-i18n="admin_smtp_preview_subject">Asunto:</span>
+        <strong id="admin-email-preview-subject" style="color:var(--text-main);">--</strong>
+      </div>
+      <iframe id="admin-email-preview-frame" sandbox="" title="SMTP Email Preview" style="width:100%; height:520px; border:1px solid var(--border); border-radius:8px; background:#101214;"></iframe>
+    </div>
+    <div class="modal-footer" style="display:flex; justify-content:flex-end;">
+      <button type="button" class="btn btn-outline" onclick="Admin.closeEmailPreview()" data-i18n="t_modal_close">Cerrar</button>
     </div>
   </div>
 </div>

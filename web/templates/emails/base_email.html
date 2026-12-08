@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ title }}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#101214; font-family:'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color:#e5e7eb;">
+  {% set _accent = (accent or '#3ca374')|e %}
+  {% set _cta_bg = (cta_bg or accent or '#3ca374')|e %}
+  {% set _cta_color = (cta_color or '#101214')|e %}
+  {% set _dot_style = 'style="display:inline-block; width:8px; height:8px; border-radius:50%; background-color:' ~ _accent ~ '; margin-right:6px; vertical-align:middle;"' %}
+  {% set _rows_table_style = 'style="width:100%; border-collapse:separate; border-spacing:0; margin-top:16px; background-color:#1b1e23; border:1px solid #2c313a; border-left:3px solid ' ~ _accent ~ '; border-radius:8px; overflow:hidden;"' %}
+  {% set _cta_td_style = 'style="border-radius:6px; background-color:' ~ _cta_bg ~ ';"' %}
+  {% set _cta_link_style = 'style="display:inline-block; padding:11px 20px; color:' ~ _cta_color ~ '; text-decoration:none; font-weight:600; font-size:14px; letter-spacing:-0.01em;"' %}
+  {% if preheader %}
+  <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">{{ preheader }}</div>
+  {% endif %}
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#101214; padding:28px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px; background-color:#141619; border:1px solid #2c313a; border-radius:10px; overflow:hidden;">
+          <!-- Header bar -->
+          <tr>
+            <td style="background-color:#1b1e23; border-bottom:1px solid #2c313a; padding:14px 24px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        {% if logo_src %}
+                        <td valign="middle" style="padding-right:10px;">
+                          <img src="{{ logo_src }}" width="28" height="28" alt="Dockraft" style="display:block; width:28px; height:28px; border-radius:6px; border:1px solid #2c313a;">
+                        </td>
+                        {% endif %}
+                        <td valign="middle" style="font-size:15px; font-weight:600; letter-spacing:-0.015em; color:#e5e7eb;">
+                          Dockraft
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                  <td align="right" valign="middle">
+                    {% if status_label %}
+                    <span style="display:inline-block; font-size:12px; font-weight:600; color:#e5e7eb;">
+                      <span {{ _dot_style|safe }}></span><span style="vertical-align:middle;">{{ status_label }}</span>
+                    </span>
+                    {% endif %}
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Main body -->
+          <tr>
+            <td align="left" style="padding:26px 28px;">
+              <h1 style="margin:0 0 12px 0; color:#e5e7eb; font-size:21px; font-weight:600; letter-spacing:-0.02em; line-height:1.3;">{{ title }}</h1>
+
+              {% if greeting_name %}
+              <p style="margin:0 0 10px 0; font-size:14.5px; line-height:1.6; color:#d1d5db; max-width:500px;">
+                Hola <strong style="color:#e5e7eb;">{{ greeting_name }}</strong>, {{ intro_text }}
+              </p>
+              {% elif intro_text %}
+              <p style="margin:0 0 10px 0; font-size:14.5px; line-height:1.6; color:#d1d5db; max-width:500px;">
+                {{ intro_text }}
+              </p>
+              {% endif %}
+
+              {% if detail_text %}
+              <p style="margin:0 0 14px 0; font-size:14px; line-height:1.58; color:#9ca3af; max-width:500px;">
+                {{ detail_text }}
+              </p>
+              {% endif %}
+
+              {% if rows %}
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" {{ _rows_table_style|safe }}>
+                {% for label, value, is_mono in rows %}
+                <tr>
+                  <td {% if not loop.last %}style="padding:10px 14px; border-bottom:1px solid #23272e; font-size:13px; color:#9ca3af; width:38%; vertical-align:middle;"{% else %}style="padding:10px 14px; font-size:13px; color:#9ca3af; width:38%; vertical-align:middle;"{% endif %}>
+                    {{ label }}
+                  </td>
+                  <td align="right" {% if not loop.last %}style="padding:10px 14px; border-bottom:1px solid #23272e; font-size:13.5px; color:#e5e7eb; vertical-align:middle;"{% else %}style="padding:10px 14px; font-size:13.5px; color:#e5e7eb; vertical-align:middle;"{% endif %}>
+                    {% if is_mono %}
+                    <span style="display:inline-block; background-color:#111316; border:1px solid #2c313a; border-radius:5px; padding:2px 8px; font-family:'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace; font-size:12.5px; font-weight:600; color:#e5e7eb;">{{ value }}</span>
+                    {% else %}
+                    <strong style="font-weight:600; color:#e5e7eb;">{{ value }}</strong>
+                    {% endif %}
+                  </td>
+                </tr>
+                {% endfor %}
+              </table>
+              {% endif %}
+
+              {% if panel_url %}
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin-top:22px;">
+                <tr>
+                  <td {{ _cta_td_style|safe }}>
+                    <a href="{{ panel_url }}" {{ _cta_link_style|safe }}>{{ cta_label or 'Ir al Panel' }}</a>
+                  </td>
+                </tr>
+              </table>
+              {% endif %}
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color:#111316; border-top:1px solid #23272e; padding:16px 28px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="left" valign="top" style="font-size:12.5px; line-height:1.5; color:#9ca3af;">
+                    {% if support_contact %}
+                    <div>Soporte / Contacto: <strong style="color:#e5e7eb; font-weight:600;">{{ support_contact }}</strong></div>
+                    {% endif %}
+                    {% if footer_note %}
+                    <div {% if support_contact %}style="margin-top:4px; color:#6b7280;"{% else %}style="margin-top:0; color:#6b7280;"{% endif %}>{{ footer_note }}</div>
+                    {% endif %}
+                  </td>
+                  <td align="right" valign="bottom" style="font-size:12px; color:#6b7280; white-space:nowrap; padding-left:12px;">
+                    Dockraft
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

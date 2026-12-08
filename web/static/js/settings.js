@@ -46,8 +46,10 @@ const Settings = {
     if (!ctx || !ctx.multi_user || !ctx.user || ctx.user.role === 'admin') return;
     const lockedIds = [
       'setting-max-ram',
+      'setting-min-ram',
       'setting-cpu-cores',
       'setting-disk-limit',
+      'bedrock-setting-disk-limit',
       'prop-server-port',
       'bedrock-prop-port',
       'bedrock-prop-portv6',

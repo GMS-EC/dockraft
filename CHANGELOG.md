@@ -5,6 +5,43 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.1.0] - 2026-12-07
+
+### Añadido (Added)
+- **Hub Admin Unificado, Monitor General y Catálogo de Planes (`app/core/network_monitor.py`, `app/core/database.py`, `app/routers/admin.py`, `web/templates/tabs/admin.html`, `web/static/js/admin.js`):**
+  - Nueva pestaña **Monitor** con gráfica histórica global de CPU, RAM, jugadores y tráfico de red (`RX/TX`) de todas las instancias (admin y clientes), además de prueba de latencia TCP.
+  - Catálogo de **Planes** reutilizables (RAM, CPU, disco, backups, ciclo y precio) con cálculo automático de monto según ciclo en **Crear servidor** y ocultamiento inteligente de campos de facturación/contraseña cuando el propietario es `admin`.
+  - Nueva pestaña **Notificaciones** en el Hub con configuración global **SMTP** (para clientes, con firma/soporte configurable), alertas **Telegram** para el administrador (con severidad `🔴/🟡/🟢/ℹ️` y contexto operativo en creación, suspensión/reactivación, caídas, fallos de respaldo y tareas), automatización del ciclo de vida y registro visible de últimos envíos (`notification_logs`).
+  - Nueva pestaña **Facturación** con KPIs, buscador, filtros (`Todos`, `Vencidos`, `Por vencer`, `Suspendidos`, `Al día`), edición inline, botón rápido **Suspender / Reactivar**, historial de pagos (`billing_payments`) y renovación en 1 clic con correo automático al cliente.
+  - Automatización del ciclo de vencimientos (`app/core/billing_lifecycle.py`): avisos 3 días antes y el día del vencimiento, suspensión automática al día siguiente, aviso final 1 día antes de eliminar y borrado automático tras el plazo de gracia.
+  - Descarga directa de respaldo consistente de `dockraft.db` (`GET /api/admin/db/backup`), reenvío de correo de bienvenida (`POST /api/admin/instances/{id}/resend-welcome`), envío de contraseña temporal por SMTP al restablecer clave y descarga de carpetas en `.zip` (`GET /api/files/download`) para que clientes suspendidos rescaten sus mundos.
+
+### Seguridad (Security)
+- **Webhooks por Servidor Solo Discord con Protección SSRF (`app/core/webhook_manager.py`, `app/routers/webhooks.py`, `web/templates/tabs/webhooks.html`, `web/static/js/webhooks.js`):**
+  - Se restringieron los webhooks por servidor únicamente a Discord (1 clic, sin modal intermedio) validando esquema `https://` y dominios oficiales de Discord para prevenir SSRF.
+- **Cifrado en Reposo en SQLite (`app/core/database.py`):**
+  - La contraseña SMTP y el Bot Token de Telegram se almacenan cifrados (`enc1$`) con clave derivada de `SECRET_KEY`, manteniendo lectura transparente de valores previos en texto plano.
+- **Resource Guard por Instancia y Alertas Persistentes (`app/core/process_manager.py`, `app/core/metrics_manager.py`, `app/core/database.py`, `app/routers/server.py`, `app/routers/admin.py`, `web/templates/components/banner.html`, `web/static/js/console.js`, `web/static/js/admin.js`):**
+  - Afinidad real de CPU (`cpu_affinity` distribuida por instancia) y prioridad `nice(5)` en POSIX para procesos de clientes.
+  - Límite off-heap Java (`-XX:MaxDirectMemorySize`) y watchdog RSS en vivo para Bedrock (`1.15x`) y Java (`1.35x + 256 MB`, 3 muestras sostenidas): hasta 2 reinicios limpios automáticos en 30 min y detención permanente al 3.er incidente persistente.
+  - Bloqueo estricto de cuota de disco (`>= 105%`): bloquea inicio, reinicio, `autostart` y los botones de Iniciar/Reiniciar en panel y Hub, avisando al 95% (enfriamiento de 30 min) y apagando automáticamente si se detecta encendido al 105% (con alerta Telegram).
+  - Alertas persistentes por instancia (`instance_alerts` en SQLite) visibles en el panel al entrar hasta cierre manual (`Entendido` / `Dismiss`), sin enviar mensajes al chat del juego.
+
+### Cambiado / Corregido (Changed & Fixed)
+- **Control Manual de IPs/Túneles por Servidor y Persistencia Docker (`docker-compose.yml`, `Dockerfile`, `.env.example`, `app/config.py`):**
+  - Se retiró el agente integrado de Playit.gg dentro del contenedor (`playit_manager.py`, variables `PLAYIT_*`) para evitar cuellos de botella; ahora Playit se ejecuta en el host y la IP/dominio se asigna por servidor desde el Hub.
+  - Se fijó `INSTANCES_DIR=/server_instances` en `docker-compose.yml` para garantizar la persistencia de instancias adicionales al recrear el contenedor aunque `.env` defina `INSTANCES_DIR=./instances`.
+- **Aislamiento y Precisión de Métricas por Servidor (`app/core/process_manager.py`, `app/core/network_monitor.py`, `app/core/file_manager.py`, `app/main.py`):**
+  - Cálculo de disco aislado por instancia en segundo plano (sin perder `instance_scope`) ignorando enlaces simbólicos, detección estricta de procesos por límites de ruta y `DOCKRAFT_INSTANCE_ID` filtrando candidatos Java/Bedrock antes de leer entorno/CWD, CPU normalizada por núcleos asignados incluyendo procesos hijos (Forge/NeoForge `run.sh`) con caché de muestreo de 1.2s, contexto aislado en `NetworkMonitor`, ocultamiento de métricas globales del host a clientes y corrección de importaciones (`JavaManager`, `Dict`) y estilos Jinja/CSS en plantillas.
+- **Estabilidad, Identidad, UX y PWA (`app/core/mailer.py`, `app/main.py`, `web/templates/login.html`, `web/templates/components/banner.html`, `web/static/sw.js`):**
+  - Eliminación de código duplicado en `admin.js` y `mailer.py`, corrección de caso borde de suspensión en `billing_lifecycle.py`, banners informativos de suspensión/vencimiento con accesos directos a Archivos/Respaldos, pie de login adaptado a `MULTI_USER`, paridad completa i18n `ES/EN` y actualización de caché PWA a `dockraft-v18`.
+
+### Notas de actualización desde v2.0.0 / v1.8.x
+- **Migración SQLite 100% automática y no destructiva:** Al iniciar `v2.1.0`, `dockraft.db` agrega automáticamente las columnas nuevas en `users`/`instances` y crea las tablas `plans`, `billing_payments`, `notification_logs` e `instance_alerts` sin perder usuarios, servidores ni credenciales SMTP/Telegram existentes.
+- **Variables `.env` heredadas:** Las variables antiguas de Playit (`PLAYIT_ENABLED`, `PLAYIT_SECRET_KEY`) son ignoradas sin error. Si usas Docker Compose, asegúrate de mantener montado `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`.
+
+---
+
 ## [2.0.0] - 2026-12-06
 
 ### Añadido (Added)

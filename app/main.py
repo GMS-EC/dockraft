@@ -4,7 +4,7 @@ import json
 import time
 import logging
 import asyncio
-from typing import Any, Optional, List
+from typing import Any, Dict, Optional, List
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, status
@@ -26,7 +26,7 @@ from app.core.instance_context import (
     set_current_user_ctx,
 )
 from app.core.instance_registry import instance_registry
-from app.core.playit_manager import playit_manager
+from app.core.network_monitor import network_monitor
 from app.core.security import (
     decode_session_token,
     get_token_from_request,
@@ -139,6 +139,7 @@ class InstanceContextMiddleware(BaseHTTPMiddleware):
                     user.get("role") != "admin"
                     and inst.get("suspended")
                     and path.startswith("/api/")
+                    and not path.startswith("/api/server/alerts/")
                     and request.method in ("POST", "PUT", "DELETE", "PATCH")
                 ):
                     reset_current_user_ctx(tok_user)
@@ -182,8 +183,10 @@ async def lifespan(app: FastAPI):
     db.bootstrap_and_migrate(settings)
     instance_registry.ensure_all_loaded()
 
-    if "pytest" not in sys.modules and playit_manager.is_enabled():
-        await playit_manager.start()
+    if "pytest" not in sys.modules:
+        network_monitor.start()
+        from app.core.billing_lifecycle import billing_lifecycle
+        billing_lifecycle.start()
 
     autostart_tasks: List[asyncio.Task] = []
     for inst_id in instance_registry.list_loaded_ids():
@@ -194,13 +197,16 @@ async def lifespan(app: FastAPI):
             inst_row = db.get_instance(inst_id) if settings.multi_instance else None
             is_suspended = bool(inst_row and inst_row.get("suspended"))
             if not is_suspended and rt.runtime_config.get("autostart_server", False) and rt.process_manager.is_installed():
-                async def _autostart(runtime=rt, iid=inst_id):
-                    await asyncio.sleep(2)
-                    with instance_scope(iid):
-                        if runtime.process_manager.get_status() == "OFFLINE":
-                            logger.info("[Dockraft] Inicio automático habilitado (%s): arrancando servidor...", iid)
-                            await runtime.process_manager.start_server()
-                autostart_tasks.append(asyncio.create_task(_autostart()))
+                if rt.process_manager.is_disk_quota_exceeded():
+                    logger.warning("[Dockraft] Inicio automático omitido (%s): cuota de disco superada.", inst_id)
+                else:
+                    async def _autostart(runtime=rt, iid=inst_id):
+                        await asyncio.sleep(2)
+                        with instance_scope(iid):
+                            if runtime.process_manager.get_status() == "OFFLINE":
+                                logger.info("[Dockraft] Inicio automático habilitado (%s): arrancando servidor...", iid)
+                                await runtime.process_manager.start_server()
+                    autostart_tasks.append(asyncio.create_task(_autostart()))
 
     yield
     if _autostart_task and not _autostart_task.done():
@@ -210,7 +216,12 @@ async def lifespan(app: FastAPI):
             t.cancel()
     for inst_id in instance_registry.list_loaded_ids():
         instance_registry.get(inst_id).stop_background_tasks()
-    await playit_manager.stop()
+    try:
+        from app.core.billing_lifecycle import billing_lifecycle
+        await billing_lifecycle.stop()
+    except Exception:
+        pass
+    await network_monitor.stop()
 
 
 app = FastAPI(
@@ -425,7 +436,6 @@ async def login_page(request: Request):
 
     client_ip = get_client_ip(request)
     is_locked, remaining = login_limiter.is_locked(client_ip)
-    instance_name = settings.get_instance_label()
 
     resp = templates.TemplateResponse(
         request=request,
@@ -439,7 +449,7 @@ async def login_page(request: Request):
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,
             "session_expired": session_expired,
-            "instance_name": instance_name,
+            "multi_user": bool(getattr(settings, "multi_user", False)),
         },
     )
     if session_expired:
@@ -482,6 +492,9 @@ async def root(request: Request):
                 "max_disk_gb": float(r.get("max_disk_gb", 10.0)),
                 "max_backups": int(r.get("max_backups", 5)),
                 "suspended": bool(r.get("suspended", 0)),
+                "billing_type": r.get("billing_type", "recurring") or "recurring",
+                "billing_status": r.get("billing_status", "active") or "active",
+                "next_billing_date": r.get("next_billing_date", "") or "",
             }
             for r in rows
         ]
@@ -497,13 +510,22 @@ async def root(request: Request):
     else:
         view_mode = "hub"
 
-    with instance_scope(active_inst_id):
-        stats = process_manager.get_stats()
-        cfg = settings.runtime_config
-        is_installed = bool(stats.get("is_installed", False))
-        server_status = stats.get("status", "OFFLINE")
-        instance_name = settings.get_instance_label()
-        instance_name_locked = bool(getattr(settings, "instance_name", ""))
+    if settings.multi_instance and not active_inst_row:
+        cfg = dict(settings._default_runtime_config)
+        stats = {"status": "OFFLINE", "is_installed": False}
+        is_installed = False
+        server_status = "OFFLINE"
+        instance_name = ""
+    else:
+        with instance_scope(active_inst_id):
+            stats = process_manager.get_stats()
+            cfg = settings.runtime_config
+            is_installed = bool(stats.get("is_installed", False))
+            server_status = stats.get("status", "OFFLINE")
+            if view_mode == "server" and active_inst_row:
+                instance_name = str(active_inst_row.get("name") or settings.get_instance_label())
+            else:
+                instance_name = ""
 
     def _safe_json_embed(data: Any) -> str:
         return json.dumps(data).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
@@ -527,6 +549,39 @@ async def root(request: Request):
         "instances": accessible_instances,
     }
 
+    billing_banner_info: Dict[str, Any] = {
+        "next_billing_date": "",
+        "days_remaining": None,
+        "delete_scheduled_date": "",
+        "show_expiring_warning": False,
+    }
+    if view_mode == "server" and active_inst_row:
+        b_type = active_inst_row.get("billing_type", "recurring")
+        b_status = active_inst_row.get("billing_status", "active")
+        raw_due = (active_inst_row.get("next_billing_date") or "").strip()
+        if b_type == "recurring" and b_status != "free" and raw_due:
+            try:
+                from datetime import date as _date, timedelta as _td
+                due_d = _date.fromisoformat(raw_due)
+                days_rem = (due_d - _date.today()).days
+                auto_cfg = db.get_billing_automation_config()
+                del_date_str = ""
+                if (active_inst_row.get("suspended") or b_status == "overdue") and auto_cfg.get("auto_delete", True):
+                    susp_d = due_d + _td(days=int(auto_cfg.get("suspend_after_days", 1) or 1))
+                    del_d = susp_d + _td(days=int(auto_cfg.get("grace_days_before_delete", 7) or 7))
+                    del_date_str = del_d.isoformat()
+                rem_days = int(auto_cfg.get("remind_days_before", 3) or 3)
+                billing_banner_info = {
+                    "next_billing_date": raw_due,
+                    "days_remaining": days_rem,
+                    "delete_scheduled_date": del_date_str,
+                    "show_expiring_warning": bool(not is_admin and not active_inst_row.get("suspended") and 0 <= days_rem <= rem_days),
+                }
+            except ValueError:
+                pass
+
+    instance_alerts = db.list_active_instance_alerts(active_inst_id) if view_mode == "server" else []
+
     resp = templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -541,11 +596,12 @@ async def root(request: Request):
             "accessible_instances": accessible_instances,
             "display_address": dockraft_ctx["active_instance"].get("display_address", ""),
             "instance_suspended": bool(dockraft_ctx["active_instance"].get("suspended", False)),
+            "billing_banner_info": billing_banner_info,
+            "instance_alerts": instance_alerts,
             "app_name": "Dockraft",
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,
             "instance_name": instance_name,
-            "instance_name_locked": instance_name_locked,
             "stats": stats,
             "cfg": cfg,
             "is_installed": is_installed,

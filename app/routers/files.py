@@ -1,8 +1,13 @@
 import asyncio
+import os
+import tempfile
+import zipfile
+from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from app.core.security import get_current_user
 from app.core.file_manager import file_manager
@@ -86,10 +91,62 @@ async def file_unzip(req: UnzipRequest):
     return await asyncio.to_thread(file_manager.extract_zip, req.path, req.target_dir)
 
 
+def _cleanup_temp_zip(tmp_path: str) -> None:
+    try:
+        os.unlink(tmp_path)
+    except OSError:
+        pass
+
+
+def _build_folder_zip(folder_path: Path) -> str:
+    root_resolved = folder_path.resolve()
+    fd, tmp_path = tempfile.mkstemp(prefix="dockraft_dl_", suffix=".zip")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
+                cur_dir = Path(dirpath)
+                # Skip symlinked subdirectories that escape root_resolved
+                dirnames[:] = [
+                    d for d in dirnames
+                    if not (cur_dir / d).is_symlink()
+                    and (cur_dir / d).resolve().is_relative_to(root_resolved)
+                ]
+                rel_dir = cur_dir.relative_to(root_resolved)
+                if not filenames and not dirnames and rel_dir != Path("."):
+                    zf.writestr(f"{rel_dir.as_posix().rstrip('/')}/", b"")
+                for fname in filenames:
+                    fpath = cur_dir / fname
+                    if fpath.is_symlink():
+                        continue
+                    try:
+                        resolved_file = fpath.resolve()
+                    except OSError:
+                        continue
+                    if not resolved_file.is_relative_to(root_resolved) or not resolved_file.is_file():
+                        continue
+                    arcname = (rel_dir / fname).as_posix()
+                    zf.write(str(resolved_file), arcname=arcname)
+        return tmp_path
+    except Exception:
+        _cleanup_temp_zip(tmp_path)
+        raise
+
+
 @router.get("/api/files/download", dependencies=[Depends(get_current_user)])
 async def file_download(path: str = Query(...)):
     safe_path = file_manager._resolve_safe_path(path)
-    if not safe_path.exists() or not safe_path.is_file():
+    if not safe_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    if safe_path.is_dir():
+        tmp_zip = await asyncio.to_thread(_build_folder_zip, safe_path)
+        return FileResponse(
+            tmp_zip,
+            filename=f"{safe_path.name}.zip",
+            media_type="application/zip",
+            background=BackgroundTask(_cleanup_temp_zip, tmp_zip),
+        )
+    if not safe_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(
         str(safe_path),
