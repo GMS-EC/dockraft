@@ -20,6 +20,7 @@ hidden_imports = (
         "PIL._tkinter_finder",
         "multipart",
         "tzdata",
+        "yaml",
         "webauthn",
         "cbor2",
         "segno",

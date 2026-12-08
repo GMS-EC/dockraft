@@ -74,7 +74,3 @@ htmlcov/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Notas locales de agentes
-task.md
-context.md

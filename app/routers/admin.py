@@ -20,7 +20,7 @@ from app.config import settings, build_default_runtime_config
 from app.core import admin_notifications, mailer
 from app.core.billing_lifecycle import billing_lifecycle
 from app.core.database import db
-from app.core.instance_context import get_current_instance_id, instance_scope
+from app.core.instance_context import instance_scope
 from app.core.instance_registry import instance_registry
 from app.core.network_monitor import network_monitor
 from app.core.security import get_current_user_info, require_admin
@@ -414,18 +414,69 @@ async def list_accessible_instances(user: Dict[str, Any] = Depends(get_current_u
 
 
 # --- Admin Overview ---
+def _validate_panel_resource_budget(
+    *,
+    new_ram_mb: int,
+    new_cpu_cores: int,
+    new_disk_gb: float,
+    exclude_instance_id: Optional[str] = None,
+) -> None:
+    """Enforces DOCKRAFT_MAX_RAM_GB, DOCKRAFT_MAX_CPU_CORES and DOCKRAFT_MAX_DISK_GB when configured (> 0)."""
+    if not settings.has_panel_resource_budget():
+        return
+    others = [i for i in db.list_instances() if i["id"] != exclude_instance_id]
+    if settings.panel_max_ram_gb > 0:
+        limit_mb = int(round(settings.panel_max_ram_gb * 1024.0))
+        used_mb = sum(int(i.get("max_ram_mb", 0) or 0) for i in others)
+        if used_mb + int(new_ram_mb) > limit_mb:
+            avail_mb = max(0, limit_mb - used_mb)
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"La RAM asignada ({new_ram_mb} MB) excede el presupuesto disponible de Dockraft "
+                    f"({avail_mb} MB libres de {limit_mb} MB — DOCKRAFT_MAX_RAM_GB={settings.panel_max_ram_gb:g})."
+                ),
+            )
+    if settings.panel_max_cpu_cores > 0:
+        limit_cpu = int(settings.panel_max_cpu_cores)
+        if int(new_cpu_cores) > limit_cpu:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Los núcleos CPU ({new_cpu_cores}) superan el límite configurado para Dockraft "
+                    f"({limit_cpu} vCPU — DOCKRAFT_MAX_CPU_CORES={limit_cpu})."
+                ),
+            )
+    if settings.panel_max_disk_gb > 0:
+        limit_disk = float(settings.panel_max_disk_gb)
+        used_disk = sum(float(i.get("max_disk_gb", 0.0) or 0.0) for i in others)
+        if used_disk + float(new_disk_gb) > limit_disk + 1e-6:
+            avail_disk = max(0.0, round(limit_disk - used_disk, 1))
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"La cuota de disco ({new_disk_gb:g} GB) excede el presupuesto disponible de Dockraft "
+                    f"({avail_disk:g} GB libres de {limit_disk:g} GB — DOCKRAFT_MAX_DISK_GB={limit_disk:g})."
+                ),
+            )
+
+
 @router.get("/api/admin/overview")
 async def admin_overview(admin: Dict[str, Any] = Depends(require_admin)):
     mem = psutil.virtual_memory()
-    cpu_count = psutil.cpu_count() or 1
-    cpu_pct = psutil.cpu_percent(interval=None)
+    raw_host_ram_mb = round(mem.total / (1024 * 1024), 1)
+    raw_cpu_count = psutil.cpu_count() or 1
     try:
         disk = shutil.disk_usage(settings.instances_dir if settings.instances_dir.exists() else settings._default_data_dir)
-        disk_total_gb = round(disk.total / (1024 ** 3), 1)
+        raw_disk_total_gb = round(disk.total / (1024 ** 3), 1)
         disk_free_gb = round(disk.free / (1024 ** 3), 1)
     except Exception:
-        disk_total_gb = 0.0
+        raw_disk_total_gb = 0.0
         disk_free_gb = 0.0
+
+    panel_ram_total_mb = settings.get_panel_ram_limit_mb(raw_host_ram_mb)
+    panel_cpu_cores = settings.get_panel_cpu_limit_cores(raw_cpu_count)
+    panel_disk_total_gb = settings.get_panel_disk_limit_gb(raw_disk_total_gb)
 
     instances = db.list_instances()
     users = db.list_users()
@@ -433,22 +484,40 @@ async def admin_overview(admin: Dict[str, Any] = Depends(require_admin)):
     allocated_cores = sum(int(i.get("max_cpu_cores", 0)) for i in instances)
     allocated_disk_gb = round(sum(float(i.get("max_disk_gb", 0.0)) for i in instances), 1)
     running_count = 0
+    app_ram_used_mb = 0.0
+    weighted_cpu_cores = 0.0
+    try:
+        app_ram_used_mb += float(psutil.Process().memory_info().rss) / (1024.0 * 1024.0)
+    except Exception:
+        pass
     for i in instances:
         try:
             with instance_scope(i["id"]):
-                if instance_registry.get(i["id"]).process_manager.get_status() != "OFFLINE":
+                st = instance_registry.get(i["id"]).process_manager.get_stats()
+                if st.get("status", "OFFLINE") != "OFFLINE":
                     running_count += 1
+                    app_ram_used_mb += float(st.get("memory_mb", 0.0) or 0.0)
+                    scpu = float(st.get("cpu_percent", 0.0) or 0.0)
+                    scores = max(1, int(i.get("max_cpu_cores", 1) or 1))
+                    weighted_cpu_cores += (scpu / 100.0) * scores
         except Exception:
             pass
 
+    app_ram_used_mb = round(app_ram_used_mb, 1)
+    app_ram_used_pct = round(min(100.0, (app_ram_used_mb / panel_ram_total_mb) * 100.0), 1) if panel_ram_total_mb > 0 else 0.0
+    app_cpu_pct = round(min(100.0, (weighted_cpu_cores / max(1, panel_cpu_cores)) * 100.0), 1)
+    effective_ram_avail_mb = round(max(0.0, panel_ram_total_mb - app_ram_used_mb), 1)
+    effective_disk_free_gb = round(min(disk_free_gb, max(0.0, panel_disk_total_gb - allocated_disk_gb)), 1) if settings.panel_max_disk_gb > 0 else disk_free_gb
+
     return {
-        "host_ram_total_mb": round(mem.total / (1024 * 1024), 1),
-        "host_ram_available_mb": round(mem.available / (1024 * 1024), 1),
-        "host_ram_used_percent": round(mem.percent, 1),
-        "host_cpu_cores": cpu_count,
-        "host_cpu_percent": round(cpu_pct, 1),
-        "host_disk_total_gb": disk_total_gb,
-        "host_disk_free_gb": disk_free_gb,
+        "host_ram_total_mb": panel_ram_total_mb,
+        "host_ram_available_mb": effective_ram_avail_mb,
+        "host_ram_used_percent": app_ram_used_pct,
+        "host_cpu_cores": panel_cpu_cores,
+        "host_cpu_percent": app_cpu_pct,
+        "host_disk_total_gb": panel_disk_total_gb,
+        "host_disk_free_gb": effective_disk_free_gb,
+        "panel_budget_active": settings.has_panel_resource_budget(),
         "allocated_ram_mb": allocated_ram_mb,
         "allocated_cpu_cores": allocated_cores,
         "allocated_disk_gb": allocated_disk_gb,
@@ -457,7 +526,7 @@ async def admin_overview(admin: Dict[str, Any] = Depends(require_admin)):
         "total_users": len(users),
         "active_users": sum(1 for u in users if u.get("is_active")),
         "multi_user": settings.multi_user,
-        "network": network_monitor.get_snapshot(),
+        "network": network_monitor.get_app_snapshot(),
     }
 
 
@@ -743,6 +812,11 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
         billing_amount=req.billing_amount,
         next_billing_date=req.next_billing_date,
     )
+    _validate_panel_resource_budget(
+        new_ram_mb=req.max_ram_mb,
+        new_cpu_cores=req.max_cpu_cores,
+        new_disk_gb=req.max_disk_gb,
+    )
 
     created_user: Optional[Dict[str, Any]] = None
     temp_pwd: Optional[str] = None
@@ -926,6 +1000,13 @@ async def admin_update_instance(
         updates["max_disk_gb"] = req.max_disk_gb
     if req.max_backups is not None:
         updates["max_backups"] = req.max_backups
+    if req.max_ram_mb is not None or req.max_cpu_cores is not None or req.max_disk_gb is not None:
+        _validate_panel_resource_budget(
+            new_ram_mb=req.max_ram_mb if req.max_ram_mb is not None else int(existing.get("max_ram_mb", 2048)),
+            new_cpu_cores=req.max_cpu_cores if req.max_cpu_cores is not None else int(existing.get("max_cpu_cores", 2)),
+            new_disk_gb=req.max_disk_gb if req.max_disk_gb is not None else float(existing.get("max_disk_gb", 10.0)),
+            exclude_instance_id=instance_id,
+        )
     if req.suspended is not None:
         updates["suspended"] = req.suspended
     if req.billing_type is not None:
@@ -1088,11 +1169,13 @@ async def admin_ping_instance(instance_id: str, admin: Dict[str, Any] = Depends(
 # --- Plans CRUD ---
 @router.get("/api/admin/plans")
 async def admin_list_plans(admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     return {"plans": db.list_plans()}
 
 
 @router.post("/api/admin/plans", status_code=status.HTTP_201_CREATED)
 async def admin_create_plan(req: PlanRequest, admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     if req.billing_type not in _BILLING_TYPES:
         raise HTTPException(status_code=400, detail="Tipo de cobro inválido (free, one_time, recurring).")
     _validate_user_profile_fields(billing_cycle=req.billing_cycle, billing_amount=req.price)
@@ -1121,6 +1204,7 @@ async def admin_create_plan(req: PlanRequest, admin: Dict[str, Any] = Depends(re
 
 @router.put("/api/admin/plans/{plan_id}")
 async def admin_update_plan(plan_id: str, req: PlanUpdateRequest, admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     existing = db.get_plan(plan_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Plan no encontrado.")
@@ -1141,6 +1225,7 @@ async def admin_update_plan(plan_id: str, req: PlanUpdateRequest, admin: Dict[st
 
 @router.delete("/api/admin/plans/{plan_id}")
 async def admin_delete_plan(plan_id: str, admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     if not db.get_plan(plan_id):
         raise HTTPException(status_code=404, detail="Plan no encontrado.")
     db.delete_plan(plan_id)
@@ -1231,6 +1316,7 @@ class RenewBillingRequest(BaseModel):
 
 @router.get("/api/admin/billing")
 async def admin_get_billing(admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     users_by_id = {int(u["id"]): u for u in db.list_users()}
     today = date.today()
     items: List[Dict[str, Any]] = []
@@ -1323,6 +1409,7 @@ async def admin_renew_billing(
     req: Optional[RenewBillingRequest] = None,
     admin: Dict[str, Any] = Depends(require_admin),
 ):
+    _ensure_multi_user_enabled()
     existing = db.get_instance(instance_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Instancia no encontrada.")
@@ -1480,6 +1567,7 @@ async def admin_test_telegram(
 
 @router.post("/api/admin/billing/notify-expirations")
 async def admin_notify_expirations(admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     tg_cfg = db.get_telegram_config()
     if not tg_cfg.get("enabled") or not tg_cfg.get("bot_token") or not tg_cfg.get("chat_id"):
         raise HTTPException(status_code=400, detail="Telegram del administrador no está habilitado o configurado.")
@@ -1524,6 +1612,7 @@ class BillingAutomationRequest(BaseModel):
 
 @router.get("/api/admin/billing/automation")
 async def admin_get_billing_automation(admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     return {"automation": db.get_billing_automation_config()}
 
 
@@ -1532,12 +1621,14 @@ async def admin_save_billing_automation(
     req: BillingAutomationRequest,
     admin: Dict[str, Any] = Depends(require_admin),
 ):
+    _ensure_multi_user_enabled()
     saved = db.save_billing_automation_config(req.model_dump())
     return {"status": "saved", "automation": saved}
 
 
 @router.post("/api/admin/billing/run-lifecycle")
 async def admin_run_billing_lifecycle(admin: Dict[str, Any] = Depends(require_admin)):
+    _ensure_multi_user_enabled()
     summary = await billing_lifecycle.run_check()
     return {"status": "ok", "summary": summary}
 
@@ -1547,6 +1638,7 @@ async def admin_list_billing_payments(
     limit: int = Query(default=50, ge=1, le=200),
     admin: Dict[str, Any] = Depends(require_admin),
 ):
+    _ensure_multi_user_enabled()
     return {"payments": db.list_billing_payments(limit=limit)}
 
 

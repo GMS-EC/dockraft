@@ -145,15 +145,6 @@ class ModpackManager:
             return stable_candidates[0]
         return versions[-1]
 
-    @staticmethod
-    def _default_ram_for_modded() -> Dict[str, Any]:
-        return {
-            "min_ram": "2G",
-            "max_ram": "4G",
-            "min_recommended_gb": 4,
-            "recommended_gb": 4,
-        }
-
     @classmethod
     def _estimate_recommended_ram(
         cls,

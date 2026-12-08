@@ -866,6 +866,29 @@
     <div class="modal-body" style="max-height: 80vh; overflow-y: auto;">
       <div id="account-profile-summary" class="account-info-grid"></div>
 
+      <!-- Editable Own Profile (Admin & Clients, username stays read-only) -->
+      <div id="account-profile-section" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="font-weight:600; font-size:0.9rem; margin-bottom:10px;" data-i18n="account_profile_title">Información personal</div>
+        <div class="admin-form-grid" style="gap:10px 12px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="account-profile-fullname" data-i18n="admin_field_full_name">Nombre completo</label>
+            <input type="text" class="form-input" id="account-profile-fullname" autocomplete="name" maxlength="120" placeholder="Tu nombre">
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="account-profile-email" data-i18n="admin_field_email">Correo electrónico</label>
+            <input type="email" class="form-input" id="account-profile-email" autocomplete="email" maxlength="160" placeholder="correo@ejemplo.com">
+          </div>
+          <div class="form-group" style="margin-bottom:0; grid-column: 1 / -1;">
+            <label class="form-label" for="account-profile-phone" data-i18n="admin_field_phone">Teléfono / Contacto</label>
+            <input type="text" class="form-input" id="account-profile-phone" autocomplete="tel" maxlength="64" placeholder="+593 ... / Discord">
+          </div>
+        </div>
+        <div class="admin-form-error" id="account-profile-error" role="alert" style="display:none;"></div>
+        <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-account-save-profile" onclick="App.saveOwnProfile()" data-i18n="account_profile_save_btn">Guardar perfil</button>
+        </div>
+      </div>
+
       <div id="account-env-admin-note" class="field-hint" style="display:none; margin-top:12px; padding:10px 12px; border-radius:6px; background:rgba(255,255,255,0.04); border:1px solid var(--border-color);" data-i18n="account_env_admin_note">
         La contraseña del administrador principal se gestiona mediante ADMIN_PASSWORD en .env / docker-compose.yml.
       </div>
@@ -901,7 +924,7 @@
               <div style="flex:1; min-width:180px;">
                 <div class="field-hint" style="margin-bottom:6px;" data-i18n="account_2fa_scan_hint">Escanea este código QR con Google Authenticator, Authy o Bitwarden, o ingresa la clave manualmente:</div>
                 <code id="account-2fa-secret" style="display:block; padding:6px 8px; background:#0d1117; border:1px solid var(--border-color); border-radius:6px; font-size:0.78rem; word-break:break-all; margin-bottom:8px;"></code>
-                <div style="display:flex; gap:8px;">
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
                   <input type="text" class="form-input" id="account-2fa-confirm-code" placeholder="000000" maxlength="8" inputmode="numeric" style="max-width:120px; text-align:center;">
                   <button type="button" class="btn btn-primary btn-sm" onclick="App.confirm2FASetup()" data-i18n="account_2fa_confirm_btn">Confirmar</button>
                 </div>
@@ -924,11 +947,20 @@
       <!-- Passkeys (WebAuthn) Section -->
       <div id="account-passkeys-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
         <div style="font-weight:600; font-size:0.9rem; margin-bottom:6px;" data-i18n="account_passkeys_title">Passkeys (Huella, Face ID, Llave de seguridad)</div>
-        <div style="display:flex; gap:8px; margin-bottom:10px;">
-          <input type="text" class="form-input" id="account-passkey-name" placeholder="Nombre (ej: Windows Hello)" data-i18n-placeholder="account_passkey_name_ph" style="flex:1;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <input type="text" class="form-input" id="account-passkey-name" placeholder="Nombre (ej: Windows Hello)" data-i18n-placeholder="account_passkey_name_ph" style="flex:1; min-width:160px;">
           <button type="button" class="btn btn-outline btn-sm" id="btn-register-passkey" onclick="App.registerPasskey()" data-i18n="account_passkey_add_btn">+ Registrar Passkey</button>
         </div>
         <div id="account-passkeys-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
+
+      <!-- Active Sessions & Login History Section -->
+      <div id="account-sessions-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div style="font-weight:600; font-size:0.9rem;" data-i18n="account_sessions_title">Sesiones e historial de accesos</div>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-revoke-other-sessions" onclick="App.revokeOtherSessions()" data-i18n="account_sessions_revoke_others">Cerrar otras sesiones</button>
+        </div>
+        <div id="account-sessions-list" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
     </div>
     <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:10px;">

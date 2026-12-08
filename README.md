@@ -70,7 +70,7 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
   - **Mojang Vanilla**: Servidor oficial clásico sin modificaciones.
   - **Fabric**, **Minecraft Forge**, **NeoForge** y **Quilt**: Soporte completo de mods modernos e instalador de modpacks **`.mrpack`** / **Modrinth**.
   - **Bedrock Dedicated**: Para móviles, consolas (Xbox, PlayStation, Switch) y Windows.
-  - **Velocity Proxy**: Proxy oficial de PaperMC con Java 21 recomendado, configuración automática de `velocity.toml`, flags G1GC para proxy y apagado limpio con `shutdown`.
+  - **Velocity Proxy**: Proxy oficial de PaperMC con Java 21 recomendado, configuración automática de `velocity.toml`, flags G1GC para proxy, apagado limpio con `shutdown`, **asistente en 1 clic para enlazar Velocity con servidores Paper/Purpur/Spigot del Hub** (`forwarding.secret`, `online-mode=false`, `paper-global.yml` / `spigot.yml`) y **editor guiado** de `velocity.toml`, `paper-global.yml` y `spigot.yml`.
   - **Importar Servidor (`.zip`)**: Migra servidores existentes subiendo un archivo comprimido.
 - 🏢 **Hub de Administración Centralizado**:
   - **Servidores & Monitor**: Control rápido (*Iniciar / Detener / Suspender / Reactivar*), buscador y gráfica global de CPU, RAM, jugadores y red (`RX/TX`).
@@ -84,7 +84,8 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
 - 📟 **Consola en Vivo, Tareas Cron, Respaldos Selectivos y Gestor de Archivos**:
   - Transmisión en tiempo real por WebSocket, comandos previos/posteriores con **espera configurable en segundos (`0–3600 s`)** en tareas y políticas de respaldo, editor de archivos integrado, descompresión `.zip` y **descarga de carpetas completas en `.zip`** (disponible incluso si un servidor está suspendido para que el cliente rescate sus mundos).
 - 🔒 **Seguridad Avanzada, 2FA/Passkeys y Resource Guard por Instancia**:
-  - Contraseñas con `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` revocables, bloqueo temporal tras 5 intentos fallidos de login, **cifrado en reposo (`enc1$`)** para secretos en SQLite, **2FA (TOTP RFC 6238)** con QR SVG offline + 8 códigos de recuperación y **Passkeys (WebAuthn / FIDO2)** sin contraseña.
+  - Contraseñas con `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` revocables, bloqueo temporal tras 5 intentos fallidos de login, **cifrado en reposo (`enc1$`)** para secretos en SQLite, **2FA (TOTP RFC 6238)** con QR SVG offline + 8 códigos de recuperación, **Passkeys (WebAuthn / FIDO2)** sin contraseña, **historial de sesiones con cierre individual**, edición de perfil propio en **Mi Cuenta**, alertas de seguridad por correo SMTP y recuperación por código de 6 dígitos (`MULTI_USER=true`).
+  - **Presupuesto global de recursos (`DOCKRAFT_MAX_RAM_GB`, `DOCKRAFT_MAX_CPU_CORES`, `DOCKRAFT_MAX_DISK_GB`)**: Monitor enfocado únicamente en el consumo de Dockraft + bloqueo automático ante sobre-asignación de RAM, CPU o disco.
   - **Límites activos y protección Crash-Loop**: afinidad real de CPU (`cpu_affinity` repartida por instancia), límite de memoria off-heap Java (`-XX:MaxDirectMemorySize`), watchdog RSS en vivo para Bedrock/Java, vigilante de cuota de disco (pre-arranque y en vivo) y **auto-reinicio inteligente anti-Crash-Loop** configurable con pausa automática, alerta persistente y aviso crítico por Telegram.
 
 ---
@@ -155,21 +156,18 @@ services:
       - "25565-25569:25565-25569" # 5 servidores Minecraft Java (TCP)
       - "19132-19141:19132-19141/udp" # 5 servidores Minecraft Bedrock (UDP pares IPv4+IPv6)
     environment:
-      - PUID=1000
-      - PGID=1000
       - TZ=America/Guayaquil
       - MULTI_USER=false # true para habilitar cuentas de clientes, planes y facturación
-      - INSTANCES_DIR=/server_instances # Ruta fija dentro del contenedor (persistida en volumen)
+      - INSTANCES_DIR=/server_instances
       - ADMIN_USER=admin
       - ADMIN_PASSWORD=MiContraseñaSegura
       - SECRET_KEY=genera_una_clave_secreta_con_openssl # openssl rand -hex 32
-      - ALLOWED_ORIGINS=
-      - HTTPS_ENABLED=false # true detrás de proxy HTTPS (Nginx/Caddy)
-      - TRUST_PROXY_HEADERS=false
-      - TRUSTED_PROXIES=127.0.0.1,::1
-      - LOGIN_MAX_ATTEMPTS=5
-      - LOGIN_COOLDOWN_SECONDS=600
+      - HTTPS_ENABLED=false       # true solo con dominio https:// (en http:// bloquea la cookie de login)
+      - TRUST_PROXY_HEADERS=false # true detrás de Nginx/Caddy/Cloudflare para registrar la IP real
       - SESSION_TIMEOUT_MINUTES=60
+      - DOCKRAFT_MAX_RAM_GB=0       # Opcional: RAM máxima dedicada a Dockraft (0 = host)
+      - DOCKRAFT_MAX_CPU_CORES=0    # Opcional: núcleos CPU dedicados a Dockraft (0 = host)
+      - DOCKRAFT_MAX_DISK_GB=0      # Opcional: disco máximo dedicado a Dockraft (0 = host)
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
@@ -227,22 +225,22 @@ docker run -d \
 
 | Variable                  |  Valor por Defecto  | Descripción                                                                                                                       |
 | :------------------------ | :-----------------: | :-------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT` / `PANEL_PORT`     |       `8000`        | Puerto web de acceso al panel.                                                                                                    |
-| `MC_JAVA_PORTS`           |    `25565-25569`    | Rango TCP expuesto en Docker Compose para múltiples servidores Java.                                                              |
-| `MC_BEDROCK_PORTS`        |    `19132-19141`    | Rango UDP expuesto en Docker Compose para servidores Bedrock (pares IPv4 + IPv6).                                                 |
-| `PUID` / `PGID`           |       `1000`        | UID/GID del propietario en el host; el entrypoint ajusta permisos y baja privilegios con `setpriv`.                               |
-| `MULTI_USER`              |       `false`       | Activa cuentas `client`, planes, cuotas y facturación automatizada.                                                               |
-| `INSTANCES_DIR`           | `/server_instances` | En Docker debe mantenerse como `/server_instances` (en `.env` define la carpeta del host montada en el volumen).                  |
 | `ADMIN_USER`              |       `admin`       | Usuario administrador principal.                                                                                                  |
 | `ADMIN_PASSWORD`          |     _(efímera)_     | Contraseña del panel (si queda vacía se genera una aleatoria en logs).                                                            |
-| `SECRET_KEY`              |     _(efímera)_     | Clave para firmar sesiones HMAC y cifrar secretos SMTP/Telegram en SQLite; fíjala en `.env` para conservar sesiones y secretos.   |
+| `SECRET_KEY`              |     _(efímera)_     | Clave para firmar sesiones HMAC y cifrar secretos en SQLite; fíjala en `.env` para conservar sesiones, 2FA y SMTP/Telegram.       |
+| `MULTI_USER`              |       `false`       | Activa cuentas `client`, planes, cuotas y facturación automatizada.                                                               |
 | `TZ`                      | `America/Guayaquil` | Zona horaria para respaldos, tareas y fechas de cobro.                                                                            |
-| `HTTPS_ENABLED`           |       `false`       | Activa el flag `Secure` en cookies detrás de proxy HTTPS (Nginx/Caddy/Traefik).                                                   |
-| `TRUST_PROXY_HEADERS`     |       `false`       | Confiar en `X-Forwarded-For` / `X-Forwarded-Proto` solo desde `TRUSTED_PROXIES`.                                                  |
-| `TRUSTED_PROXIES`         |   `127.0.0.1,::1`   | IPs o subredes CIDR de proxies confiables.                                                                                        |
-| `LOGIN_MAX_ATTEMPTS`      |         `5`         | Intentos fallidos antes de bloquear temporalmente la IP.                                                                          |
-| `LOGIN_COOLDOWN_SECONDS`  |        `600`        | Duración del bloqueo en segundos (10 minutos).                                                                                    |
+| `PANEL_PORT`              |       `8000`        | Puerto web expuesto en el host.                                                                                                   |
+| `MC_JAVA_PORTS`           |    `25565-25569`    | Rango TCP expuesto en Docker Compose para múltiples servidores Java.                                                              |
+| `MC_BEDROCK_PORTS`        |    `19132-19141`    | Rango UDP expuesto en Docker Compose para servidores Bedrock (pares IPv4 + IPv6).                                                 |
+| `DOCKRAFT_MAX_RAM_GB`     |         `0`         | Presupuesto máximo de RAM (GB) dedicado a Dockraft (`0` = capacidad detectada del host). Evita sobre-asignar memoria.             |
+| `DOCKRAFT_MAX_CPU_CORES`  |         `0`         | Presupuesto máximo de núcleos CPU dedicado a Dockraft (`0` = todos los núcleos del host).                                         |
+| `DOCKRAFT_MAX_DISK_GB`    |         `0`         | Presupuesto máximo de disco (GB) dedicado a Dockraft (`0` = disco detectado del host). Evita sobre-asignar almacenamiento.        |
+| `HTTPS_ENABLED`           |       `false`       | Activa cookies `Secure` bajo `https://`. Déjalo en `false` en local/LAN por HTTP (si lo activas sin HTTPS no podrás iniciar sesión); ponlo en `true` detrás de Nginx/Caddy/Traefik/Cloudflare. |
+| `TRUST_PROXY_HEADERS`     |       `false`       | Déjalo en `false` si accedes directo. Ponlo en `true` detrás de proxy inverso para leer la IP real del usuario (historial de sesiones, correos de seguridad y rate limit). |
 | `SESSION_TIMEOUT_MINUTES` |        `60`         | Minutos de inactividad antes de cerrar sesión (`0` desactiva expiración por inactividad).                                         |
+
+> *Variables avanzadas opcionales (con valores por defecto seguros):* `PUID`/`PGID` (`1000`), `ALLOWED_ORIGINS`, `TRUSTED_PROXIES` (`127.0.0.1,::1`), `LOGIN_MAX_ATTEMPTS` (`5`) y `LOGIN_COOLDOWN_SECONDS` (`600`).
 
 ---
 
@@ -253,7 +251,7 @@ docker run -d \
 - **`/server_instances`**: Datos y respaldos de las instancias adicionales creadas desde el Hub.
 - **`/app/.dockraft_state`**: Base de datos SQLite WAL (`dockraft.db`) y `.secret_key`.
 
-> **Notas de actualización**: Al actualizar desde `v1.8.x`, `v2.0.0` o `v2.1.0` a `v2.2.0`, `dockraft.db` aplica las migraciones de esquema automáticamente sin perder datos (añadiendo soporte para tareas con espera previa, `instance_members` RBAC y `user_passkeys` / 2FA), conserva configuraciones y secretos existentes, e ignora variables antiguas de Playit en `.env`. Antes de recrear tu contenedor, verifica que tu `docker-compose.yml` monte los 4 volúmenes (especialmente `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`) y tenga `INSTANCES_DIR=/server_instances`.
+> **Notas de actualización**: Al actualizar desde `v1.8.x`, `v2.0.0` o `v2.1.0` a `v2.2.0`, `dockraft.db` aplica las migraciones de esquema automáticamente sin perder datos (añadiendo soporte para tareas con espera previa, `instance_members` RBAC, `user_passkeys` / 2FA y `user_sessions`), conserva configuraciones y secretos existentes, e ignora variables antiguas de Playit en `.env`. En instalaciones completamente nuevas el Hub inicia limpio con 0 servidores. Antes de recrear tu contenedor, verifica que tu `docker-compose.yml` monte los 4 volúmenes (especialmente `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`) y tenga `INSTANCES_DIR=/server_instances`.
 
 ---
 
@@ -297,7 +295,7 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
 
 ### ✨ Key Features
 
-- 🕹️ **1-Click Installer + Modrinth Modpacks & Velocity Proxy**: Official downloads, automatic EULA, automatic Java runtime selection (17, 21 & 25) for **PaperMC, Purpur, Mojang Vanilla, Fabric, Forge, NeoForge, Quilt, Bedrock Dedicated, Velocity Proxy** (with automatic `velocity.toml` setup, proxy G1GC flags, and clean `shutdown`), `.mrpack` modpacks, and `.zip` server imports.
+- 🕹️ **1-Click Installer + Modrinth Modpacks & Velocity Proxy**: Official downloads, automatic EULA, automatic Java runtime selection (17, 21 & 25) for **PaperMC, Purpur, Mojang Vanilla, Fabric, Forge, NeoForge, Quilt, Bedrock Dedicated, Velocity Proxy** (with automatic `velocity.toml` setup, proxy G1GC flags, clean `shutdown`, **1-click Velocity ↔ Hub server link wizard**, and a **guided editor** for `velocity.toml`, `paper-global.yml`, and `spigot.yml`), `.mrpack` modpacks, and `.zip` server imports.
 - 🏢 **Centralized Admin Hub**:
   - **Servers & Monitor**: Quick power/suspend actions, search, and unified CPU/RAM/player/network charts.
   - **Plans & Billing**: Reusable resource/price templates, due-date tracking, 1-click renewals, payment history (`billing_payments`), and automated lifecycle (3-day warning, due-today notice, next-day auto-suspend, 1-day pre-deletion warning, and auto-cleanup).
@@ -310,7 +308,8 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
 - 📟 **Live Console, Cron Tasks, Selective Backups & File Manager**:
   - WebSocket console, pre/post commands with **configurable pre-command delay (`0–3600s`)** in scheduled tasks and backup policies, built-in file editor, `.zip` extraction, and **on-the-fly folder `.zip` downloads** (accessible even when a server is suspended so clients can rescue worlds).
 - 🔒 **Advanced Security, 2FA/Passkeys & Per-Instance Resource Guard**:
-  - `PBKDF2-HMAC-SHA256` password hashing, revocable `v2` HMAC tokens, login rate-limiting, **at-rest encryption (`enc1$`)** for secrets in SQLite, **2FA (TOTP RFC 6238)** with offline SVG QR + 8 one-time recovery codes, and passwordless **Passkeys (WebAuthn / FIDO2)**.
+  - `PBKDF2-HMAC-SHA256` password hashing, revocable `v2` HMAC tokens, login rate-limiting, **at-rest encryption (`enc1$`)** for secrets in SQLite, **2FA (TOTP RFC 6238)** with offline SVG QR + 8 one-time recovery codes, passwordless **Passkeys (WebAuthn / FIDO2)**, **active session history with per-session sign-out**, self-service profile editing in **My Account**, SMTP security alert emails, and 6-digit email password reset (`MULTI_USER=true`).
+  - **Panel Resource Budget (`DOCKRAFT_MAX_RAM_GB`, `DOCKRAFT_MAX_CPU_CORES`, `DOCKRAFT_MAX_DISK_GB`)**: App-scoped Monitor usage (excluding unrelated host processes) plus automatic over-allocation guards when creating or editing servers.
   - **Active runtime limits & Crash-Loop Guard**: real OS-level CPU affinity (`cpu_affinity` distributed per instance), Java off-heap cap (`-XX:MaxDirectMemorySize`), live RSS memory watchdog for Bedrock/Java, pre-start + live disk quota enforcement, and **configurable auto-restart with Crash-Loop protection** (automatic pause, persistent panel alert, and critical Telegram notification).
 
 ---
@@ -361,21 +360,18 @@ services:
       - "25565-25569:25565-25569" # 5 Minecraft Java servers (TCP)
       - "19132-19141:19132-19141/udp" # 5 Minecraft Bedrock server pairs (UDP IPv4+IPv6)
     environment:
-      - PUID=1000
-      - PGID=1000
       - TZ=America/Guayaquil
       - MULTI_USER=false
       - INSTANCES_DIR=/server_instances
       - ADMIN_USER=admin
       - ADMIN_PASSWORD=MySecurePassword
       - SECRET_KEY=generate_a_secret_key_with_openssl # openssl rand -hex 32
-      - ALLOWED_ORIGINS=
-      - HTTPS_ENABLED=false
-      - TRUST_PROXY_HEADERS=false
-      - TRUSTED_PROXIES=127.0.0.1,::1
-      - LOGIN_MAX_ATTEMPTS=5
-      - LOGIN_COOLDOWN_SECONDS=600
+      - HTTPS_ENABLED=false       # true only under https:// (setting true over plain http:// blocks login cookies)
+      - TRUST_PROXY_HEADERS=false # true behind Nginx/Caddy/Cloudflare to read real client IPs
       - SESSION_TIMEOUT_MINUTES=60
+      - DOCKRAFT_MAX_RAM_GB=0       # Optional: max RAM dedicated to Dockraft (0 = host)
+      - DOCKRAFT_MAX_CPU_CORES=0    # Optional: max CPU cores dedicated to Dockraft (0 = host)
+      - DOCKRAFT_MAX_DISK_GB=0      # Optional: max Disk dedicated to Dockraft (0 = host)
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
@@ -419,22 +415,22 @@ docker run -d \
 
 | Variable                  |    Default Value    | Description                                                                                                                   |
 | :------------------------ | :-----------------: | :---------------------------------------------------------------------------------------------------------------------------- |
-| `PORT` / `PANEL_PORT`     |       `8000`        | Web panel port.                                                                                                               |
-| `MC_JAVA_PORTS`           |    `25565-25569`    | Exposed TCP port range in Docker Compose for multiple Java servers.                                                           |
-| `MC_BEDROCK_PORTS`        |    `19132-19141`    | Exposed UDP port range in Docker Compose for Bedrock servers (IPv4 + IPv6 pairs).                                             |
-| `PUID` / `PGID`           |       `1000`        | Host UID/GID; the entrypoint aligns volume permissions and drops privileges via `setpriv`.                                    |
-| `MULTI_USER`              |       `false`       | Enables `client` accounts, plans, resource quotas, and automated billing.                                                     |
-| `INSTANCES_DIR`           | `/server_instances` | Keep as `/server_instances` inside the container (in `.env`, sets the host directory mounted to the volume).                  |
 | `ADMIN_USER`              |       `admin`       | Primary administrator username.                                                                                               |
 | `ADMIN_PASSWORD`          |    _(ephemeral)_    | Web panel password (a random password is printed to startup logs if left empty).                                              |
-| `SECRET_KEY`              |    _(ephemeral)_    | Key for HMAC session signing and encrypting SMTP/Telegram secrets in SQLite; set it in `.env` for persistence across rebuilds. |
+| `SECRET_KEY`              |    _(ephemeral)_    | Key for HMAC session signing and encrypting secrets in SQLite; set it in `.env` to keep sessions, 2FA, and SMTP/Telegram.     |
+| `MULTI_USER`              |       `false`       | Enables `client` accounts, plans, resource quotas, and automated billing.                                                     |
 | `TZ`                      | `America/Guayaquil` | Server timezone for backups, tasks, and billing dates.                                                                        |
-| `HTTPS_ENABLED`           |       `false`       | Sets the `Secure` cookie flag behind an HTTPS reverse proxy.                                                                  |
-| `TRUST_PROXY_HEADERS`     |       `false`       | Trust `X-Forwarded-For` / `X-Forwarded-Proto` only from `TRUSTED_PROXIES`.                                                    |
-| `TRUSTED_PROXIES`         |   `127.0.0.1,::1`   | Comma-separated trusted reverse proxy IPs or CIDR ranges.                                                                   |
-| `LOGIN_MAX_ATTEMPTS`      |         `5`         | Failed login attempts allowed before IP cooldown.                                                                             |
-| `LOGIN_COOLDOWN_SECONDS`  |        `600`        | Lockout duration in seconds (10 minutes).                                                                                     |
+| `PANEL_PORT`              |       `8000`        | Exposed web panel port on the host.                                                                                           |
+| `MC_JAVA_PORTS`           |    `25565-25569`    | Exposed TCP port range in Docker Compose for multiple Java servers.                                                           |
+| `MC_BEDROCK_PORTS`        |    `19132-19141`    | Exposed UDP port range in Docker Compose for Bedrock servers (IPv4 + IPv6 pairs).                                             |
+| `DOCKRAFT_MAX_RAM_GB`     |         `0`         | Optional max RAM (GB) budget dedicated to Dockraft (`0` = auto-detect host). Prevents memory over-allocation.                 |
+| `DOCKRAFT_MAX_CPU_CORES`  |         `0`         | Optional max CPU cores budget dedicated to Dockraft (`0` = all host cores).                                                   |
+| `DOCKRAFT_MAX_DISK_GB`    |         `0`         | Optional max Disk (GB) budget dedicated to Dockraft (`0` = auto-detect host disk). Prevents storage over-allocation.          |
+| `HTTPS_ENABLED`           |       `false`       | Sets `Secure` cookie flag under `https://`. Keep `false` on local/LAN HTTP (enabling without HTTPS blocks login); set `true` behind Nginx/Caddy/Traefik/Cloudflare. |
+| `TRUST_PROXY_HEADERS`     |       `false`       | Keep `false` for direct access. Set `true` behind a reverse proxy to record real client IPs (session history, security emails, and per-IP rate limiting). |
 | `SESSION_TIMEOUT_MINUTES` |        `60`         | Idle session timeout in minutes (`0` disables idle expiration).                                                               |
+
+> *Optional advanced overrides (safe defaults built in):* `PUID`/`PGID` (`1000`), `ALLOWED_ORIGINS`, `TRUSTED_PROXIES` (`127.0.0.1,::1`), `LOGIN_MAX_ATTEMPTS` (`5`), and `LOGIN_COOLDOWN_SECONDS` (`600`).
 
 ---
 
@@ -445,7 +441,7 @@ docker run -d \
 - **`/server_instances`**: Data and backups for additional server instances created from the Hub.
 - **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db` and `.secret_key`).
 
-> **Upgrade Notes**: Upgrading from `v1.8.x`, `v2.0.0`, or `v2.1.0` to `v2.2.0` automatically migrates `dockraft.db` in place without losing users, servers, or existing credentials (adding pre-command delay fields, `instance_members` RBAC, and `user_passkeys` / 2FA support), and safely ignores legacy Playit env vars. Before recreating your container, ensure all 4 volumes are mounted (including `./instances:/server_instances` and `./.dockraft_state:/app/.dockraft_state`) and `INSTANCES_DIR=/server_instances` is set inside the container.
+> **Upgrade Notes**: Upgrading from `v1.8.x`, `v2.0.0`, or `v2.1.0` to `v2.2.0` automatically migrates `dockraft.db` in place without losing users, servers, or existing credentials (adding pre-command delay fields, `instance_members` RBAC, `user_passkeys` / 2FA, and `user_sessions`), and safely ignores legacy Playit env vars. Fresh installations start cleanly with 0 auto-created servers. Before recreating your container, ensure all 4 volumes are mounted (including `./instances:/server_instances` and `./.dockraft_state:/app/.dockraft_state`) and `INSTANCES_DIR=/server_instances` is set inside the container.
 
 ---
 

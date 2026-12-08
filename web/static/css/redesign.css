@@ -1768,7 +1768,7 @@ textarea.form-input:focus {
 }
 .hub-servers-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 16px;
 }
 .hub-server-card {
@@ -2115,4 +2115,54 @@ textarea.form-input:focus {
   font-size: 0.81rem;
   line-height: 1.45;
   color: var(--text-muted);
+}
+
+/* Mobile polish for Hub, Notifications, Billing, Modals, Alerts & Toasts */
+@media (max-width: 640px) {
+  .hub-servers-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .admin-collapsible-summary {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .admin-collapsible-body {
+    padding: 12px 14px 14px;
+  }
+
+  #hub-server-search,
+  #billing-search-input,
+  #admin-smtp-preview-select,
+  #admin-smtp-test-to,
+  #tasks-search-input {
+    width: 100% !important;
+    max-width: 100%;
+  }
+
+  .toast-container {
+    left: 12px !important;
+    right: 12px !important;
+    bottom: 14px !important;
+    max-width: calc(100vw - 24px) !important;
+    align-items: stretch !important;
+  }
+
+  .modal-box {
+    max-width: calc(100vw - 20px) !important;
+  }
+}
+
+@media (max-width: 520px) {
+  .banner-resource-alert {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .installer-client-plan-grid,
+  .member-perms-grid {
+    grid-template-columns: 1fr !important;
+  }
 }

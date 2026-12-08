@@ -372,6 +372,21 @@ class DockraftDB:
                     );
                     CREATE INDEX IF NOT EXISTS idx_user_passkeys_user
                         ON user_passkeys(user_id);
+
+                    CREATE TABLE IF NOT EXISTS user_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        method TEXT NOT NULL DEFAULT 'password',
+                        ip_address TEXT NOT NULL DEFAULT '',
+                        user_agent TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        revoked INTEGER NOT NULL DEFAULT 0,
+                        revoked_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_user_sessions_user
+                        ON user_sessions(user_id, created_at DESC);
                     """
                 )
                 existing_user_cols = {
@@ -475,6 +490,21 @@ class DockraftDB:
             conn = self._connect()
             try:
                 row = conn.execute("SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username.strip(),)).fetchone()
+                return self._row_to_dict(row)
+            finally:
+                conn.close()
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        clean = (email or "").strip()
+        if not clean or "@" not in clean:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE email = ? COLLATE NOCASE AND is_active = 1 ORDER BY id ASC LIMIT 1",
+                    (clean,),
+                ).fetchone()
                 return self._row_to_dict(row)
             finally:
                 conn.close()
@@ -861,6 +891,178 @@ class DockraftDB:
                 )
                 conn.commit()
                 return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    # --- User Sessions & Login History ---
+    @staticmethod
+    def _hash_session_token(token: str) -> str:
+        return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+    def record_user_session(
+        self,
+        user_id: int,
+        token: str,
+        *,
+        method: str = "password",
+        ip_address: str = "",
+        user_agent: str = "",
+    ) -> int:
+        now = _now_iso()
+        tok_hash = self._hash_session_token(token)
+        clean_ua = str(user_agent or "").strip()[:240]
+        clean_ip = str(ip_address or "").strip()[:64]
+        clean_method = str(method or "password").strip()[:24]
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT OR REPLACE INTO user_sessions(
+                        user_id, token_hash, method, ip_address, user_agent,
+                        created_at, last_seen_at, revoked, revoked_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '')
+                    """,
+                    (int(user_id), tok_hash, clean_method, clean_ip, clean_ua, now, now),
+                )
+                sid = int(cur.lastrowid or 0)
+                # Keep the most recent 30 sessions per user
+                conn.execute(
+                    """
+                    DELETE FROM user_sessions
+                    WHERE user_id = ?
+                      AND id NOT IN (
+                          SELECT id FROM user_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 30
+                      )
+                    """,
+                    (int(user_id), int(user_id)),
+                )
+                conn.commit()
+                return sid
+            finally:
+                conn.close()
+
+    def list_user_sessions(self, user_id: int, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, user_id, token_hash, method, ip_address, user_agent,
+                           created_at, last_seen_at, revoked, revoked_at
+                    FROM user_sessions
+                    WHERE user_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (int(user_id), max(1, min(50, int(limit)))),
+                ).fetchall()
+                return [
+                    {
+                        "id": int(r["id"]),
+                        "user_id": int(r["user_id"]),
+                        "token_hash": r["token_hash"],
+                        "method": r["method"] or "password",
+                        "ip_address": r["ip_address"] or "",
+                        "user_agent": r["user_agent"] or "",
+                        "created_at": r["created_at"] or "",
+                        "last_seen_at": r["last_seen_at"] or "",
+                        "revoked": bool(r["revoked"]),
+                        "revoked_at": r["revoked_at"] or "",
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
+    def is_session_revoked_by_token(self, token: str) -> bool:
+        if not token:
+            return False
+        tok_hash = self._hash_session_token(token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT revoked FROM user_sessions WHERE token_hash = ? LIMIT 1",
+                    (tok_hash,),
+                ).fetchone()
+                return bool(row and row["revoked"])
+            finally:
+                conn.close()
+
+    def revoke_user_session(self, user_id: int, session_id: int) -> Optional[str]:
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT token_hash FROM user_sessions WHERE id = ? AND user_id = ?",
+                    (int(session_id), int(user_id)),
+                ).fetchone()
+                if not row:
+                    return None
+                conn.execute(
+                    "UPDATE user_sessions SET revoked = 1, revoked_at = ? WHERE id = ? AND user_id = ?",
+                    (now, int(session_id), int(user_id)),
+                )
+                conn.commit()
+                return str(row["token_hash"])
+            finally:
+                conn.close()
+
+    def revoke_session_by_token(self, token: str) -> None:
+        if not token:
+            return
+        now = _now_iso()
+        tok_hash = self._hash_session_token(token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE user_sessions SET revoked = 1, revoked_at = ? WHERE token_hash = ?",
+                    (now, tok_hash),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def revoke_other_user_sessions(self, user_id: int, current_token: str) -> int:
+        now = _now_iso()
+        cur_hash = self._hash_session_token(current_token) if current_token else ""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    UPDATE user_sessions
+                    SET revoked = 1, revoked_at = ?
+                    WHERE user_id = ? AND revoked = 0 AND token_hash != ?
+                    """,
+                    (now, int(user_id), cur_hash),
+                )
+                conn.commit()
+                return int(cur.rowcount or 0)
+            finally:
+                conn.close()
+
+    def update_session_token_on_refresh(self, old_token: str, new_token: str) -> None:
+        if not old_token or not new_token:
+            return
+        now = _now_iso()
+        old_hash = self._hash_session_token(old_token)
+        new_hash = self._hash_session_token(new_token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE user_sessions
+                    SET token_hash = ?, last_seen_at = ?
+                    WHERE token_hash = ? AND revoked = 0
+                    """,
+                    (new_hash, now, old_hash),
+                )
+                conn.commit()
             finally:
                 conn.close()
 
@@ -1530,8 +1732,27 @@ class DockraftDB:
             except Exception:
                 pass
 
+            def _has_legacy_default_server(data_dir: Path) -> bool:
+                if not data_dir.is_dir():
+                    return False
+                markers = (
+                    "dockraft_config.json",
+                    "litemc_config.json",
+                    "server.properties",
+                    "velocity.toml",
+                    "tasks.json",
+                    "activity_log.json",
+                    "webhooks.json",
+                    "players_cache.json",
+                    "server.jar",
+                    "bedrock_server",
+                    "bedrock_server.exe",
+                )
+                return any((data_dir / m).is_file() for m in markers)
+
             inst = self.get_instance("default")
-            if not inst and self.get_meta("default_instance_deleted") != "1":
+            has_legacy = _has_legacy_default_server(default_data_dir)
+            if not inst and self.get_meta("default_instance_deleted") != "1" and has_legacy:
                 def_cfg = getattr(settings_obj, "_default_runtime_config", {}) or {}
                 max_cpu = int(def_cfg.get("cpu_cores", 2) or 2)
                 max_disk = float(def_cfg.get("disk_limit_gb", 10.0) or 10.0)
@@ -1552,7 +1773,9 @@ class DockraftDB:
                     runtime_config=def_cfg,
                 )
 
-            if self.get_meta("legacy_json_migrated") == "1":
+            if self.get_meta("legacy_json_migrated") == "1" or not has_legacy:
+                if self.get_meta("legacy_json_migrated") != "1":
+                    self.set_meta("legacy_json_migrated", "1")
                 return
 
             # 1. Runtime config JSON + sync default instance specs

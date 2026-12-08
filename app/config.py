@@ -138,6 +138,19 @@ class Settings:
         self.multi_user: bool = os.getenv("MULTI_USER", "false").lower() in ("true", "1", "yes")
         self.host: str = os.getenv("HOST", "0.0.0.0")
         self.port: int = int(os.getenv("PORT", "8000"))
+        # Optional global resource budget dedicated exclusively to Dockraft (0 = auto-detect host)
+        try:
+            self.panel_max_ram_gb: float = max(0.0, float(os.getenv("DOCKRAFT_MAX_RAM_GB", "0") or 0))
+        except ValueError:
+            self.panel_max_ram_gb = 0.0
+        try:
+            self.panel_max_cpu_cores: int = max(0, int(os.getenv("DOCKRAFT_MAX_CPU_CORES", "0") or 0))
+        except ValueError:
+            self.panel_max_cpu_cores = 0
+        try:
+            self.panel_max_disk_gb: float = max(0.0, float(os.getenv("DOCKRAFT_MAX_DISK_GB", "0") or 0))
+        except ValueError:
+            self.panel_max_disk_gb = 0.0
         self._default_data_dir: Path = Path(os.getenv("DATA_DIR", str(def_data_dir))).resolve()
         self._default_backups_dir: Path = Path(os.getenv("BACKUPS_DIR", str(def_backups_dir))).resolve()
         env_instances_dir = os.getenv("INSTANCES_DIR", "").strip()
@@ -208,6 +221,27 @@ class Settings:
         self._orig_default_runtime_config: Dict[str, Any] = self._default_runtime_config
         db.bootstrap_and_migrate(self)
         self.load_runtime_config()
+
+    def has_panel_resource_budget(self) -> bool:
+        return bool(self.panel_max_ram_gb > 0 or self.panel_max_cpu_cores > 0 or self.panel_max_disk_gb > 0)
+
+    def get_panel_ram_limit_mb(self, host_ram_total_mb: float) -> float:
+        if self.panel_max_ram_gb > 0:
+            budget_mb = round(self.panel_max_ram_gb * 1024.0, 1)
+            return round(min(host_ram_total_mb, budget_mb), 1) if host_ram_total_mb > 0 else budget_mb
+        return round(float(host_ram_total_mb or 0.0), 1)
+
+    def get_panel_cpu_limit_cores(self, host_cpu_cores: int) -> int:
+        host_c = max(1, int(host_cpu_cores or 1))
+        if self.panel_max_cpu_cores > 0:
+            return max(1, min(host_c, int(self.panel_max_cpu_cores)))
+        return host_c
+
+    def get_panel_disk_limit_gb(self, host_disk_total_gb: float) -> float:
+        if self.panel_max_disk_gb > 0:
+            budget_gb = round(float(self.panel_max_disk_gb), 1)
+            return round(min(host_disk_total_gb, budget_gb), 1) if host_disk_total_gb > 0 else budget_gb
+        return round(float(host_disk_total_gb or 0.0), 1)
 
     @property
     def data_dir(self) -> Path:

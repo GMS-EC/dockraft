@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import hashlib
@@ -14,6 +15,7 @@ from app.core.database import db
 from app.core.instance_context import ScopedManagerProxy, get_current_instance_id
 from app.core.process_manager import process_manager
 from app.core.fs_utils import atomic_write_json, atomic_write_text
+from app.core.server_properties import parse_properties_text, update_properties_text
 
 logger = logging.getLogger("dockraft.players")
 
@@ -242,6 +244,36 @@ class PlayerManager:
                         wl_set.add(entry["name"].lower())
         return wl_set
 
+    def is_whitelist_enabled(self) -> bool:
+        """Reads white-list / allow-list status from server.properties."""
+        prop_file = settings.data_dir / "server.properties"
+        if not prop_file.exists():
+            return False
+        try:
+            props = parse_properties_text(prop_file.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            return False
+        if _is_bedrock_server():
+            raw = props.get("allow-list", props.get("white-list", "false"))
+        else:
+            raw = props.get("white-list", "false")
+        return str(raw).strip().lower() == "true"
+
+    def _resolve_player_uuid(self, player_name: str) -> str:
+        """Returns cached UUID from server JSON files when known, else offline UUID."""
+        target = player_name.lower()
+        for fn in ("usercache.json", "whitelist.json", "ops.json", "banned-players.json"):
+            raw = self._read_json_file(fn)
+            if isinstance(raw, list):
+                for entry in raw:
+                    if (
+                        isinstance(entry, dict)
+                        and str(entry.get("name", "")).lower() == target
+                        and entry.get("uuid")
+                    ):
+                        return str(entry["uuid"])
+        return _offline_uuid(player_name)
+
     def get_known_players(self) -> Set[str]:
         """Collects all known players from usercache, history, ops, whitelist, and online players.
 
@@ -320,6 +352,9 @@ class PlayerManager:
         return {
             "server_online": process_manager.get_status() in ["RUNNING", "ONLINE"],
             "online_count": len(process_manager.online_players),
+            "whitelist_enabled": self.is_whitelist_enabled(),
+            "whitelist_count": len(whitelist),
+            "is_bedrock": _is_bedrock_server(),
             "players": players_list,
             "banned": banned
         }
@@ -466,6 +501,167 @@ class PlayerManager:
 
         action_word = "promovido a Operador" if is_op else "removido de Operadores"
         return {"status": "success", "message": f"Jugador {name} {action_word}."}
+
+    async def set_whitelist_enabled(self, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables the server whitelist (server.properties + live command when online)."""
+        prop_file = settings.data_dir / "server.properties"
+        existing = ""
+        if prop_file.exists():
+            try:
+                existing = prop_file.read_text(encoding="utf-8", errors="replace")
+            except Exception as e:
+                return {"status": "error", "message": f"No se pudo leer server.properties: {e}"}
+
+        val = "true" if enabled else "false"
+        is_bedrock = _is_bedrock_server()
+        updates: Dict[str, str] = {}
+        if is_bedrock:
+            updates["allow-list"] = val
+            props = parse_properties_text(existing)
+            if "white-list" in props:
+                updates["white-list"] = val
+        else:
+            updates["white-list"] = val
+
+        try:
+            prop_file.parent.mkdir(parents=True, exist_ok=True)
+            new_text = update_properties_text(existing, updates)
+            atomic_write_text(prop_file, new_text)
+        except Exception as e:
+            return {"status": "error", "message": f"No se pudo guardar server.properties: {e}"}
+
+        is_online = process_manager.get_status() in ["RUNNING", "ONLINE"]
+        if is_online and not is_bedrock:
+            cmd = "whitelist on" if enabled else "whitelist off"
+            res = await process_manager.send_command(cmd)
+            if isinstance(res, dict) and res.get("status") != "success":
+                return {"status": "error", "message": res.get("message", "No se pudo enviar la orden al servidor.")}
+
+        state_word = "activada" if enabled else "desactivada"
+        if is_online and is_bedrock:
+            msg = f"Whitelist {state_word} en server.properties (Bedrock requiere reiniciar para aplicar)."
+        else:
+            msg = f"Whitelist {state_word} correctamente."
+        return {"status": "success", "whitelist_enabled": enabled, "message": msg}
+
+    async def set_whitelist_player(self, player_name: str, whitelisted: bool) -> Dict[str, Any]:
+        """Adds or removes a single player from the server whitelist (Java & Bedrock, online & offline)."""
+        name = _validate_player_name(player_name)
+        if not name:
+            return {"status": "error", "message": "Nombre de jugador inválido."}
+
+        is_bedrock = _is_bedrock_server()
+        is_online = process_manager.get_status() in ["RUNNING", "ONLINE"]
+
+        if is_online:
+            if is_bedrock:
+                cmd = f'allowlist add "{name}"' if whitelisted else f'allowlist remove "{name}"'
+            else:
+                cmd = f"whitelist add {name}" if whitelisted else f"whitelist remove {name}"
+            res = await process_manager.send_command(cmd)
+            if isinstance(res, dict) and res.get("status") != "success":
+                return {"status": "error", "message": res.get("message", "No se pudo enviar la orden.")}
+            # Brief poll so Minecraft's tick can flush whitelist.json/allowlist.json before UI refreshes
+            for _ in range(3):
+                current = self.get_whitelist()
+                if (name.lower() in current) == whitelisted:
+                    break
+                await asyncio.sleep(0.05)
+        else:
+            filename = "allowlist.json" if is_bedrock else "whitelist.json"
+            wl_list = self._read_json_file(filename)
+            if not isinstance(wl_list, list):
+                wl_list = []
+
+            wl_list = [
+                entry for entry in wl_list
+                if not (isinstance(entry, dict) and str(entry.get("name", "")).lower() == name.lower())
+            ]
+            if whitelisted:
+                if is_bedrock:
+                    wl_list.append({
+                        "ignoresPlayerLimit": False,
+                        "name": name
+                    })
+                else:
+                    wl_list.append({
+                        "uuid": self._resolve_player_uuid(name),
+                        "name": name
+                    })
+            if not self._write_json_file(filename, wl_list):
+                return {"status": "error", "message": f"No se pudo actualizar {filename}."}
+
+        action_word = "añadido a la whitelist" if whitelisted else "quitado de la whitelist"
+        return {"status": "success", "whitelisted": whitelisted, "message": f"Jugador {name} {action_word}."}
+
+    async def whitelist_all_players(self, only_online: bool = False) -> Dict[str, Any]:
+        """Adds all current (online or known non-banned) players to the whitelist in one action."""
+        existing_wl = self.get_whitelist()
+        banned_names = {b["name"].lower() for b in self.get_banned_players()}
+
+        if only_online:
+            candidates = list(process_manager.online_players)
+        else:
+            candidates = list(self.get_known_players())
+
+        to_add: List[str] = []
+        seen: Set[str] = set()
+        for raw_name in sorted(candidates, key=lambda s: s.lower()):
+            clean = _validate_player_name(raw_name)
+            if not clean:
+                continue
+            low = clean.lower()
+            if low in seen or low in existing_wl or low in banned_names:
+                continue
+            seen.add(low)
+            to_add.append(clean)
+
+        if not to_add:
+            return {
+                "status": "info",
+                "added": 0,
+                "message": "Todos los jugadores activos ya están en la whitelist."
+            }
+
+        is_bedrock = _is_bedrock_server()
+        is_online = process_manager.get_status() in ["RUNNING", "ONLINE"]
+
+        if is_online:
+            for name in to_add:
+                cmd = f'allowlist add "{name}"' if is_bedrock else f"whitelist add {name}"
+                res = await process_manager.send_command(cmd)
+                if isinstance(res, dict) and res.get("status") != "success":
+                    return {"status": "error", "message": res.get("message", "No se pudo enviar la orden.")}
+            for _ in range(3):
+                current = self.get_whitelist()
+                if all(n.lower() in current for n in to_add):
+                    break
+                await asyncio.sleep(0.05)
+        else:
+            filename = "allowlist.json" if is_bedrock else "whitelist.json"
+            wl_list = self._read_json_file(filename)
+            if not isinstance(wl_list, list):
+                wl_list = []
+            for name in to_add:
+                if is_bedrock:
+                    wl_list.append({
+                        "ignoresPlayerLimit": False,
+                        "name": name
+                    })
+                else:
+                    wl_list.append({
+                        "uuid": self._resolve_player_uuid(name),
+                        "name": name
+                    })
+            if not self._write_json_file(filename, wl_list):
+                return {"status": "error", "message": f"No se pudo actualizar {filename}."}
+
+        return {
+            "status": "success",
+            "added": len(to_add),
+            "players": to_add,
+            "message": f"Se añadieron {len(to_add)} jugador(es) a la whitelist."
+        }
 
     def add_player(self, player_name: str) -> Dict[str, Any]:
         """Registers a player name into Dockraft's known player catalog without recording a connection."""

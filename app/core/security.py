@@ -242,6 +242,11 @@ def decode_session_token(token: str, max_age_seconds: Optional[int] = None) -> O
         return None
     if token in _revoked_tokens:
         return None
+    try:
+        if db.is_session_revoked_by_token(token):
+            return None
+    except Exception:
+        pass
     if max_age_seconds is None:
         max_age_seconds = get_session_max_age()
     try:

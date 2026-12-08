@@ -225,3 +225,240 @@ def test_resolve_webauthn_rp_ignores_spoofed_origin():
     rp_id, expected_origin = resolve_webauthn_rp(Request(scope))
     assert rp_id == "panel.example.com"
     assert expected_origin == "https://panel.example.com"
+
+
+def test_mfa_security_emails_preview_and_single_user_passkey_guard(mfa_env, monkeypatch):
+    from app.core import mailer
+    from app.routers import auth as auth_router
+
+    sent = []
+
+    async def fake_send_security_mfa_email(smtp_cfg, to_addr, username, event_kind, **kwargs):
+        sent.append({"to": to_addr, "username": username, "event_kind": event_kind, **kwargs})
+
+    monkeypatch.setattr(mailer, "send_security_mfa_email", fake_send_security_mfa_email)
+    db.save_smtp_config({
+        "enabled": True,
+        "host": "smtp.example.test",
+        "port": 587,
+        "from_addr": "admin-alerts@example.test",
+        "use_tls": True,
+    })
+
+    with TestClient(app) as client:
+        # Login page has GitHub-style divider and webauthn autocomplete
+        r_login_page = client.get("/login")
+        assert r_login_page.status_code == 200
+        assert 'data-i18n="login_or_divider"' in r_login_page.text
+        assert 'autocomplete="username webauthn"' in r_login_page.text
+
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+
+        # SMTP preview for security_mfa template works
+        r_prev = client.get("/api/admin/smtp/preview?template=security_mfa")
+        assert r_prev.status_code == 200
+        assert "2FA" in r_prev.json()["html"]
+
+        # Enable 2FA -> sends security email to admin SMTP fallback address
+        r_setup = client.post("/api/auth/2fa/setup")
+        assert r_setup.status_code == 200
+        code = totp_at(r_setup.json()["secret"])
+        assert client.post("/api/auth/2fa/confirm", json={"code": code}).status_code == 200
+        assert any(e["event_kind"] == "totp_enabled" and e["to"] == "admin-alerts@example.test" for e in sent)
+
+        # Disable 2FA -> sends security email
+        assert client.post("/api/auth/2fa/disable", json={"password": "AdminSecretPassword123!"}).status_code == 200
+        assert any(e["event_kind"] == "totp_disabled" and e["to"] == "admin-alerts@example.test" for e in sent)
+
+        # Register & delete Passkey -> sends security emails
+        monkeypatch.setattr(
+            auth_router,
+            "verify_passkey_registration",
+            lambda cid, uid, cred: ("cred-email-1", "cHVia2V5", 0, ["internal"]),
+        )
+        r_reg = client.post("/api/auth/passkeys/register/verify", json={"challenge_id": "challenge-123456", "credential": {}, "name": "Laptop"})
+        assert r_reg.status_code == 200
+        pk_id = r_reg.json()["passkey"]["id"]
+        assert any(e["event_kind"] == "passkey_added" and "Laptop" in e["detail_label"] for e in sent)
+
+        # Duplicate credential_id returns clean 400 (not 500)
+        r_dup = client.post("/api/auth/passkeys/register/verify", json={"challenge_id": "challenge-234567", "credential": {}, "name": "Laptop 2"})
+        assert r_dup.status_code == 400
+
+        assert client.delete(f"/api/auth/passkeys/{pk_id}").status_code == 200
+        assert any(e["event_kind"] == "passkey_deleted" and "Laptop" in e["detail_label"] for e in sent)
+
+        # Non-admin passkey login is blocked when MULTI_USER=false
+        cli_user = db.create_user("pkclient", "ClientPass123!", role="client", email="cli@example.test")
+        db.add_user_passkey(int(cli_user["id"]), "cred-client-blocked", "cHVia2V5", 0, "Phone", ["hybrid"])
+        monkeypatch.setattr(auth_router, "verify_passkey_login", lambda cid, cred, pk: 1)
+
+        orig_mu = settings.multi_user
+        try:
+            settings.multi_user = False
+            r_blk = client.post(
+                "/api/auth/passkeys/login/verify",
+                json={"challenge_id": "challenge-blocked1", "credential": {"id": "cred-client-blocked"}},
+            )
+            assert r_blk.status_code == 401
+        finally:
+            settings.multi_user = orig_mu
+
+
+def test_self_service_password_reset_with_email_code_and_html_templates(mfa_env, monkeypatch):
+    from app.core import mailer
+
+    sent_codes = []
+    sent_alerts = []
+
+    async def fake_send_code(smtp_cfg, to_addr, username, code, **kwargs):
+        sent_codes.append({"to": to_addr, "username": username, "code": code})
+
+    async def fake_send_alert(smtp_cfg, to_addr, username, event_kind, **kwargs):
+        sent_alerts.append({"to": to_addr, "username": username, "event_kind": event_kind})
+
+    monkeypatch.setattr(mailer, "send_password_reset_code_email", fake_send_code)
+    monkeypatch.setattr(mailer, "send_security_mfa_email", fake_send_alert)
+
+    db.save_smtp_config({
+        "enabled": True,
+        "host": "smtp.example.test",
+        "port": 587,
+        "from_addr": "noreply@example.test",
+        "use_tls": True,
+    })
+    db.create_user("resetuser", "OldPassword123!", role="client", email="resetuser@example.test", full_name="Reset User")
+
+    with TestClient(app) as client:
+        # Login page exposes forgot-password flow when multi_user + SMTP enabled
+        r_login_html = client.get("/login")
+        assert r_login_html.status_code == 200
+        assert 'id="btn-forgot-password"' in r_login_html.text
+        assert 'id="login-reset-step"' in r_login_html.text
+
+        # Preview dedicated HTML templates
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+        r_prev_sec = client.get("/api/admin/smtp/preview?template=security_mfa")
+        assert r_prev_sec.status_code == 200
+        assert "No reconoces esta actividad" in r_prev_sec.json()["html"]
+        r_prev_code = client.get("/api/admin/smtp/preview?template=password_reset_code")
+        assert r_prev_code.status_code == 200
+        assert "482916" in r_prev_code.json()["html"]
+        client.get("/logout")
+
+        # Unknown email returns generic 200 without sending code (no enumeration)
+        r_unknown = client.post("/api/auth/forgot-password", json={"email": "nobody@example.test"})
+        assert r_unknown.status_code == 200
+        assert len(sent_codes) == 0
+
+        # Registered client email receives 6-digit code
+        r_req = client.post("/api/auth/forgot-password", json={"email": "resetuser@example.test"})
+        assert r_req.status_code == 200
+        assert len(sent_codes) == 1
+        code = sent_codes[0]["code"]
+        assert len(code) == 6 and code.isdigit()
+
+        # Wrong code fails cleanly
+        r_bad = client.post(
+            "/api/auth/reset-password",
+            json={"email": "resetuser@example.test", "code": "000000" if code != "000000" else "999999", "new_password": "NewPassword456!"},
+        )
+        assert r_bad.status_code == 400
+
+        # Valid code resets password and sends confirmation security alert
+        r_ok = client.post(
+            "/api/auth/reset-password",
+            json={"email": "resetuser@example.test", "code": code, "new_password": "NewPassword456!"},
+        )
+        assert r_ok.status_code == 200
+        assert any(a["event_kind"] == "password_changed" and a["to"] == "resetuser@example.test" for a in sent_alerts)
+
+        # Single-use: reusing the same code fails
+        r_reuse = client.post(
+            "/api/auth/reset-password",
+            json={"email": "resetuser@example.test", "code": code, "new_password": "AnotherPassword789!"},
+        )
+        assert r_reuse.status_code == 400
+
+        # Old password rejected, new password accepted
+        assert client.post("/api/auth/login", json={"username": "resetuser", "password": "OldPassword123!"}).status_code == 401
+        assert client.post("/api/auth/login", json={"username": "resetuser", "password": "NewPassword456!"}).status_code == 200
+
+
+def test_self_profile_edit_and_forgot_password_multi_user_gate(mfa_env):
+    cli = db.create_user("profclient", "ClientPass123!", role="client", email="old@example.test")
+
+    with TestClient(app) as client:
+        # 1. Client edits own profile (full_name, email, phone) — username stays immutable
+        assert client.post("/api/auth/login", json={"username": "profclient", "password": "ClientPass123!"}).status_code == 200
+        assert client.put("/api/auth/me", json={"full_name": "Juan", "email": "not-an-email", "phone": ""}).status_code == 400
+        r_upd = client.put(
+            "/api/auth/me",
+            json={"full_name": "Juan Pérez", "email": "juan@example.test", "phone": "+593999111222"},
+        )
+        assert r_upd.status_code == 200
+        u = r_upd.json()["user"]
+        assert u["username"] == "profclient"
+        assert u["full_name"] == "Juan Pérez"
+        assert u["email"] == "juan@example.test"
+        assert u["phone"] == "+593999111222"
+        client.get("/logout")
+
+        # 2. MULTI_USER=false: admin can still edit own profile, while forgot-password is hidden & gated (403)
+        orig_mu = settings.multi_user
+        try:
+            settings.multi_user = False
+            r_login_single = client.get("/login")
+            assert r_login_single.status_code == 200
+            assert 'id="btn-forgot-password"' not in r_login_single.text
+            assert client.post("/api/auth/forgot-password", json={"email": "juan@example.test"}).status_code == 403
+            assert client.post(
+                "/api/auth/reset-password",
+                json={"email": "juan@example.test", "code": "123456", "new_password": "NewPassword123!"},
+            ).status_code == 403
+
+            assert client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+            r_adm = client.put(
+                "/api/auth/me",
+                json={"full_name": "Admin Principal", "email": "admin@example.test", "phone": "Discord: @admin"},
+            )
+            assert r_adm.status_code == 200
+            me = client.get("/api/auth/me").json()
+            assert me["username"] == "admin"
+            assert me["full_name"] == "Admin Principal"
+            assert me["email"] == "admin@example.test"
+            assert me["phone"] == "Discord: @admin"
+        finally:
+            settings.multi_user = orig_mu
+
+
+def test_user_sessions_history_and_individual_revocation(mfa_env):
+    with TestClient(app) as client_a, TestClient(app) as client_b:
+        assert client_a.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "AdminSecretPassword123!"},
+            headers={"user-agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0"},
+        ).status_code == 200
+        assert client_b.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "AdminSecretPassword123!"},
+            headers={"user-agent": "Mozilla/5.0 (Windows NT 10.0) Firefox/131.0"},
+        ).status_code == 200
+
+        r_list = client_a.get("/api/auth/sessions")
+        assert r_list.status_code == 200
+        sessions = r_list.json()["sessions"]
+        assert len(sessions) >= 2
+        cur_s = next(s for s in sessions if s["is_current"])
+        other_s = next(s for s in sessions if not s["is_current"] and not s["revoked"])
+        assert "Chrome" in cur_s["device"]
+        assert "Firefox" in other_s["device"]
+
+        # Revoke client_b's session individually from client_a
+        r_rev = client_a.delete(f"/api/auth/sessions/{other_s['id']}")
+        assert r_rev.status_code == 200
+        assert r_rev.json()["was_current"] is False
+
+        # client_b is immediately rejected (401), while client_a stays authenticated (200)
+        assert client_b.get("/api/auth/me").status_code == 401
+        assert client_a.get("/api/auth/me").status_code == 200

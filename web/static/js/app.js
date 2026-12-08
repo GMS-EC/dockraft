@@ -477,10 +477,6 @@ const App = {
     }
   },
 
-  readJson(res, fallbackMsg) {
-    return window.readApiJson(res, fallbackMsg);
-  },
-
   initModules() {
     Console.init();
     if (typeof Tasks !== 'undefined') Tasks.init();
@@ -687,10 +683,6 @@ const App = {
       console.warn("Logout error:", e);
     }
     window.location.href = '/login';
-  },
-
-  showLoginModal() {
-    this.handleSessionExpired();
   },
 
   openEulaModal() {
@@ -1138,12 +1130,14 @@ const App = {
     const pwdSection = document.getElementById('account-password-section');
     const envNote = document.getElementById('account-env-admin-note');
     const errBox = document.getElementById('account-pwd-error');
+    const profErrBox = document.getElementById('account-profile-error');
     const saveBtn = document.getElementById('btn-account-change-pwd');
     const curEl = document.getElementById('account-current-password');
     const newEl = document.getElementById('account-new-password');
     const confEl = document.getElementById('account-confirm-password');
 
     if (errBox) { errBox.textContent = ''; errBox.style.display = 'none'; }
+    if (profErrBox) { profErrBox.textContent = ''; profErrBox.style.display = 'none'; }
     if (curEl) curEl.value = '';
     if (newEl) newEl.value = '';
     if (confEl) confEl.value = '';
@@ -1182,12 +1176,15 @@ const App = {
           free: _t('admin_bstatus_free', 'Cortesía')
         };
         const rows = [
-          [_t('admin_field_username', 'Usuario'), me.username || '--'],
-          [_t('admin_field_full_name', 'Nombre completo'), me.full_name || '--'],
-          [_t('admin_field_email', 'Correo electrónico'), me.email || '--'],
-          [_t('admin_field_phone', 'Teléfono / Contacto'), me.phone || '--']
+          [_t('admin_field_username', 'Usuario'), me.username || '--']
         ];
-        const srvBilling = Array.isArray(me.servers_billing) ? me.servers_billing : [];
+        const fnEl = document.getElementById('account-profile-fullname');
+        const emEl = document.getElementById('account-profile-email');
+        const phEl = document.getElementById('account-profile-phone');
+        if (fnEl) fnEl.value = me.full_name || '';
+        if (emEl) emEl.value = me.email || '';
+        if (phEl) phEl.value = me.phone || '';
+        const srvBilling = this.multiUser && Array.isArray(me.servers_billing) ? me.servers_billing : [];
         if (srvBilling.length > 0) {
           srvBilling.forEach(sb => {
             const planLbl = sb.plan_name ? ` [${sb.plan_name}]` : '';
@@ -1201,7 +1198,7 @@ const App = {
               `${amtTxt} · ${stTxt}${dueTxt}`
             ]);
           });
-        } else if (me.billing_cycle && me.billing_cycle !== 'none') {
+        } else if (this.multiUser && me.billing_cycle && me.billing_cycle !== 'none') {
           rows.push([
             _t('admin_field_billing_cycle', 'Ciclo de facturación'),
             `${cycleMap[me.billing_cycle] || me.billing_cycle}${Number(me.billing_amount || 0) > 0 ? ` (${Number(me.billing_amount).toFixed(2)} ${me.billing_currency || 'USD'})` : ''}`
@@ -1214,6 +1211,7 @@ const App = {
         ).join('');
       }
       await this.loadAccountSecurity();
+      await this.loadAccountSessions();
     } catch (e) {
       if (errBox) {
         errBox.textContent = e.message || 'Error';
@@ -1225,6 +1223,42 @@ const App = {
   closeAccountModal() {
     const modal = document.getElementById('account-modal');
     if (modal) modal.classList.remove('open');
+  },
+
+  async saveOwnProfile() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const errBox = document.getElementById('account-profile-error');
+    const btn = document.getElementById('btn-account-save-profile');
+    const full_name = (document.getElementById('account-profile-fullname')?.value || '').trim();
+    const email = (document.getElementById('account-profile-email')?.value || '').trim();
+    const phone = (document.getElementById('account-profile-phone')?.value || '').trim();
+
+    if (errBox) { errBox.textContent = ''; errBox.style.display = 'none'; }
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      if (errBox) {
+        errBox.textContent = _t('account_profile_err_email', 'El correo electrónico no tiene un formato válido.');
+        errBox.style.display = 'block';
+      }
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/me', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ full_name, email, phone })
+      });
+      await window.readApiJson(res, 'Error actualizando perfil');
+      this.showToast(_t('account_profile_saved_ok', 'Perfil actualizado correctamente.'), 'success');
+    } catch (e) {
+      if (errBox) {
+        errBox.textContent = e.message || 'Error';
+        errBox.style.display = 'block';
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   },
 
   async changeOwnPassword() {
@@ -1393,8 +1427,10 @@ const App = {
       const data = await window.readApiJson(res, 'Código 2FA inválido');
       const bakBox = document.getElementById('account-2fa-backup-box');
       const bakList = document.getElementById('account-2fa-backup-codes');
+      const _esc = (v) => String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       if (bakList && Array.isArray(data.backup_codes)) {
-        bakList.innerHTML = data.backup_codes.map(c => `<code>${c}</code>`).join('');
+        bakList.innerHTML = data.backup_codes.map(c => `<code>${_esc(c)}</code>`).join('');
       }
       if (bakBox) bakBox.style.display = 'block';
       this.showToast(_t('account_2fa_activated_ok', '2FA activado correctamente. Guarda tus códigos de recuperación.'), 'success');
@@ -1498,6 +1534,85 @@ const App = {
       await this.loadAccountSecurity();
     } catch (e) {
       this.showToast(e.message, 'danger');
+    }
+  },
+
+  async loadAccountSessions() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const _esc = (v) => String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const listEl = document.getElementById('account-sessions-list');
+    if (!listEl) return;
+    try {
+      const res = await fetch('/api/auth/sessions', { cache: 'no-store' });
+      const data = await window.readApiJson(res);
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      if (!sessions.length) {
+        listEl.innerHTML = `<div class="field-hint">${_esc(_t('account_sessions_empty', 'Sin inicios de sesión registrados todavía.'))}</div>`;
+        return;
+      }
+      const methodMap = {
+        password: _t('account_sess_method_pwd', 'Contraseña'),
+        '2fa': '2FA',
+        passkey: 'Passkey'
+      };
+      listEl.innerHTML = sessions.map((s) => {
+        const dt = (s.created_at || '').replace('T', ' ').slice(0, 16);
+        const methodLbl = methodMap[s.method] || s.method || 'Contraseña';
+        const statusBadge = s.revoked
+          ? `<span class="badge badge-muted">${_esc(_t('account_sess_revoked', 'Cerrada'))}</span>`
+          : (s.is_current
+            ? `<span class="badge badge-success">${_esc(_t('account_sess_current', 'Sesión actual'))}</span>`
+            : `<span class="badge">${_esc(_t('account_sess_active', 'Activa'))}</span>`);
+        const actionBtn = s.revoked
+          ? ''
+          : `<button type="button" class="btn btn-danger btn-xs" onclick="App.revokeSession(${Number(s.id)}, ${s.is_current ? 'true' : 'false'})">${_esc(_t('account_sess_close_btn', 'Cerrar sesión'))}</button>`;
+        return `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 10px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:6px; font-size:0.8rem;">
+          <div style="min-width:0; flex:1 1 200px;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <strong>${_esc(s.device || 'Navegador')}</strong>
+              ${statusBadge}
+            </div>
+            <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">
+              ${_esc(methodLbl)} · IP: ${_esc(s.ip_address || '--')} · ${_esc(dt)}
+            </div>
+          </div>
+          ${actionBtn}
+        </div>`;
+      }).join('');
+    } catch (_e) {
+      listEl.innerHTML = '';
+    }
+  },
+
+  async revokeSession(sessionId, isCurrent) {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    try {
+      const res = await fetch(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+      const data = await window.readApiJson(res, 'Error cerrando sesión');
+      if (isCurrent || data.was_current) {
+        window.location.href = '/login';
+        return;
+      }
+      this.showToast(_t('account_sess_closed_ok', 'Sesión cerrada correctamente.'), 'success');
+      await this.loadAccountSessions();
+    } catch (e) {
+      this.showToast(e.message || 'Error', 'danger');
+    }
+  },
+
+  async revokeOtherSessions() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    try {
+      const res = await fetch('/api/auth/sessions/revoke-others', { method: 'POST' });
+      const data = await window.readApiJson(res, 'Error cerrando otras sesiones');
+      this.showToast(
+        `${_t('account_sess_others_closed', 'Otras sesiones cerradas')}: ${Number(data.revoked_count || 0)}`,
+        'success'
+      );
+      await this.loadAccountSessions();
+    } catch (e) {
+      this.showToast(e.message || 'Error', 'danger');
     }
   }
 };

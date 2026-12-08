@@ -85,10 +85,6 @@ const Admin = {
     return Boolean(window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.multi_user);
   },
 
-  async loadAdmin() {
-    return this.loadHub();
-  },
-
   _formatNetRate(kbps) {
     const val = Number(kbps || 0);
     if (val >= 1024) return `${(val / 1024).toFixed(2)} MB/s`;
@@ -98,14 +94,17 @@ const Admin = {
   async loadHub() {
     try {
       if (this._isAdmin()) {
-        const reqs = [fetch('/api/admin/overview'), fetch('/api/admin/instances'), fetch('/api/admin/billing')];
-        if (this._isMultiUser()) reqs.push(fetch('/api/admin/users'));
+        const isMu = this._isMultiUser();
+        const reqs = [fetch('/api/admin/overview'), fetch('/api/admin/instances')];
+        if (isMu) {
+          reqs.push(fetch('/api/admin/billing'), fetch('/api/admin/users'));
+        }
         const responses = await Promise.all(reqs);
         const parsed = await Promise.all(responses.map(r => window.readApiJson(r)));
         const ov = parsed[0];
         const instData = parsed[1];
-        const billingData = parsed[2];
-        const usrData = this._isMultiUser() ? parsed[3] : null;
+        const billingData = isMu ? parsed[2] : null;
+        const usrData = isMu ? parsed[3] : null;
         this.instances = instData.instances || [];
         this.users = usrData ? (usrData.users || []) : [];
         this.billingItems = billingData ? (billingData.items || []) : [];
@@ -113,7 +112,7 @@ const Admin = {
         this.updateBillingBadge();
         this.renderOverview(ov);
         this.renderServerCards();
-        if (this._isMultiUser()) {
+        if (isMu) {
           this.renderUsers();
           this.populateOwnerDropdown();
         }
@@ -136,11 +135,16 @@ const Admin = {
   renderOverview(ov) {
     const ramEl = document.getElementById('admin-stat-ram');
     const cpuEl = document.getElementById('admin-stat-cpu');
+    const diskEl = document.getElementById('admin-stat-disk');
     const instEl = document.getElementById('admin-stat-instances');
     const netEl = document.getElementById('admin-stat-net');
     const usrEl = document.getElementById('admin-stat-users');
     if (ramEl) ramEl.textContent = `${Math.round((ov.allocated_ram_mb || 0) / 1024 * 10) / 10} GB / ${Math.round((ov.host_ram_total_mb || 0) / 1024 * 10) / 10} GB`;
     if (cpuEl) cpuEl.textContent = `${ov.allocated_cpu_cores || 0} / ${ov.host_cpu_cores || 1} vCPU (${ov.host_cpu_percent || 0}%)`;
+    if (diskEl) {
+      diskEl.textContent = `${Number(ov.allocated_disk_gb || 0).toFixed(1)} GB / ${Number(ov.host_disk_total_gb || 0).toFixed(1)} GB`;
+      diskEl.title = `${this._t('admin_stat_disk_free', 'Disponible')}: ${Number(ov.host_disk_free_gb || 0).toFixed(1)} GB`;
+    }
     if (instEl) instEl.textContent = `${ov.total_instances || 0} (${ov.running_instances || 0} online)`;
     if (netEl && ov.network) {
       const n = ov.network;
@@ -812,8 +816,8 @@ const Admin = {
     if (!container) return;
 
     const items = [
-      { key: 'host_rx', color: '#22d3ee', label: this._t('hub_net_legend_rx', 'Host Bajada (↓ RX)') },
-      { key: 'host_tx', color: '#a78bfa', label: this._t('hub_net_legend_tx', 'Host Subida (↑ TX)') }
+      { key: 'host_rx', color: '#22d3ee', label: this._t('hub_net_legend_rx', 'Dockraft Bajada (↓ RX)') },
+      { key: 'host_tx', color: '#a78bfa', label: this._t('hub_net_legend_tx', 'Dockraft Subida (↑ TX)') }
     ];
     this.netServers.forEach((srv, idx) => {
       const key = `srv_${srv.id}`;
@@ -903,9 +907,9 @@ const Admin = {
     const mode = this.resMode || 'cpu';
     const items = [];
     if (mode === 'cpu') {
-      items.push({ key: 'host_res', color: '#f59e0b', label: this._t('hub_mon_host_cpu', 'CPU Host (%)') });
+      items.push({ key: 'host_res', color: '#f59e0b', label: this._t('hub_mon_host_cpu', 'CPU Dockraft (%)') });
     } else if (mode === 'ram') {
-      items.push({ key: 'host_res', color: '#3fb950', label: this._t('hub_mon_host_ram', 'RAM Host (%)') });
+      items.push({ key: 'host_res', color: '#3fb950', label: this._t('hub_mon_host_ram', 'RAM Dockraft (%)') });
     } else {
       items.push({ key: 'host_res', color: '#d29922', label: this._t('hub_mon_total_players', 'Total Jugadores') });
     }
@@ -1084,11 +1088,11 @@ const Admin = {
     const mode = this.resMode || 'cpu';
     const rows = [];
     if (mode === 'cpu') {
-      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#f59e0b;">CPU Host</span><span style="font-family:var(--font-mono);">${Number(sample.host_cpu_pct || 0).toFixed(1)}%</span></div>`);
+      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#f59e0b;">${this._esc(this._t('hub_mon_kpi_cpu', 'CPU Dockraft'))}</span><span style="font-family:var(--font-mono);">${Number(sample.host_cpu_pct || 0).toFixed(1)}%</span></div>`);
     } else if (mode === 'ram') {
-      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#3fb950;">RAM Host</span><span style="font-family:var(--font-mono);">${Number(sample.host_ram_pct || 0).toFixed(1)}%</span></div>`);
+      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#3fb950;">${this._esc(this._t('hub_mon_kpi_ram', 'RAM Dockraft'))}</span><span style="font-family:var(--font-mono);">${Number(sample.host_ram_pct || 0).toFixed(1)}%</span></div>`);
     } else {
-      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#d29922;">Total Jugadores</span><span style="font-family:var(--font-mono);">${sample.total_players || 0}</span></div>`);
+      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#d29922;">${this._esc(this._t('hub_mon_total_players', 'Total Jugadores'))}</span><span style="font-family:var(--font-mono);">${sample.total_players || 0}</span></div>`);
     }
 
     if (sample.servers) {
@@ -1293,11 +1297,11 @@ const Admin = {
     tTime.textContent = sample.time_str || '--:--:--';
     const rows = [
       `<div style="display:flex; justify-content:space-between; gap:14px;">
-         <span style="color:#22d3ee; font-weight:600;">${this._esc(this._t('hub_net_legend_rx', 'Host Bajada (↓ RX)'))}</span>
+         <span style="color:#22d3ee; font-weight:600;">${this._esc(this._t('hub_net_legend_rx', 'Dockraft Bajada (↓ RX)'))}</span>
          <span style="font-family:var(--font-mono);">${this._formatNetRate(sample.rx_kbps)}</span>
        </div>`,
       `<div style="display:flex; justify-content:space-between; gap:14px;">
-         <span style="color:#a78bfa; font-weight:600;">${this._esc(this._t('hub_net_legend_tx', 'Host Subida (↑ TX)'))}</span>
+         <span style="color:#a78bfa; font-weight:600;">${this._esc(this._t('hub_net_legend_tx', 'Dockraft Subida (↑ TX)'))}</span>
          <span style="font-family:var(--font-mono);">${this._formatNetRate(sample.tx_kbps)}</span>
        </div>`
     ];
@@ -1537,6 +1541,7 @@ const Admin = {
   telegramConfig: null,
 
   async loadPlansAndSmtp() {
+    if (!this._isMultiUser()) return;
     try {
       const plansRes = await fetch('/api/admin/plans');
       const plansData = await window.readApiJson(plansRes);
@@ -1549,21 +1554,25 @@ const Admin = {
 
   async loadNotificationsTab() {
     try {
-      const [smtpRes, tgRes, bAutoRes] = await Promise.all([
+      const isMu = this._isMultiUser();
+      const reqs = [
         fetch('/api/admin/smtp'),
-        fetch('/api/admin/telegram'),
-        fetch('/api/admin/billing/automation')
-      ]);
-      const smtpData = await window.readApiJson(smtpRes);
+        fetch('/api/admin/telegram')
+      ];
+      if (isMu) reqs.push(fetch('/api/admin/billing/automation'));
+      const resps = await Promise.all(reqs);
+      const smtpData = await window.readApiJson(resps[0]);
       this.smtpConfig = smtpData.smtp || {};
       this.populateSmtpForm(this.smtpConfig);
 
-      const tgData = await window.readApiJson(tgRes);
+      const tgData = await window.readApiJson(resps[1]);
       this.telegramConfig = tgData.telegram || {};
       this.populateTelegramForm(this.telegramConfig);
 
-      const bAutoData = await window.readApiJson(bAutoRes);
-      this.populateBillingAutomationForm(bAutoData.automation || {});
+      if (isMu && resps[2]) {
+        const bAutoData = await window.readApiJson(resps[2]);
+        this.populateBillingAutomationForm(bAutoData.automation || {});
+      }
       await this.loadNotificationLogs();
     } catch (e) {
       this._toast(e.message || 'Error cargando notificaciones', 'danger');
@@ -1851,22 +1860,25 @@ const Admin = {
 
   async loadCreateServerTab() {
     try {
-      const reqs = [
-        fetch('/api/admin/instances'),
-        fetch('/api/admin/plans')
-      ];
-      if (this._isMultiUser()) {
-        reqs.push(fetch('/api/admin/users'));
+      const isMu = this._isMultiUser();
+      const reqs = [fetch('/api/admin/instances')];
+      if (isMu) {
+        reqs.push(fetch('/api/admin/plans'), fetch('/api/admin/users'));
       }
       const resps = await Promise.all(reqs);
       const instData = await window.readApiJson(resps[0]);
       this.instances = Array.isArray(instData.instances) ? instData.instances : [];
-      const plansData = await window.readApiJson(resps[1]);
-      this.plans = Array.isArray(plansData.plans) ? plansData.plans : [];
-
-      if (this._isMultiUser() && resps[2]) {
+      if (isMu && resps[1]) {
+        const plansData = await window.readApiJson(resps[1]);
+        this.plans = Array.isArray(plansData.plans) ? plansData.plans : [];
+      } else {
+        this.plans = [];
+      }
+      if (isMu && resps[2]) {
         const usersData = await window.readApiJson(resps[2]);
         this.users = Array.isArray(usersData.users) ? usersData.users : [];
+      } else {
+        this.users = [];
       }
 
       const ownerSel = document.getElementById('create-srv-owner');
@@ -2172,7 +2184,7 @@ const Admin = {
       ? this._calcPlanAmountForCycle(selectedPlan, billing_cycle)
       : Number(document.getElementById('create-srv-billing-amount')?.value || 0);
     const billing_currency = selectedPlan ? (selectedPlan.currency || 'USD') : 'USD';
-    if (isAdminOwner || billing_status === 'free') {
+    if (!this._isMultiUser() || isAdminOwner || billing_status === 'free') {
       billing_status = 'free';
       billing_type = 'free';
       billing_cycle = 'none';
@@ -2317,6 +2329,7 @@ const Admin = {
   },
 
   async loadBilling() {
+    if (!this._isMultiUser()) return;
     try {
       const [res, payRes] = await Promise.all([
         fetch('/api/admin/billing'),
@@ -2811,16 +2824,20 @@ const Admin = {
 
   async openEmailPreview() {
     const sel = document.getElementById('admin-smtp-preview-select');
-    const tpl = sel ? sel.value : 'welcome';
+    const tpl = sel ? sel.value : 'security_totp_enabled';
     try {
-      const res = await fetch(`/api/admin/smtp/preview?template=${encodeURIComponent(tpl)}`);
+      const res = await fetch(`/api/admin/smtp/preview?template=${encodeURIComponent(tpl)}`, { cache: 'no-store' });
       const data = await window.readApiJson(res);
       const subjEl = document.getElementById('admin-email-preview-subject');
-      const frame = document.getElementById('admin-email-preview-frame');
+      const oldFrame = document.getElementById('admin-email-preview-frame');
       const modal = document.getElementById('admin-email-preview-modal');
       if (subjEl) subjEl.textContent = data.subject || '--';
-      if (frame) frame.srcdoc = data.html || '';
       if (modal) modal.classList.add('open');
+      if (oldFrame && oldFrame.parentNode) {
+        const freshFrame = oldFrame.cloneNode(false);
+        freshFrame.srcdoc = data.html || '';
+        oldFrame.parentNode.replaceChild(freshFrame, oldFrame);
+      }
     } catch (e) {
       this._toast(e.message || 'Error cargando vista previa', 'danger');
     }
@@ -2829,6 +2846,8 @@ const Admin = {
   closeEmailPreview() {
     const modal = document.getElementById('admin-email-preview-modal');
     if (modal) modal.classList.remove('open');
+    const frame = document.getElementById('admin-email-preview-frame');
+    if (frame) frame.srcdoc = '';
   }
 };
 window.Admin = Admin;

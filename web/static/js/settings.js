@@ -40,6 +40,7 @@ const Settings = {
     this.renderViewByServerType();
     this.applyClientQuotaLocks();
     this.loadMembers();
+    this.loadGuidedConfig();
   },
 
   applyClientQuotaLocks() {
@@ -1079,6 +1080,182 @@ const Settings = {
       await this.loadMembers();
     } catch (e) {
       App.showToast(e.message, 'danger');
+    }
+  },
+
+  async loadGuidedConfig() {
+    const wizCard = document.getElementById('card-velocity-wizard');
+    const cfgCard = document.getElementById('card-guided-config');
+    const velPane = document.getElementById('guided-velocity-pane');
+    const javaPane = document.getElementById('guided-java-pane');
+    if (!cfgCard) return;
+
+    try {
+      const res = await fetch('/api/server/guided-config', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      this._guidedConfigState = data;
+
+      if (data.server_type === 'bedrock') {
+        if (wizCard) wizCard.classList.add('d-none');
+        cfgCard.classList.add('d-none');
+        return;
+      }
+
+      cfgCard.classList.remove('d-none');
+      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+      const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+
+      if (data.is_velocity) {
+        if (velPane) velPane.style.display = 'block';
+        if (javaPane) javaPane.style.display = 'none';
+        const v = data.velocity || {};
+        setVal('g-vel-motd', v.motd || '');
+        setVal('g-vel-max-players', v.show_max_players != null ? v.show_max_players : 500);
+        setVal('g-vel-forwarding', v.forwarding_mode || 'modern');
+        setVal('g-vel-compression', v.compression_threshold != null ? v.compression_threshold : 256);
+        setChk('g-vel-online-mode', v.online_mode !== false);
+        const sumEl = document.getElementById('g-vel-servers-summary');
+        if (sumEl) {
+          const entries = Object.entries(v.servers || {});
+          sumEl.textContent = entries.length
+            ? `${this._t('guided_vel_linked_lbl', 'Servidores en velocity.toml')}: ${entries.map(([k, addr]) => `${k} (${addr})`).join(' · ')}`
+            : this._t('guided_vel_no_linked', 'Aún no hay servidores enlazados en [servers]. Usa el asistente superior para enlazarlos.');
+        }
+
+        if (wizCard) {
+          wizCard.classList.remove('d-none');
+          const listEl = document.getElementById('vel-link-backends-list');
+          const linkable = Array.isArray(data.linkable_instances) ? data.linkable_instances : [];
+          if (listEl) {
+            if (!linkable.length) {
+              listEl.innerHTML = `<div class="field-hint">${this.escapeHtml(this._t('vel_wizard_empty', 'No hay otros servidores Java en el Hub disponibles para enlazar.'))}</div>`;
+            } else {
+              const linkedAddrs = new Set(Object.values(v.servers || {}));
+              listEl.innerHTML = linkable.map((inst) => {
+                const isLinked = linkedAddrs.has(`127.0.0.1:${inst.mc_port}`);
+                return `<div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 10px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:6px;">
+                  <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem; flex:1 1 180px;">
+                    <input type="checkbox" class="vel-link-cb" value="${this.escapeHtml(inst.id)}" ${isLinked ? 'checked' : ''}>
+                    <span><strong>${this.escapeHtml(inst.name)}</strong> <span style="color:var(--text-muted); font-family:var(--font-mono);">:${Number(inst.mc_port)}</span></span>
+                  </label>
+                  <input type="text" class="form-input vel-link-alias" data-inst-id="${this.escapeHtml(inst.id)}" value="${this.escapeHtml(inst.alias)}" placeholder="alias" style="width:140px; padding:4px 8px; font-size:0.8rem;">
+                </div>`;
+              }).join('');
+            }
+          }
+        }
+      } else {
+        if (wizCard) wizCard.classList.add('d-none');
+        if (velPane) velPane.style.display = 'none';
+        if (javaPane) javaPane.style.display = 'block';
+        const pg = data.paper_global || {};
+        setChk('g-paper-vel-enabled', pg.velocity_enabled);
+        setChk('g-paper-vel-online', pg.velocity_online_mode !== false);
+        setChk('g-paper-piston-dup', pg.allow_piston_duplication);
+        setChk('g-paper-bedrock-break', pg.allow_permanent_block_break);
+        setVal('g-paper-vel-secret', pg.velocity_secret || '');
+
+        const sp = data.spigot || {};
+        setChk('g-spigot-bungee', sp.bungeecord);
+        setChk('g-spigot-restart', sp.restart_on_crash);
+        setVal('g-spigot-timeout', sp.timeout_time != null ? sp.timeout_time : 60);
+        setVal('g-spigot-mob-range', sp.mob_spawn_range != null ? sp.mob_spawn_range : 8);
+        setVal('g-spigot-merge-item', sp.merge_radius_item != null ? sp.merge_radius_item : 2.5);
+        setVal('g-spigot-merge-exp', sp.merge_radius_exp != null ? sp.merge_radius_exp : 3.0);
+        setVal('g-spigot-act-animals', sp.activation_animals != null ? sp.activation_animals : 32);
+        setVal('g-spigot-act-monsters', sp.activation_monsters != null ? sp.activation_monsters : 32);
+      }
+    } catch (e) {
+      console.warn('Error loading guided config:', e);
+    }
+  },
+
+  async saveGuidedConfig() {
+    const st = this._guidedConfigState || {};
+    const btn = document.getElementById('btn-guided-cfg-save');
+    if (btn) btn.disabled = true;
+    try {
+      let payload = {};
+      if (st.is_velocity) {
+        payload = {
+          velocity: {
+            motd: document.getElementById('g-vel-motd')?.value || '',
+            show_max_players: Number(document.getElementById('g-vel-max-players')?.value || 500),
+            forwarding_mode: document.getElementById('g-vel-forwarding')?.value || 'modern',
+            compression_threshold: Number(document.getElementById('g-vel-compression')?.value || 256),
+            online_mode: Boolean(document.getElementById('g-vel-online-mode')?.checked)
+          }
+        };
+      } else {
+        payload = {
+          paper_global: {
+            velocity_enabled: Boolean(document.getElementById('g-paper-vel-enabled')?.checked),
+            velocity_online_mode: Boolean(document.getElementById('g-paper-vel-online')?.checked),
+            allow_piston_duplication: Boolean(document.getElementById('g-paper-piston-dup')?.checked),
+            allow_permanent_block_break: Boolean(document.getElementById('g-paper-bedrock-break')?.checked),
+            velocity_secret: document.getElementById('g-paper-vel-secret')?.value || ''
+          },
+          spigot: {
+            bungeecord: Boolean(document.getElementById('g-spigot-bungee')?.checked),
+            restart_on_crash: Boolean(document.getElementById('g-spigot-restart')?.checked),
+            timeout_time: Number(document.getElementById('g-spigot-timeout')?.value || 60),
+            mob_spawn_range: Number(document.getElementById('g-spigot-mob-range')?.value || 8),
+            merge_radius_item: Number(document.getElementById('g-spigot-merge-item')?.value || 2.5),
+            merge_radius_exp: Number(document.getElementById('g-spigot-merge-exp')?.value || 3.0),
+            activation_animals: Number(document.getElementById('g-spigot-act-animals')?.value || 32),
+            activation_monsters: Number(document.getElementById('g-spigot-act-monsters')?.value || 32)
+          }
+        };
+      }
+      const res = await fetch('/api/server/guided-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      await window.readApiJson(res, 'Error guardando configuración guiada');
+      App.showToast(this._t('guided_cfg_saved_ok', 'Configuración guiada guardada. Reinicia el servidor para aplicar.'), 'success');
+      await this.loadGuidedConfig();
+    } catch (e) {
+      App.showToast(e.message || 'Error', 'danger');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async linkVelocityServers() {
+    const checked = Array.from(document.querySelectorAll('.vel-link-cb:checked'));
+    if (!checked.length) {
+      App.showToast(this._t('vel_wizard_select_one', 'Selecciona al menos un servidor para enlazar.'), 'warning');
+      return;
+    }
+    const backends = checked.map((cb) => {
+      const aliasEl = document.querySelector(`.vel-link-alias[data-inst-id="${CSS.escape(cb.value)}"]`);
+      return { instance_id: cb.value, alias: aliasEl ? aliasEl.value.trim() : '' };
+    });
+    const forwarding_mode = document.getElementById('vel-link-mode')?.value || 'modern';
+    const regenerate_secret = Boolean(document.getElementById('vel-link-regen-secret')?.checked);
+    const btn = document.getElementById('btn-vel-link-submit');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/server/velocity/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backends, forwarding_mode, regenerate_secret })
+      });
+      const data = await window.readApiJson(res, 'Error enlazando Velocity');
+      const count = Array.isArray(data.linked) ? data.linked.length : backends.length;
+      App.showToast(
+        this._tf('vel_wizard_linked_ok', [count], `Velocity enlazado con ${count} servidor(es). Reinicia Velocity y los backends.`),
+        'success'
+      );
+      const regenEl = document.getElementById('vel-link-regen-secret');
+      if (regenEl) regenEl.checked = false;
+      await this.loadGuidedConfig();
+    } catch (e) {
+      App.showToast(e.message || 'Error', 'danger');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 };

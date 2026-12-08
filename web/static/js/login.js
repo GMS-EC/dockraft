@@ -277,6 +277,137 @@ const LoginApp = {
     return window.escapeHtml ? window.escapeHtml(str) : String(str || '');
   },
 
+  showSuccess(message) {
+    const okAlert = document.getElementById('login-success-msg');
+    const errAlert = document.getElementById('login-error-msg');
+    if (errAlert) errAlert.style.display = 'none';
+    if (okAlert) {
+      okAlert.textContent = message;
+      okAlert.style.display = 'block';
+    }
+  },
+
+  openForgotPassword() {
+    const form = document.getElementById('login-form');
+    const mfaStep = document.getElementById('login-2fa-step');
+    const pkBox = document.getElementById('login-passkey-box');
+    const resetStep = document.getElementById('login-reset-step');
+    const reqPane = document.getElementById('login-reset-request-pane');
+    const confPane = document.getElementById('login-reset-confirm-pane');
+    const errAlert = document.getElementById('login-error-msg');
+    const okAlert = document.getElementById('login-success-msg');
+    if (errAlert) errAlert.style.display = 'none';
+    if (okAlert) okAlert.style.display = 'none';
+    if (form) form.style.display = 'none';
+    if (mfaStep) mfaStep.style.display = 'none';
+    if (pkBox) pkBox.style.display = 'none';
+    if (reqPane) reqPane.style.display = 'block';
+    if (confPane) confPane.style.display = 'none';
+    if (resetStep) resetStep.style.display = 'block';
+    const emailEl = document.getElementById('login-reset-email');
+    if (emailEl) emailEl.focus();
+  },
+
+  cancelForgotPassword() {
+    const form = document.getElementById('login-form');
+    const pkBox = document.getElementById('login-passkey-box');
+    const resetStep = document.getElementById('login-reset-step');
+    const errAlert = document.getElementById('login-error-msg');
+    if (errAlert) errAlert.style.display = 'none';
+    if (resetStep) resetStep.style.display = 'none';
+    if (form) form.style.display = 'block';
+    if (pkBox && window.PublicKeyCredential) pkBox.style.display = 'block';
+  },
+
+  async requestPasswordReset() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const email = (document.getElementById('login-reset-email')?.value || '').trim();
+    if (!email || !email.includes('@')) {
+      this.showError(_t('login_reset_err_email', 'Ingresa un correo electrónico válido.'));
+      return;
+    }
+    const btn = document.getElementById('btn-reset-send-code');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429) {
+          const retryAfter = parseInt(res.headers.get('Retry-After') || '600', 10);
+          this.cancelForgotPassword();
+          this.startLockoutCountdown(retryAfter);
+          return;
+        }
+        throw new Error(data.detail || _t('login_reset_err_send', 'No se pudo enviar el código.'));
+      }
+      const reqPane = document.getElementById('login-reset-request-pane');
+      const confPane = document.getElementById('login-reset-confirm-pane');
+      if (reqPane) reqPane.style.display = 'none';
+      if (confPane) confPane.style.display = 'block';
+      this.showSuccess(data.message || _t('login_reset_sent_ok', 'Si el correo está registrado, recibirás un código de verificación.'));
+      const codeEl = document.getElementById('login-reset-code');
+      if (codeEl) codeEl.focus();
+    } catch (e) {
+      this.showError(e.message || _t('login_reset_err_send', 'No se pudo enviar el código.'));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async submitPasswordReset() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const email = (document.getElementById('login-reset-email')?.value || '').trim();
+    const code = (document.getElementById('login-reset-code')?.value || '').trim();
+    const newPassword = document.getElementById('login-reset-new-pwd')?.value || '';
+    const confirmPassword = document.getElementById('login-reset-confirm-pwd')?.value || '';
+    if (!code || code.replace(/\D/g, '').length !== 6) {
+      this.showError(_t('login_reset_err_code', 'Ingresa el código de 6 dígitos recibido por correo.'));
+      return;
+    }
+    if (newPassword.length < 6) {
+      this.showError(_t('login_reset_err_short', 'La nueva contraseña debe tener al menos 6 caracteres.'));
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      this.showError(_t('login_reset_err_mismatch', 'Las contraseñas no coinciden.'));
+      return;
+    }
+    const btn = document.getElementById('btn-reset-confirm');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, code, new_password: newPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429) {
+          const retryAfter = parseInt(res.headers.get('Retry-After') || '600', 10);
+          this.cancelForgotPassword();
+          this.startLockoutCountdown(retryAfter);
+          return;
+        }
+        throw new Error(data.detail || _t('login_reset_err_invalid', 'Código inválido o expirado.'));
+      }
+      ['login-reset-code', 'login-reset-new-pwd', 'login-reset-confirm-pwd'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      this.cancelForgotPassword();
+      this.showSuccess(data.message || _t('login_reset_done_ok', 'Contraseña restablecida correctamente. Ya puedes iniciar sesión.'));
+    } catch (e) {
+      this.showError(e.message || _t('login_reset_err_invalid', 'Código inválido o expirado.'));
+      this.shakeCard();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
   cancel2FA() {
     this.pendingMfaToken = '';
     const form = document.getElementById('login-form');

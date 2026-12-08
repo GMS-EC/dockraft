@@ -895,10 +895,6 @@ const Backups = {
     }
   },
 
-  saveRetentionConfig() {
-    return this.saveBackupConfig();
-  },
-
   formatBytes(bytes) {
     return window.formatBytes ? window.formatBytes(bytes) : `${bytes} B`;
   },

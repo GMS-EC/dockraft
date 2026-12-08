@@ -344,11 +344,6 @@ class DownloadManager:
                 raise ValueError("No server download found in version metadata")
             return {"url": url, "sha1": server_info.get("sha1")}
 
-    async def get_vanilla_download_url(self, version_meta_url: str) -> str:
-        """Fetches the official server.jar URL from Mojang version metadata."""
-        info = await self.get_vanilla_download_info(version_meta_url)
-        return str(info["url"])
-
     async def get_vanilla_latest(self) -> Dict[str, str]:
         """Fetches latest release and snapshot version IDs from Mojang Version Manifest."""
         url = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"

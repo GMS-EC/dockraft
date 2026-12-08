@@ -2,6 +2,8 @@
 const Players = {
   playersList: [],
   bannedList: [],
+  whitelistEnabled: false,
+  whitelistCount: 0,
   filterText: '',
   pollTimer: null,
   pendingAction: null, // { type: 'kick'|'ban', player: string }
@@ -67,6 +69,10 @@ const Players = {
       const data = await res.json();
       this.playersList = data.players || [];
       this.bannedList = data.banned || [];
+      this.whitelistEnabled = Boolean(data.whitelist_enabled);
+      this.whitelistCount = typeof data.whitelist_count === 'number'
+        ? data.whitelist_count
+        : this.playersList.filter(p => p.is_whitelisted).length;
       this.loaded = true;
 
       this.render();
@@ -110,8 +116,61 @@ const Players = {
       }
     }
 
+    this.renderWhitelistBar();
     this.renderLeftTable();
     this.renderRightTable();
+  },
+
+  renderWhitelistBar() {
+    const statusBadge = document.getElementById('players-whitelist-status-badge');
+    const countBadge = document.getElementById('players-whitelist-count-badge');
+    const toggleBtn = document.getElementById('btn-toggle-whitelist');
+    const toggleLabel = document.getElementById('btn-toggle-whitelist-label');
+    const addAllBtn = document.getElementById('btn-whitelist-all');
+    const addAllLabel = document.getElementById('btn-whitelist-all-label');
+
+    if (statusBadge) {
+      statusBadge.textContent = this.whitelistEnabled
+        ? this.tr('t_player_wl_enabled', 'Activa')
+        : this.tr('t_player_wl_disabled', 'Desactivada');
+      statusBadge.style.background = this.whitelistEnabled
+        ? 'rgba(46, 160, 67, 0.2)'
+        : 'rgba(110, 118, 129, 0.2)';
+      statusBadge.style.color = this.whitelistEnabled ? '#3fb950' : '#8b949e';
+    }
+
+    if (countBadge) {
+      countBadge.textContent = this.trf('t_player_wl_count_badge', [this.whitelistCount], `${this.whitelistCount} en whitelist`);
+    }
+
+    if (toggleBtn && toggleLabel) {
+      if (this.whitelistEnabled) {
+        toggleBtn.className = 'btn btn-outline';
+        toggleBtn.style.borderColor = '#d29922';
+        toggleBtn.style.color = '#e3b341';
+        toggleLabel.textContent = this.tr('t_player_wl_btn_disable', 'Desactivar Whitelist');
+      } else {
+        toggleBtn.className = 'btn btn-primary';
+        toggleBtn.style.borderColor = '';
+        toggleBtn.style.color = '';
+        toggleLabel.textContent = this.tr('t_player_wl_btn_enable', 'Activar Whitelist');
+      }
+    }
+
+    if (addAllBtn && addAllLabel) {
+      const pendingCount = this.playersList.filter(p => !p.is_whitelisted && !p.is_banned).length;
+      if (pendingCount === 0) {
+        addAllBtn.disabled = true;
+        addAllBtn.style.opacity = '0.45';
+        addAllBtn.style.cursor = 'not-allowed';
+        addAllLabel.textContent = this.tr('t_player_wl_all_added', 'Todos en whitelist');
+      } else {
+        addAllBtn.disabled = false;
+        addAllBtn.style.opacity = '1';
+        addAllBtn.style.cursor = 'pointer';
+        addAllLabel.textContent = this.trf('t_player_wl_add_all_count', [pendingCount], `Añadir existentes (${pendingCount})`);
+      }
+    }
   },
 
   renderLeftTable() {
@@ -138,6 +197,8 @@ const Players = {
 
       // Player Cell
       const opBadge = p.is_op ? `<span class="badge" style="background: rgba(234, 179, 8, 0.15); border: 1px solid #eab308; color: #fbbf24; font-size: 0.68rem; padding: 1px 6px;">OP</span>` : '';
+      const wlBadgeTitle = this.tr('t_player_wl_badge_title', 'Permitido en la whitelist');
+      const wlBadge = p.is_whitelisted ? `<span class="badge" style="background: rgba(46, 160, 67, 0.16); border: 1px solid #2ea043; color: #3fb950; font-size: 0.68rem; padding: 1px 6px;" title="${wlBadgeTitle}">WL</span>` : '';
       const safeName = this.escapeHtml(p.name);
 
       // Status Cell
@@ -179,6 +240,18 @@ const Players = {
       const kickBtnLabel = this.tr('t_player_btn_kick', 'Expulsar');
       const deopTitle = this.tr('t_player_btn_deop_title', 'Revocar permisos de operador');
       const opTitle = this.tr('t_player_btn_op_title', 'Hacer Operador del servidor');
+      const wlAddTitle = this.tr('t_player_btn_wl_add_title', 'Añadir a la whitelist');
+      const wlRemoveTitle = this.tr('t_player_btn_wl_remove_title', 'Quitar de la whitelist');
+      const wlAddLabel = this.tr('t_player_btn_wl_add', '+ WL');
+      const wlRemoveLabel = this.tr('t_player_btn_wl_remove', '✓ WL');
+
+      const wlDisabled = (p.is_banned && !p.is_whitelisted) ? 'opacity: 0.45; cursor: not-allowed;' : '';
+      const wlAttr = (p.is_banned && !p.is_whitelisted)
+        ? 'disabled'
+        : `data-action="${p.is_whitelisted ? 'wl-remove' : 'wl-add'}"`;
+      const wlBtn = p.is_whitelisted
+        ? `<button class="btn btn-outline" style="padding: 4px 8px; font-size: 0.74rem; min-height: 26px; border-color: #2ea043; background: rgba(46, 160, 67, 0.14); color: #3fb950; font-weight: 600;" ${wlAttr} title="${wlRemoveTitle}">${wlRemoveLabel}</button>`
+        : `<button class="btn btn-outline" style="padding: 4px 8px; font-size: 0.74rem; min-height: 26px; border-color: #30363d; color: #8b949e; ${wlDisabled}" ${wlAttr} title="${wlAddTitle}">${wlAddLabel}</button>`;
 
       const opBtn = p.is_op
         ? `<button class="btn btn-outline" style="padding: 4px 8px; font-size: 0.74rem; min-height: 26px; border-color: #eab308; color: #fbbf24;" data-action="deop" title="${deopTitle}">De-OP</button>`
@@ -186,20 +259,22 @@ const Players = {
 
       tr.innerHTML = `
         <td style="padding: 10px 12px;">
-          <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <div style="width: 26px; height: 26px; border-radius: 4px; background: #21262d; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; border: 1px solid #30363d;">
               <img src="https://mc-heads.net/avatar/${safeName}/24" alt="${safeName}" width="24" height="24" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';" style="image-rendering: pixelated;">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8b949e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             </div>
             <span style="font-family: var(--font-mono); font-weight: 600; color: #c9d1d9; font-size: 0.88rem;">${safeName}</span>
             ${opBadge}
+            ${wlBadge}
           </div>
         </td>
         <td style="padding: 10px 12px;">
           ${statusHtml}
         </td>
         <td style="padding: 10px 12px; text-align: right;">
-          <div style="display: inline-flex; gap: 6px; align-items: center;">
+          <div style="display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
+            ${wlBtn}
             <button class="btn btn-danger" style="padding: 4px 10px; font-size: 0.78rem; min-height: 28px;" data-action="ban" title="${banBtnTitle}">${banBtnLabel}</button>
             <button class="btn btn-outline" style="padding: 4px 10px; font-size: 0.78rem; min-height: 28px; border-color: #da3633; color: #f85149; ${kickDisabled}" ${kickAttr} title="${kickBtnTitle}">${kickBtnLabel}</button>
             ${opBtn}
@@ -216,6 +291,8 @@ const Players = {
           else if (act === 'kick') this.promptKick(playerName);
           else if (act === 'op') this.setOp(playerName, true);
           else if (act === 'deop') this.setOp(playerName, false);
+          else if (act === 'wl-add') this.togglePlayerWhitelist(playerName, true);
+          else if (act === 'wl-remove') this.togglePlayerWhitelist(playerName, false);
         });
       });
       tbody.appendChild(tr);
@@ -546,7 +623,8 @@ const Players = {
       });
       const data = await window.readApiJson(res, fallbackMsg);
       if (typeof App !== 'undefined' && App.showToast && data && data.message) {
-        App.showToast(data.message, 'success');
+        const toastType = data.status === 'warning' ? 'warning' : (data.status === 'info' ? 'info' : 'success');
+        App.showToast(data.message, toastType);
       }
       await this.fetchPlayers();
       return true;
@@ -624,10 +702,51 @@ const Players = {
     );
   },
 
+  async toggleWhitelist() {
+    const nextState = !this.whitelistEnabled;
+    return this._postAction(
+      '/api/players/whitelist/toggle',
+      { enabled: nextState },
+      this.tr('t_player_err_wl_toggle', 'Error al cambiar el estado de la whitelist')
+    );
+  },
+
+  async togglePlayerWhitelist(player, add) {
+    const endpoint = add ? '/api/players/whitelist/add' : '/api/players/whitelist/remove';
+    return this._postAction(
+      endpoint,
+      { player },
+      this.tr('t_player_err_wl_player', 'Error al actualizar la whitelist del jugador')
+    );
+  },
+
+  async whitelistAllPlayers() {
+    const pendingCount = this.playersList.filter(p => !p.is_whitelisted && !p.is_banned).length;
+    if (pendingCount === 0) return false;
+    const ok = await App.confirm({
+      title: this.tr('t_player_wl_add_all_confirm_title', 'Añadir jugadores a la Whitelist'),
+      message: this.trf(
+        't_player_wl_add_all_confirm_msg',
+        [pendingCount],
+        `¿Deseas añadir a los ${pendingCount} jugador(es) existentes a la whitelist?`
+      ),
+      confirmText: this.tr('t_player_wl_add_all_confirm_btn', 'Añadir a Whitelist'),
+      type: 'info'
+    });
+    if (!ok) return false;
+    return this._postAction(
+      '/api/players/whitelist/add-all',
+      { only_online: false },
+      this.tr('t_player_err_wl_all', 'Error al añadir jugadores a la whitelist')
+    );
+  },
+
   openAddModal() {
     const modal = document.getElementById('modal-add-player');
     const input = document.getElementById('add-player-name');
+    const wlCheck = document.getElementById('add-player-whitelist');
     if (input) input.value = '';
+    if (wlCheck) wlCheck.checked = Boolean(this.whitelistEnabled);
     if (modal) modal.classList.add('open');
     if (input) setTimeout(() => input.focus(), 50);
   },
@@ -639,12 +758,13 @@ const Players = {
 
   async submitAddPlayer() {
     const input = document.getElementById('add-player-name');
+    const wlCheck = document.getElementById('add-player-whitelist');
     const player = input ? input.value.trim() : '';
     if (!player) return;
 
     const ok = await this._postAction(
       '/api/players/add',
-      { player },
+      { player, whitelist: Boolean(wlCheck && wlCheck.checked) },
       this.tr('t_player_err_add', 'Error al añadir jugador')
     );
     if (ok) this.closeAddModal();

@@ -510,10 +510,6 @@ class BackupManager:
                     pass
         return deleted
 
-    def prune_auto_backups(self, max_count: int = 5) -> int:
-        """Backward-compatible alias that enforces global backup retention."""
-        return self.prune_backups(max_count=max_count)
-
     # --- Backup Policies ---
     @staticmethod
     def _clamp_delay(val: Any) -> int:

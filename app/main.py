@@ -30,7 +30,6 @@ from app.core.network_monitor import network_monitor
 from app.core.security import (
     decode_session_token,
     get_token_from_request,
-    verify_session_token,
     resolve_active_ws_token,
     get_current_user,
     login_limiter,
@@ -100,6 +99,8 @@ def _required_permissions_for_request(path: str, method: str) -> Optional[Tuple[
         return ("console", "settings")
     if (
         path.startswith("/api/server/properties")
+        or path.startswith("/api/server/guided-config")
+        or path.startswith("/api/server/velocity/")
         or path.startswith("/api/webhooks")
         or path == "/api/metrics/reset"
         or (path == "/api/config" and method != "GET")
@@ -331,7 +332,7 @@ from app.routers import (
     plugins as plugins_router,
     admin as admin_router,
 )
-from app.routers.installer import get_update_info, get_version_changelog_info
+from app.routers.installer import get_update_info
 from app.routers.auth import clear_session_cookies as _clear_session_cookies
 
 app.include_router(auth_router.router)

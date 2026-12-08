@@ -714,3 +714,165 @@ async def remove_server_member(target_user_id: int, user: Dict[str, Any] = Depen
         raise HTTPException(status_code=404, detail="Sub-usuario no encontrado en esta instancia.")
     return {"status": "deleted", "user_id": int(target_user_id)}
 
+
+# --- Guided Config Editor (velocity.toml / paper-global.yml / spigot.yml) & Velocity Link Wizard ---
+class GuidedConfigUpdateRequest(BaseModel):
+    velocity: Optional[Dict[str, Any]] = None
+    paper_global: Optional[Dict[str, Any]] = None
+    spigot: Optional[Dict[str, Any]] = None
+
+
+class VelocityBackendTarget(BaseModel):
+    instance_id: str = Field(min_length=1, max_length=64)
+    alias: str = Field(default="", max_length=32)
+
+
+class VelocityLinkRequest(BaseModel):
+    backends: List[VelocityBackendTarget] = Field(default_factory=list)
+    forwarding_mode: str = Field(default="modern", max_length=16)
+    regenerate_secret: bool = False
+
+
+@router.get("/api/server/guided-config")
+async def get_guided_config(user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Returns guided config state (velocity.toml, paper-global.yml, spigot.yml) and linkable Hub backends."""
+    from app.core.proxy_config import (
+        read_paper_global_config,
+        read_spigot_config,
+        read_velocity_config,
+        sanitize_server_alias,
+    )
+
+    inst_id = get_current_instance_id()
+    cfg = settings.runtime_config
+    server_type = str(cfg.get("server_type") or "").strip().lower()
+    data_dir = Path(settings.data_dir)
+
+    is_velocity = server_type == "velocity" or (data_dir / "velocity.toml").is_file()
+    payload: Dict[str, Any] = {
+        "instance_id": inst_id,
+        "server_type": server_type,
+        "is_velocity": is_velocity,
+        "velocity": read_velocity_config(data_dir) if is_velocity else None,
+        "paper_global": None if is_velocity else read_paper_global_config(data_dir),
+        "spigot": None if is_velocity else read_spigot_config(data_dir),
+        "linkable_instances": [],
+    }
+
+    if is_velocity:
+        accessible = (
+            db.list_instances()
+            if user.get("role") == "admin"
+            else db.list_instances_for_user(int(user["id"]))
+        )
+        linkable: List[Dict[str, Any]] = []
+        for row in accessible:
+            if row["id"] == inst_id:
+                continue
+            # Only include instances where user is admin/owner or has settings permission
+            if user.get("role") != "admin" and row.get("access_role") == "member":
+                if "settings" not in (row.get("permissions") or []):
+                    continue
+            rcfg = row.get("runtime_config") or {}
+            stype = str(rcfg.get("server_type") or "").strip().lower()
+            if stype in ("velocity", "bedrock"):
+                continue
+            linkable.append(
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "alias": sanitize_server_alias(row["name"], row["id"]),
+                    "mc_port": int(row.get("mc_port") or 25565),
+                    "server_type": stype or "java",
+                }
+            )
+        payload["linkable_instances"] = linkable
+
+    return payload
+
+
+@router.put("/api/server/guided-config")
+async def save_guided_config(req: GuidedConfigUpdateRequest, user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Saves guided config changes to velocity.toml, config/paper-global.yml, or spigot.yml."""
+    from app.core.proxy_config import (
+        save_paper_global_config,
+        save_spigot_config,
+        save_velocity_config,
+    )
+
+    data_dir = Path(settings.data_dir)
+    mc_port = int(settings.get_configured_mc_port() or 25577)
+    result: Dict[str, Any] = {"status": "saved"}
+    try:
+        if req.velocity is not None:
+            result["velocity"] = save_velocity_config(data_dir, req.velocity, mc_port=mc_port)
+        if req.paper_global is not None:
+            result["paper_global"] = save_paper_global_config(data_dir, req.paper_global)
+        if req.spigot is not None:
+            result["spigot"] = save_spigot_config(data_dir, req.spigot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result
+
+
+@router.post("/api/server/velocity/link")
+async def link_velocity_servers(req: VelocityLinkRequest, user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Links the active Velocity proxy to selected Hub backend servers in one click."""
+    from app.core.proxy_config import link_velocity_to_backends
+
+    inst_id = get_current_instance_id()
+    cfg = settings.runtime_config
+    server_type = str(cfg.get("server_type") or "").strip().lower()
+    vdir = Path(settings.data_dir)
+    if server_type != "velocity" and not (vdir / "velocity.toml").is_file():
+        raise HTTPException(status_code=400, detail="Esta instancia no es un proxy Velocity.")
+    if not req.backends:
+        raise HTTPException(status_code=400, detail="Selecciona al menos un servidor destino para enlazar.")
+
+    resolved_backends: List[Dict[str, Any]] = []
+    for target in req.backends:
+        if target.instance_id == inst_id:
+            raise HTTPException(status_code=400, detail="No puedes enlazar Velocity consigo mismo.")
+        row = db.get_instance(target.instance_id)
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Instancia '{target.instance_id}' no encontrada.")
+        if user.get("role") != "admin":
+            mem = db.get_instance_membership(target.instance_id, int(user["id"]))
+            if not mem or (mem.get("role") == "member" and "settings" not in (mem.get("permissions") or [])):
+                raise HTTPException(status_code=403, detail=f"Sin permisos de configuración sobre '{row['name']}'.")
+        resolved_backends.append(
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "alias": target.alias.strip() or row["name"],
+                "mc_port": int(row.get("mc_port") or 25565),
+                "data_dir": row["data_dir"],
+            }
+        )
+
+    try:
+        summary = link_velocity_to_backends(
+            vdir,
+            resolved_backends,
+            velocity_port=int(settings.get_configured_mc_port() or 25577),
+            forwarding_mode=req.forwarding_mode,
+            regenerate_secret=req.regenerate_secret,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
+        from app.core.activity_manager import activity_manager
+        aliases = ", ".join(item["alias"] for item in summary["linked"])
+        activity_manager.log(
+            category="config",
+            action="Velocity enlazado",
+            details=f"Modo {summary['forwarding_mode']}: {aliases}",
+            user=str(user.get("username", "admin")),
+            status="success",
+        )
+    except Exception:
+        pass
+    return {"status": "linked", **summary}
+
+
