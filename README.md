@@ -46,7 +46,7 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
 
 **Dockraft sigue una arquitectura Hub Multi-Instancia (1 contenedor → múltiples servidores):** administras uno o varios servidores Java y Bedrock aislados desde un único contenedor ligero sin servicios externos pesados.
 
-- **SQLite embebido (modo WAL)**: Toda la configuración, usuarios, instancias, planes, pagos, tareas, logs de actividad, webhooks y registros de envío viven en un único archivo local (`.dockraft_state/dockraft.db`) con respaldo descargable en 1 clic desde el Hub.
+- **SQLite embebido (modo WAL)**: Toda la configuración, usuarios, instancias, planes, pagos, tareas, logs de actividad, webhooks y registros de envío viven en un único archivo local (`/server_data/.dockraft_state/dockraft.db`) con respaldo descargable en 1 clic desde el Hub.
 - **Multi-Instancia por defecto + Multi-Usuario opcional (`MULTI_USER=true`)**: Administra tus propios servidores desde el Hub o habilita cuentas de clientes (`client`) con cuotas de RAM, CPU, disco, backups, planes, ciclo de facturación y URL única por servidor.
 - **Monitor General y Telemetría de Red en Vivo**: Supervisa CPU, RAM, jugadores activos y tráfico de red (**bajada/subida en tiempo real `KB/s`, `MB/s`, `Mbps`**) de todo el host y de cada instancia en una gráfica unificada, además de asignar manualmente la IP de Playit.gg (en el host) o dominio por servidor.
 - **Consumo mínimo**: El panel corre en un único proceso asíncrono FastAPI/Uvicorn consumiendo **~50–80 MB de RAM** y **~0 % de CPU en reposo**.
@@ -94,7 +94,7 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
 
 #### Modo Personal / Amigos (`MULTI_USER=false`, por defecto)
 1. Inicia sesión con tu usuario `admin` y entra al **Hub de Servidores**.
-2. Usa la instancia `default` o pulsa **+ Nueva Instancia** para crear servidores adicionales (cada uno recibe un puerto libre del rango expuesto y su propia carpeta en `/server_instances/<id>`).
+2. Pulsa **+ Crear Servidor** desde el Hub para añadir cada servidor (recibe un puerto libre del rango expuesto, su propia carpeta en `/server_data/instances/<id>/data` y respaldos en `/server_backups/<id>`).
 3. Si usas **Playit.gg** o un dominio propio, ejecútalo en el servidor host y pega la IP/dominio público en el campo de dirección de cada instancia para que aparezca con botón de copia rápida.
 
 #### Modo Hosting / Clientes (`MULTI_USER=true`)
@@ -219,6 +219,8 @@ docker run -d \
 
 | Variable                  |  Valor por Defecto  | Descripción                                                                                                                       |
 | :------------------------ | :-----------------: | :-------------------------------------------------------------------------------------------------------------------------------- |
+| `DATA_DIR`                |      `./data`       | Carpeta en tu host montada como volumen principal (`/server_data`, contiene `.dockraft_state/` e `instances/<id>/`).              |
+| `BACKUPS_DIR`             |     `./backups`     | Carpeta en tu host montada como volumen de respaldos (`/server_backups`, organizados por servidor `<id>/`).                       |
 | `ADMIN_USER`              |       `admin`       | Usuario administrador principal.                                                                                                  |
 | `ADMIN_PASSWORD`          |     _(efímera)_     | Contraseña del panel (si queda vacía se genera una aleatoria en logs).                                                            |
 | `SECRET_KEY`              |     _(efímera)_     | Clave para firmar sesiones HMAC y cifrar secretos en SQLite; fíjala en `.env` para conservar sesiones, 2FA y SMTP/Telegram.       |
@@ -268,7 +270,7 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
 
 **Dockraft uses a Multi-Instance Hub architecture (1 container → multiple servers):** run one or many isolated Java and Bedrock servers inside a single lightweight container with zero external services.
 
-- **Embedded SQLite (WAL mode)**: Settings, users, server instances, plans, payments, scheduled tasks, logs, webhooks, and notification history live in `.dockraft_state/dockraft.db` with 1-click downloadable DB backups from the Hub.
+- **Embedded SQLite (WAL mode)**: Settings, users, server instances, plans, payments, scheduled tasks, logs, webhooks, and notification history live in `/server_data/.dockraft_state/dockraft.db` with 1-click downloadable DB backups from the Hub.
 - **Multi-Instance by default + Optional Multi-User (`MULTI_USER=true`)**: Manage all servers from the Hub under `admin`, or enable `client` accounts with RAM/CPU/disk/backup quotas, plans, billing lifecycle automation, and unique per-server URLs.
 - **Unified Hub Monitor & Live Network Telemetry**: Track host & per-server CPU, RAM, active players, and live **RX/TX throughput (`KB/s`, `MB/s`, `Mbps`)** on one chart, and assign Playit.gg host addresses or custom domains per instance.
 - **Minimal footprint**: Runs in a single async FastAPI/Uvicorn process using **~50–80 MB RAM** and **~0% CPU at idle**.
@@ -310,7 +312,7 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
 
 #### Personal / Friends Mode (`MULTI_USER=false`, default)
 1. Sign in as `admin` to open the **Servers Hub**.
-2. Use the `default` instance or click **+ New Instance** to add more servers (each gets an available port from the exposed range and its own directory under `/server_instances/<id>`).
+2. Click **+ Create Server** in the Hub to provision each server (each gets an available port from the exposed range, its own folder under `/server_data/instances/<id>/data`, and backups under `/server_backups/<id>`).
 3. If using **Playit.gg** on the host or a custom domain, set each server's public address in the Hub for 1-click copying.
 
 #### Hosting / Client Mode (`MULTI_USER=true`)
@@ -401,6 +403,8 @@ docker run -d \
 
 | Variable                  |    Default Value    | Description                                                                                                                   |
 | :------------------------ | :-----------------: | :---------------------------------------------------------------------------------------------------------------------------- |
+| `DATA_DIR`                |      `./data`       | Host directory mounted as the main volume (`/server_data`, storing `.dockraft_state/` and `instances/<id>/`).                 |
+| `BACKUPS_DIR`             |     `./backups`     | Host directory mounted as the backups volume (`/server_backups`, organized per server `<id>/`).                               |
 | `ADMIN_USER`              |       `admin`       | Primary administrator username.                                                                                               |
 | `ADMIN_PASSWORD`          |    _(ephemeral)_    | Web panel password (a random password is printed to startup logs if left empty).                                              |
 | `SECRET_KEY`              |    _(ephemeral)_    | Key for HMAC session signing and encrypting secrets in SQLite; set it in `.env` to keep sessions, 2FA, and SMTP/Telegram.     |
