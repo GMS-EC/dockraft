@@ -202,7 +202,10 @@ def _format_instance_summary(row: Dict[str, Any]) -> Dict[str, Any]:
         "owner_id": row["owner_id"],
         "owner_username": row.get("owner_username") or "",
         "mc_port": int(row.get("mc_port", 25565)),
+        "server_edition": (row.get("server_edition") or "java").strip().lower() or "java",
+        "bedrock_port": int(row["bedrock_port"]) if row.get("bedrock_port") else None,
         "display_address": row.get("display_address", "") or "",
+        "bedrock_display_address": row.get("bedrock_display_address", "") or "",
         "web_url": row.get("web_url", "") or "",
         "max_ram_mb": int(row.get("max_ram_mb", 2048)),
         "max_cpu_cores": int(row.get("max_cpu_cores", 2)),
@@ -276,12 +279,18 @@ class ResendWelcomeRequest(BaseModel):
     temporary_password: Optional[str] = Field(default=None, min_length=6, max_length=128)
 
 
+_SERVER_EDITIONS = {"java", "bedrock", "geyser"}
+
+
 class CreateInstanceRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     id: Optional[str] = None
     owner_id: Optional[int] = None
+    server_edition: Optional[str] = None
     mc_port: Optional[int] = Field(default=None, ge=1024, le=65535)
+    bedrock_port: Optional[int] = Field(default=None, ge=1024, le=65535)
     display_address: str = ""
+    bedrock_display_address: str = ""
     web_url: str = ""
     max_ram_mb: int = Field(default=2048, ge=512, le=262144)
     max_cpu_cores: int = Field(default=2, ge=1, le=128)
@@ -306,8 +315,11 @@ class CreateInstanceRequest(BaseModel):
 class UpdateInstanceRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     owner_id: Optional[int] = None
+    server_edition: Optional[str] = None
     mc_port: Optional[int] = Field(default=None, ge=1024, le=65535)
+    bedrock_port: Optional[int] = Field(default=None, ge=1024, le=65535)
     display_address: Optional[str] = None
+    bedrock_display_address: Optional[str] = None
     web_url: Optional[str] = None
     max_ram_mb: Optional[int] = Field(default=None, ge=512, le=262144)
     max_cpu_cores: Optional[int] = Field(default=None, ge=1, le=128)
@@ -327,6 +339,7 @@ class UpdateInstanceRequest(BaseModel):
 class PlanRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     description: str = ""
+    server_edition: str = "java"
     max_ram_mb: int = Field(default=2048, ge=512, le=262144)
     max_cpu_cores: int = Field(default=2, ge=1, le=128)
     max_disk_gb: float = Field(default=10.0, ge=0.0, le=10000.0)
@@ -341,6 +354,7 @@ class PlanRequest(BaseModel):
 class PlanUpdateRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     description: Optional[str] = None
+    server_edition: Optional[str] = None
     max_ram_mb: Optional[int] = Field(default=None, ge=512, le=262144)
     max_cpu_cores: Optional[int] = Field(default=None, ge=1, le=128)
     max_disk_gb: Optional[float] = Field(default=None, ge=0.0, le=10000.0)
@@ -461,6 +475,71 @@ def _validate_panel_resource_budget(
             )
 
 
+def _collect_used_ports(
+    instances: List[Dict[str, Any]], exclude_id: str = ""
+) -> Dict[int, Dict[str, str]]:
+    """Maps every occupied port (primary mc_port + secondary bedrock_port) to its owning instance."""
+    used: Dict[int, Dict[str, str]] = {}
+    for inst in instances:
+        iid = str(inst.get("id", ""))
+        if exclude_id and iid == exclude_id:
+            continue
+        owner_info = {"id": iid, "name": str(inst.get("name") or iid)}
+        if inst.get("mc_port"):
+            used[int(inst["mc_port"])] = owner_info
+        if inst.get("bedrock_port"):
+            used[int(inst["bedrock_port"])] = owner_info
+    return used
+
+
+def _pick_free_port(pool: List[int], used: Dict[int, Any], *, step: int = 1, fallback_start: int = 25565) -> int:
+    """Returns the first free port from pool (checking port+1 when step=2), or falls back."""
+    for p in pool:
+        if p in used:
+            continue
+        if step == 2 and (p + 1) in used:
+            continue
+        return p
+    cand = (max(pool) + step) if pool else fallback_start
+    while (cand in used or (step == 2 and (cand + 1) in used)) and cand < 65535:
+        cand += step
+    return cand
+
+
+def _build_port_pool(instances: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Builds Java/Bedrock port pool availability from MC_JAVA_PORTS / MC_BEDROCK_PORTS."""
+    used_by_port = _collect_used_ports(instances)
+
+    java_entries = []
+    for p in settings.get_java_port_pool():
+        owner = used_by_port.get(p)
+        java_entries.append({
+            "port": p,
+            "in_use": owner is not None,
+            "used_by_id": owner["id"] if owner else None,
+            "used_by_name": owner["name"] if owner else None,
+        })
+
+    bedrock_entries = []
+    for p in settings.get_bedrock_port_pool():
+        v6 = p + 1
+        owner = used_by_port.get(p) or used_by_port.get(v6)
+        bedrock_entries.append({
+            "port": p,
+            "ipv6_port": v6,
+            "in_use": owner is not None,
+            "used_by_id": owner["id"] if owner else None,
+            "used_by_name": owner["name"] if owner else None,
+        })
+
+    return {
+        "java_spec": settings.mc_java_ports_spec,
+        "bedrock_spec": settings.mc_bedrock_ports_spec,
+        "java": java_entries,
+        "bedrock": bedrock_entries,
+    }
+
+
 @router.get("/api/admin/overview")
 async def admin_overview(admin: Dict[str, Any] = Depends(require_admin)):
     mem = psutil.virtual_memory()
@@ -527,6 +606,7 @@ async def admin_overview(admin: Dict[str, Any] = Depends(require_admin)):
         "active_users": sum(1 for u in users if u.get("is_active")),
         "multi_user": settings.multi_user,
         "network": network_monitor.get_app_snapshot(),
+        "port_pool": _build_port_pool(instances),
     }
 
 
@@ -733,7 +813,11 @@ async def admin_delete_user(user_id: int, admin: Dict[str, Any] = Depends(requir
 # --- Admin Instances CRUD ---
 @router.get("/api/admin/instances")
 async def admin_list_instances(admin: Dict[str, Any] = Depends(require_admin)):
-    return {"instances": [_format_instance_summary(r) for r in db.list_instances()]}
+    rows = db.list_instances()
+    return {
+        "instances": [_format_instance_summary(r) for r in rows],
+        "port_pool": _build_port_pool(rows),
+    }
 
 
 @router.post("/api/admin/instances", status_code=status.HTTP_201_CREATED)
@@ -781,20 +865,10 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
         if not owner:
             raise HTTPException(status_code=404, detail="Usuario propietario no encontrado.")
 
-    existing_by_port = {int(i["mc_port"]): i for i in db.list_instances() if i.get("mc_port")}
-    if req.mc_port is not None:
-        if req.mc_port in existing_by_port:
-            other = existing_by_port[req.mc_port]
-            raise HTTPException(status_code=409, detail=f"El puerto {req.mc_port} ya está en uso por '{other['name']}'.")
-        mc_port = req.mc_port
-    else:
-        mc_port = 25565
-        while mc_port in existing_by_port and mc_port < 65535:
-            mc_port += 1
-
     plan_id = (req.plan_id or "").strip()
     plan_name = (req.plan_name or "").strip()
     plan_currency = ""
+    plan_edition = ""
     if plan_id:
         plan = db.get_plan(plan_id)
         if not plan:
@@ -802,6 +876,37 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
         if not plan_name:
             plan_name = plan.get("name", "")
         plan_currency = (plan.get("currency") or "").strip().upper()
+        plan_edition = (plan.get("server_edition") or "").strip().lower()
+
+    server_edition = (req.server_edition or plan_edition or "java").strip().lower()
+    if server_edition not in _SERVER_EDITIONS:
+        raise HTTPException(status_code=400, detail="Edición de servidor inválida (java, bedrock, geyser).")
+
+    existing_by_port = _collect_used_ports(db.list_instances())
+    if req.mc_port is not None:
+        if req.mc_port in existing_by_port:
+            other = existing_by_port[req.mc_port]
+            raise HTTPException(status_code=409, detail=f"El puerto {req.mc_port} ya está en uso por '{other['name']}'.")
+        mc_port = req.mc_port
+    else:
+        if server_edition == "bedrock":
+            mc_port = _pick_free_port(settings.get_bedrock_port_pool(), existing_by_port, step=2, fallback_start=19132)
+        else:
+            mc_port = _pick_free_port(settings.get_java_port_pool(), existing_by_port, step=1, fallback_start=25565)
+
+    bedrock_port: Optional[int] = None
+    if server_edition == "geyser":
+        used_with_primary = dict(existing_by_port)
+        used_with_primary[mc_port] = {"id": inst_id, "name": req.name.strip()}
+        if req.bedrock_port is not None:
+            if req.bedrock_port == mc_port:
+                raise HTTPException(status_code=400, detail="El puerto UDP de Bedrock/Geyser no puede coincidir con el puerto TCP de Java.")
+            if req.bedrock_port in existing_by_port:
+                other = existing_by_port[req.bedrock_port]
+                raise HTTPException(status_code=409, detail=f"El puerto UDP {req.bedrock_port} ya está en uso por '{other['name']}'.")
+            bedrock_port = req.bedrock_port
+        else:
+            bedrock_port = _pick_free_port(settings.get_bedrock_port_pool(), used_with_primary, step=2, fallback_start=19132)
 
     billing_type = (req.billing_type or "recurring").strip() or "recurring"
     if billing_type not in _BILLING_TYPES:
@@ -871,7 +976,10 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
         data_dir=str(data_dir),
         backups_dir=str(backups_dir),
         mc_port=mc_port,
+        server_edition=server_edition,
+        bedrock_port=bedrock_port,
         display_address=req.display_address.strip(),
+        bedrock_display_address=req.bedrock_display_address.strip() if server_edition == "geyser" else "",
         web_url=req.web_url.strip(),
         max_ram_mb=req.max_ram_mb,
         max_cpu_cores=req.max_cpu_cores,
@@ -940,6 +1048,11 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
                     severity="warning",
                 )
 
+    port_summary = created.get("display_address") or f":{created.get('mc_port', 25565)}"
+    if created.get("bedrock_display_address"):
+        port_summary = f"{port_summary} · Bedrock: {created['bedrock_display_address']}"
+    elif created.get("bedrock_port"):
+        port_summary = f"{port_summary} · UDP :{created['bedrock_port']}"
     await admin_notifications.notify_admin_telegram(
         "renewals",
         "🆕 Servidor Creado",
@@ -948,7 +1061,7 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
             {"name": "Servidor", "value": created["name"]},
             {"name": "Cliente", "value": (owner.get("full_name") or owner.get("username")) if owner else str(owner_id)},
             {"name": "Plan", "value": created.get("plan_name") or "Personalizado"},
-            {"name": "Puerto / Conexión", "value": created.get("display_address") or f":{created.get('mc_port', 25565)}"},
+            {"name": "Puerto / Conexión", "value": port_summary},
             {"name": "Vencimiento", "value": created.get("next_billing_date") or "Sin vencimiento"},
         ],
         severity="success",
@@ -983,13 +1096,44 @@ async def admin_update_instance(
         if not db.get_user_by_id(req.owner_id):
             raise HTTPException(status_code=404, detail="Usuario propietario no encontrado.")
         updates["owner_id"] = req.owner_id
+    all_instances = db.list_instances()
+    others_by_port = _collect_used_ports(all_instances, exclude_id=instance_id)
+
+    target_edition = (existing.get("server_edition") or "java").strip().lower()
+    if req.server_edition is not None:
+        ed = req.server_edition.strip().lower()
+        if ed not in _SERVER_EDITIONS:
+            raise HTTPException(status_code=400, detail="Edición de servidor inválida (java, bedrock, geyser).")
+        target_edition = ed
+        updates["server_edition"] = ed
+
+    effective_mc_port = int(existing.get("mc_port", 25565))
     if req.mc_port is not None:
-        for other in db.list_instances():
-            if other["id"] != instance_id and int(other.get("mc_port", 0)) == req.mc_port:
-                raise HTTPException(status_code=409, detail=f"El puerto {req.mc_port} ya está en uso por '{other['name']}'.")
+        if req.mc_port in others_by_port:
+            other = others_by_port[req.mc_port]
+            raise HTTPException(status_code=409, detail=f"El puerto {req.mc_port} ya está en uso por '{other['name']}'.")
         updates["mc_port"] = req.mc_port
+        effective_mc_port = req.mc_port
+
+    if target_edition == "geyser":
+        if req.bedrock_port is not None:
+            if req.bedrock_port == effective_mc_port:
+                raise HTTPException(status_code=400, detail="El puerto UDP de Bedrock/Geyser no puede coincidir con el puerto TCP de Java.")
+            if req.bedrock_port in others_by_port:
+                other = others_by_port[req.bedrock_port]
+                raise HTTPException(status_code=409, detail=f"El puerto UDP {req.bedrock_port} ya está en uso por '{other['name']}'.")
+            updates["bedrock_port"] = req.bedrock_port
+        elif not existing.get("bedrock_port"):
+            used_with_primary = dict(others_by_port)
+            used_with_primary[effective_mc_port] = {"id": instance_id, "name": existing.get("name", instance_id)}
+            updates["bedrock_port"] = _pick_free_port(settings.get_bedrock_port_pool(), used_with_primary, step=2, fallback_start=19132)
+    elif req.server_edition is not None or req.bedrock_port is not None:
+        updates["bedrock_port"] = None
+        updates["bedrock_display_address"] = ""
     if req.display_address is not None:
         updates["display_address"] = req.display_address.strip()
+    if req.bedrock_display_address is not None:
+        updates["bedrock_display_address"] = req.bedrock_display_address.strip() if target_edition == "geyser" else ""
     if req.web_url is not None:
         updates["web_url"] = req.web_url.strip()
     if req.max_ram_mb is not None:
@@ -1178,6 +1322,9 @@ async def admin_create_plan(req: PlanRequest, admin: Dict[str, Any] = Depends(re
     _ensure_multi_user_enabled()
     if req.billing_type not in _BILLING_TYPES:
         raise HTTPException(status_code=400, detail="Tipo de cobro inválido (free, one_time, recurring).")
+    plan_edition = (req.server_edition or "java").strip().lower()
+    if plan_edition not in _SERVER_EDITIONS:
+        raise HTTPException(status_code=400, detail="Edición de servidor inválida (java, bedrock, geyser).")
     _validate_user_profile_fields(billing_cycle=req.billing_cycle, billing_amount=req.price)
     base_id = _slugify_id(req.name)
     plan_id = base_id
@@ -1189,6 +1336,7 @@ async def admin_create_plan(req: PlanRequest, admin: Dict[str, Any] = Depends(re
         plan_id=plan_id,
         name=req.name.strip(),
         description=req.description.strip(),
+        server_edition=plan_edition,
         max_ram_mb=req.max_ram_mb,
         max_cpu_cores=req.max_cpu_cores,
         max_disk_gb=req.max_disk_gb,
@@ -1210,10 +1358,12 @@ async def admin_update_plan(plan_id: str, req: PlanUpdateRequest, admin: Dict[st
         raise HTTPException(status_code=404, detail="Plan no encontrado.")
     if req.billing_type is not None and req.billing_type not in _BILLING_TYPES:
         raise HTTPException(status_code=400, detail="Tipo de cobro inválido (free, one_time, recurring).")
+    if req.server_edition is not None and req.server_edition.strip().lower() not in _SERVER_EDITIONS:
+        raise HTTPException(status_code=400, detail="Edición de servidor inválida (java, bedrock, geyser).")
     _validate_user_profile_fields(billing_cycle=req.billing_cycle, billing_amount=req.price)
     updates: Dict[str, Any] = {}
     for field in (
-        "name", "description", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
+        "name", "description", "server_edition", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
         "max_backups", "billing_type", "billing_cycle", "price", "currency", "is_active",
     ):
         val = getattr(req, field)

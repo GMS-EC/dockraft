@@ -29,12 +29,14 @@ Documento vivo con el estado del desarrollo, pendientes de validación/lanzamien
   - TOTP RFC 6238 con QR SVG offline (`segno`) y 8 códigos de recuperación; Passkeys (`webauthn`) con botón estilo GitHub en `/login`; edición de perfil propio (`PUT /api/auth/me`); historial y cierre individual de sesiones (`user_sessions`); plantillas HTML dedicadas (`security_alert.html`, `password_reset_code.html`) y recuperación de contraseña por código de 6 dígitos en `MULTI_USER=true`.
 - [x] **Presupuesto dedicado de recursos, KPI de disco y Monitor enfocado en Dockraft**:
   - Variables `DOCKRAFT_MAX_RAM_GB`, `DOCKRAFT_MAX_CPU_CORES` y `DOCKRAFT_MAX_DISK_GB` con bloqueo de sobre-asignación (`400`), tarjeta KPI **Disco Asignado / Límite** en el Dashboard del Hub y medición app-scoped de CPU, RAM y tráfico de red con etiquetas actualizadas a **Dockraft**.
+- [x] **Ediciones de servidor (`Java` / `Bedrock` / `Geyser`), doble dirección Playit y selector interactivo de puertos**:
+  - Soporte en Planes e Instancias (`server_edition`, `bedrock_port` y `bedrock_display_address` en SQLite) para `MULTI_USER=false` y `true`: asignación automática de puerto TCP (`Java`), UDP (`Bedrock`) o ambos (`Geyser / Crossplay`) desde `MC_JAVA_PORTS` / `MC_BEDROCK_PORTS`, doble dirección IP/Dominio para Geyser, formularios reorganizados en 3 bloques limpios, chips compactos libres/ocupados y filtrado automático en el Instalador.
 - [x] **Gestión rápida de Whitelist en la pestaña Jugadores**:
   - Barra rápida de Whitelist (`Activar / Desactivar`, contador y `Añadir existentes`), botón instantáneo `+ WL` / `✓ WL` por jugador y casilla opcional al registrar jugadores, compatible con Java (`whitelist.json` / `white-list`) y Bedrock (`allowlist.json` / `allow-list`) en línea y fuera de línea.
 - [x] **Aislamiento mono-usuario (`MULTI_USER=false`), arranque limpio y limpieza general**:
   - Ocultamiento y bloqueo `403` de Facturación, Planes y recuperación por correo en modo mono-usuario; instalaciones nuevas inician con **0 servidores** en el Hub; `.env.example`, `docker-compose.yml` y `README.md` simplificados y comentados; pulido móvil (`≤ 640px`); caché PWA `dockraft-v20`; limpieza de código muerto.
 - [x] **Empaquetado Desktop (PyInstaller)** actualizado en `packaging/windows/*.spec` y `packaging/linux/dockraft.spec` (`webauthn`, `cbor2`, `segno`, `yaml`).
-- [x] **Documentación y pruebas**: `CHANGELOG.md`, `README.md` (ES/EN) y suite completa pasando (**265 passed**).
+- [x] **Documentación y pruebas**: `CHANGELOG.md`, `README.md` (ES/EN) y suite completa pasando (**266 passed** en entorno limpio CI).
 
 ---
 

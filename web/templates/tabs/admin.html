@@ -77,41 +77,87 @@
   <div class="card admin-form-panel" id="admin-instance-form-card" style="display:none; margin-top:16px;">
     <div class="card-title" id="admin-instance-form-title" data-i18n="admin_inst_form_new">Nueva Instancia</div>
     <input type="hidden" id="admin-inst-edit-id" value="">
-    <div class="admin-form-grid">
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
-        <input type="text" class="form-input" id="admin-inst-name" placeholder="Cobblemon Amigos">
+
+    <!-- Section 1: Identity & Edition -->
+    <div class="admin-form-section">
+      <div class="admin-form-section-title" data-i18n="admin_sec_identity">Identidad y Edición</div>
+      <div class="admin-form-grid">
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
+          <input type="text" class="form-input" id="admin-inst-name" placeholder="Cobblemon Amigos">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_edition">Edición del Servidor</label>
+          <select class="form-select" id="admin-inst-edition" onchange="Admin.onInstanceEditionChange()">
+            <option value="java" data-i18n="admin_edition_java">Java (TCP)</option>
+            <option value="bedrock" data-i18n="admin_edition_bedrock">Bedrock (UDP)</option>
+            <option value="geyser" data-i18n="admin_edition_geyser">Geyser / Crossplay (Java TCP + Bedrock UDP)</option>
+          </select>
+        </div>
+        <div class="form-group" {% if not multi_user %}style="display:none;"{% endif %}>
+          <label class="form-label" data-i18n="admin_field_inst_owner">Propietario</label>
+          <select class="form-select" id="admin-inst-owner"></select>
+        </div>
       </div>
-      <div class="form-group" {% if not multi_user %}style="display:none;"{% endif %}>
-        <label class="form-label" data-i18n="admin_field_inst_owner">Propietario</label>
-        <select class="form-select" id="admin-inst-owner"></select>
+    </div>
+
+    <!-- Section 2: Network, Ports & Playit/Domain -->
+    <div class="admin-form-section">
+      <div class="admin-form-section-title" data-i18n="admin_sec_network">Red, Puertos y Dirección de Conexión</div>
+      <div class="server-net-grid" id="admin-inst-net-grid">
+        <div class="server-net-card">
+          <div class="server-net-card-head" id="admin-inst-primary-net-head" data-i18n="admin_port_pool_java">Java (TCP)</div>
+          <div class="form-group">
+            <label class="form-label" id="admin-inst-port-label" data-i18n="admin_field_mc_port">Puerto Minecraft</label>
+            <input type="number" class="form-input" id="admin-inst-port" value="25566" min="1024" max="65535" oninput="Admin.validateInstancePort()">
+            <div id="admin-inst-port-picker" class="port-picker-box" style="margin-top:8px;"></div>
+            <div class="field-error-msg" id="admin-inst-port-error" style="display:none;"></div>
+            <div class="field-hint" id="admin-inst-port-hint" data-i18n="admin_field_mc_port_hint">Java: 25565–25569 · Bedrock (salta de 2 en 2 por IPv6): 19132, 19134, 19136, 19138, 19140.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" id="admin-inst-display-addr-label" data-i18n="admin_field_display_addr">IP / Dominio de Conexión (Playit.gg / Dominio)</label>
+            <input type="text" class="form-input" id="admin-inst-display-addr" placeholder="amigo.gl.joinmc.link:12345">
+            <div class="field-hint" data-i18n="admin_field_display_addr_hint">Configúrala manualmente si ejecutas Playit.gg u otro túnel en el servidor base.</div>
+          </div>
+        </div>
+        <div class="server-net-card" id="admin-inst-geyser-net-card" style="display:none; border-color: rgba(168, 85, 247, 0.35);">
+          <div class="server-net-card-head" style="color:#c084fc;" data-i18n="admin_net_card_geyser_udp">Bedrock / Geyser (UDP)</div>
+          <div class="form-group" id="admin-inst-bedrock-port-group">
+            <label class="form-label" data-i18n="admin_field_bedrock_port">Puerto Bedrock / Geyser (UDP)</label>
+            <input type="number" class="form-input" id="admin-inst-bedrock-port" value="19132" min="1024" max="65535" oninput="Admin.validateInstanceBedrockPort()">
+            <div id="admin-inst-bedrock-port-picker" class="port-picker-box" style="margin-top:8px;"></div>
+            <div class="field-error-msg" id="admin-inst-bedrock-port-error" style="display:none;"></div>
+            <div class="field-hint" id="admin-inst-bedrock-port-hint" data-i18n="admin_field_bedrock_port_hint">Puerto UDP reservado para jugadores Bedrock vía Geyser (par IPv6 automático).</div>
+          </div>
+          <div class="form-group" id="admin-inst-bedrock-addr-group">
+            <label class="form-label" data-i18n="admin_field_bedrock_display_addr">IP / Dominio Bedrock — Geyser (Playit.gg / UDP)</label>
+            <input type="text" class="form-input" id="admin-inst-bedrock-addr" placeholder="amigo.gl.at.ply.gg:54321">
+            <div class="field-hint" data-i18n="admin_field_bedrock_display_addr_hint">Dirección UDP del túnel (ej. Playit.gg Bedrock) para jugadores de consola o móvil.</div>
+          </div>
+        </div>
       </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_mc_port">Puerto Minecraft</label>
-        <input type="number" class="form-input" id="admin-inst-port" value="25566" min="1024" max="65535" oninput="Admin.validateInstancePort()">
-        <div class="field-error-msg" id="admin-inst-port-error" style="display:none;"></div>
-        <div class="field-hint" data-i18n="admin_field_mc_port_hint">Java: 25565–25569 · Bedrock (salta de 2 en 2 por IPv6): 19132, 19134, 19136, 19138, 19140.</div>
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_display_addr">IP / Dominio de Conexión (Playit.gg / Dominio)</label>
-        <input type="text" class="form-input" id="admin-inst-display-addr" placeholder="amigo.gl.joinmc.link:12345">
-        <div class="field-hint" data-i18n="admin_field_display_addr_hint">Configúrala manualmente si ejecutas Playit.gg u otro túnel en el servidor base.</div>
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_ram_mb">RAM Máxima (MB)</label>
-        <input type="number" class="form-input" id="admin-inst-ram" value="4096" min="512" step="512">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_cpu_cores">Núcleos CPU</label>
-        <input type="number" class="form-input" id="admin-inst-cpu" value="2" min="1" max="64">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_disk_gb">Cuota Disco (GB)</label>
-        <input type="number" class="form-input" id="admin-inst-disk" value="15" min="1" step="0.5">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
-        <input type="number" class="form-input" id="admin-inst-backups" value="5" min="1" max="100">
+    </div>
+
+    <!-- Section 3: Resources -->
+    <div class="admin-form-section" style="margin-bottom:0;">
+      <div class="admin-form-section-title" data-i18n="admin_sec_resources">Recursos Asignados</div>
+      <div class="admin-form-grid-4">
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_ram_mb">RAM Máxima (MB)</label>
+          <input type="number" class="form-input" id="admin-inst-ram" value="4096" min="512" step="512">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_cpu_cores">Núcleos CPU</label>
+          <input type="number" class="form-input" id="admin-inst-cpu" value="2" min="1" max="64">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_disk_gb">Cuota Disco (GB)</label>
+          <input type="number" class="form-input" id="admin-inst-disk" value="15" min="1" step="0.5">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
+          <input type="number" class="form-input" id="admin-inst-backups" value="5" min="1" max="100">
+        </div>
       </div>
     </div>
     <div class="admin-form-error" id="admin-instance-form-error" role="alert" style="display:none;"></div>
@@ -781,6 +827,14 @@
         <input type="text" class="form-input" id="admin-plan-desc" placeholder="Ideal para Survival con amigos">
       </div>
       <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_edition">Edición del Servidor</label>
+        <select class="form-select" id="admin-plan-edition">
+          <option value="java" data-i18n="admin_edition_java">Java (TCP)</option>
+          <option value="bedrock" data-i18n="admin_edition_bedrock">Bedrock (UDP)</option>
+          <option value="geyser" data-i18n="admin_edition_geyser">Geyser / Crossplay (Java TCP + Bedrock UDP)</option>
+        </select>
+      </div>
+      <div class="form-group">
         <label class="form-label" data-i18n="admin_field_ram">RAM Máxima (MB)</label>
         <input type="number" class="form-input" id="admin-plan-ram" value="4096" min="512" step="512">
       </div>
@@ -859,126 +913,166 @@
   </div>
 
   <div class="card admin-form-panel">
-    <div class="admin-form-grid">
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
-        <input type="text" class="form-input" id="create-srv-name" placeholder="Survival Amigos">
+    <!-- Section 1: Identity, Edition, Client & Plan -->
+    <div class="admin-form-section">
+      <div class="admin-form-section-title" data-i18n="admin_sec_identity">Identidad y Edición</div>
+      <div class="admin-form-grid">
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_inst_name">Nombre del Servidor</label>
+          <input type="text" class="form-input" id="create-srv-name" placeholder="Survival Amigos">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_edition">Edición del Servidor</label>
+          <select class="form-select" id="create-srv-edition" onchange="Admin.onCreateEditionChange()">
+            <option value="java" data-i18n="admin_edition_java">Java (TCP)</option>
+            <option value="bedrock" data-i18n="admin_edition_bedrock">Bedrock (UDP)</option>
+            <option value="geyser" data-i18n="admin_edition_geyser">Geyser / Crossplay (Java TCP + Bedrock UDP)</option>
+          </select>
+        </div>
+        {% if multi_user %}
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_owner">Cliente / Propietario</label>
+          <select class="form-select" id="create-srv-owner" onchange="Admin.onCreateOwnerChange(this.value)"></select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="create_srv_plan_label">Plan</label>
+          <select class="form-select" id="create-srv-plan" onchange="Admin.applyPlanToCreateForm(this.value)">
+            <option value="">Personalizado (manual)</option>
+          </select>
+        </div>
+        {% endif %}
       </div>
-      {% if multi_user %}
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_owner">Cliente / Propietario</label>
-        <select class="form-select" id="create-srv-owner" onchange="Admin.onCreateOwnerChange(this.value)"></select>
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="create_srv_plan_label">Plan</label>
-        <select class="form-select" id="create-srv-plan" onchange="Admin.applyPlanToCreateForm(this.value)">
-          <option value="">Personalizado (manual)</option>
-        </select>
-      </div>
-      {% endif %}
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_port">Puerto Minecraft</label>
-        <input type="number" class="form-input" id="create-srv-port" value="25565" min="1024" max="65535" oninput="Admin.validateCreateServerPort()">
-        <div class="field-hint" id="create-srv-port-hint">Java: 25565-25569 · Bedrock (salto de 2 en 2 por IPv6): 19132, 19134, 19136...</div>
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_display_address">IP / Dominio de Conexión (Playit.gg / Dominio)</label>
-        <input type="text" class="form-input" id="create-srv-address" placeholder="amigo.gl.joinmc.link:12345">
-      </div>
-      {% if multi_user %}
-      <div class="form-group" id="create-srv-billing-cycle-group">
-        <label class="form-label" data-i18n="admin_field_billing_cycle">Ciclo de facturación</label>
-        <select class="form-select" id="create-srv-billing-cycle" onchange="Admin.updateCreateNextBillingPreview()">
-          <option value="monthly" data-i18n="admin_cycle_monthly">Mensual</option>
-          <option value="quarterly" data-i18n="admin_cycle_quarterly">Trimestral</option>
-          <option value="semiannual" data-i18n="admin_cycle_semiannual">Semestral</option>
-          <option value="annual" data-i18n="admin_cycle_annual">Anual</option>
-          <option value="none" data-i18n="admin_cycle_none">Sin cobro</option>
-        </select>
-        <div class="field-hint" id="create-srv-next-preview"></div>
-      </div>
-      <div class="form-group" id="create-srv-billing-status-group">
-        <label class="form-label" data-i18n="admin_field_billing_status">Estado de pago</label>
-        <select class="form-select" id="create-srv-billing-status" onchange="Admin.updateCreateNextBillingPreview()">
-          <option value="active" data-i18n="admin_bstatus_active">Al día</option>
-          <option value="free" data-i18n="admin_bstatus_free">Cortesía</option>
-        </select>
-      </div>
-      {% endif %}
-    </div>
 
-    {% if multi_user %}
-    <div id="create-srv-plan-summary" class="create-plan-summary" style="display:none;"></div>
-    {% endif %}
-
-    {% if multi_user %}
-    <div id="create-srv-new-client-fields" class="new-client-box admin-form-grid" style="display:none; margin-top:12px;">
-      <div class="form-group">
-        <label class="form-label" data-i18n="create_srv_client_fullname">Nombre y apellido del cliente</label>
-        <input type="text" class="form-input" id="create-srv-client-fullname" placeholder="Juan Pérez" oninput="Admin.updateNewClientUsernamePreview()">
-        <div class="field-hint" id="create-srv-client-username-preview"></div>
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="create_srv_client_email">Correo electrónico del cliente</label>
-        <input type="email" class="form-input" id="create-srv-client-email" placeholder="cliente@ejemplo.com">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="create_srv_client_phone">Teléfono / WhatsApp / Discord (opcional)</label>
-        <input type="text" class="form-input" id="create-srv-client-phone" placeholder="+593 99 999 9999">
-      </div>
-    </div>
-    {% endif %}
-
-    <div id="create-srv-custom-fields" class="admin-form-grid" style="margin-top:12px;">
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_ram">RAM Máxima (MB)</label>
-        <input type="number" class="form-input" id="create-srv-ram" value="2048" min="512" step="512">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_cpu">Núcleos CPU</label>
-        <input type="number" class="form-input" id="create-srv-cpu" value="2" min="1" max="128">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_disk">Cuota Disco (GB)</label>
-        <input type="number" class="form-input" id="create-srv-disk" value="10" min="0" step="1">
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
-        <input type="number" class="form-input" id="create-srv-backups" value="5" min="1" max="200">
-      </div>
       {% if multi_user %}
-      <div class="form-group">
-        <label class="form-label" data-i18n="admin_field_billing_type">Tipo de cobro</label>
-        <select class="form-select" id="create-srv-billing-type" onchange="Admin.updateCreateNextBillingPreview()">
-          <option value="recurring" data-i18n="admin_btype_recurring">Recurrente</option>
-          <option value="one_time" data-i18n="admin_btype_one_time">Pago único</option>
-          <option value="free" data-i18n="admin_btype_free">Gratuito / Cortesía</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label class="form-label" data-i18n="create_srv_custom_amount">Monto</label>
-        <input type="number" class="form-input" id="create-srv-billing-amount" value="0" min="0" step="0.01">
+      <div id="create-srv-plan-summary" class="create-plan-summary" style="display:none; margin-top:12px;"></div>
+      <div id="create-srv-new-client-fields" class="new-client-box admin-form-grid" style="display:none; margin-top:12px;">
+        <div class="form-group">
+          <label class="form-label" data-i18n="create_srv_client_fullname">Nombre y apellido del cliente</label>
+          <input type="text" class="form-input" id="create-srv-client-fullname" placeholder="Juan Pérez" oninput="Admin.updateNewClientUsernamePreview()">
+          <div class="field-hint" id="create-srv-client-username-preview"></div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="create_srv_client_email">Correo electrónico del cliente</label>
+          <input type="email" class="form-input" id="create-srv-client-email" placeholder="cliente@ejemplo.com">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="create_srv_client_phone">Teléfono / WhatsApp / Discord (opcional)</label>
+          <input type="text" class="form-input" id="create-srv-client-phone" placeholder="+593 99 999 9999">
+        </div>
       </div>
       {% endif %}
     </div>
 
-    {% if multi_user %}
-    <div id="create-srv-email-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:10px;">
-      <div style="font-size:0.84rem; color:var(--text-muted);" data-i18n="create_srv_auto_email_note">
-        El correo de bienvenida con los datos de acceso y recursos se enviará automáticamente al cliente al crear el servidor.
-      </div>
-      <div id="create-srv-existing-pwd-wrap">
-        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
-          <input type="checkbox" id="create-srv-reset-pwd" onchange="Admin.toggleCreateTempPwd()">
-          <span data-i18n="create_srv_reset_pwd">Generar / asignar nueva contraseña temporal para el cliente e incluirla en el correo</span>
-        </label>
-      </div>
-      <div class="form-group" id="create-srv-temp-pwd-group" style="display:none; max-width:340px;">
-        <label class="form-label" data-i18n="create_srv_temp_pwd">Contraseña temporal personalizada (opcional)</label>
-        <input type="text" class="form-input" id="create-srv-temp-pwd" placeholder="Automática si se deja vacío">
+    <!-- Section 2: Network, Ports & Playit/Domain -->
+    <div class="admin-form-section">
+      <div class="admin-form-section-title" data-i18n="admin_sec_network">Red, Puertos y Dirección de Conexión</div>
+      <div class="server-net-grid" id="create-srv-net-grid">
+        <div class="server-net-card">
+          <div class="server-net-card-head" id="create-srv-primary-net-head" data-i18n="admin_port_pool_java">Java (TCP)</div>
+          <div class="form-group">
+            <label class="form-label" id="create-srv-port-label" data-i18n="admin_field_port">Puerto Minecraft</label>
+            <input type="number" class="form-input" id="create-srv-port" value="25565" min="1024" max="65535" oninput="Admin.validateCreateServerPort()">
+            <div id="create-srv-port-picker" class="port-picker-box" style="margin-top:8px;"></div>
+            <div class="field-hint" id="create-srv-port-hint">Java: 25565-25569 · Bedrock (salto de 2 en 2 por IPv6): 19132, 19134, 19136...</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" id="create-srv-address-label" data-i18n="admin_field_display_address">IP / Dominio de Conexión (Playit.gg / Dominio)</label>
+            <input type="text" class="form-input" id="create-srv-address" placeholder="amigo.gl.joinmc.link:12345">
+            <div class="field-hint" data-i18n="admin_field_display_addr_hint">Configúrala manualmente si ejecutas Playit.gg u otro túnel en el servidor base.</div>
+          </div>
+        </div>
+        <div class="server-net-card" id="create-srv-geyser-net-card" style="display:none; border-color: rgba(168, 85, 247, 0.35);">
+          <div class="server-net-card-head" style="color:#c084fc;" data-i18n="admin_net_card_geyser_udp">Bedrock / Geyser (UDP)</div>
+          <div class="form-group" id="create-srv-bedrock-port-group">
+            <label class="form-label" data-i18n="admin_field_bedrock_port">Puerto Bedrock / Geyser (UDP)</label>
+            <input type="number" class="form-input" id="create-srv-bedrock-port" value="19132" min="1024" max="65535" oninput="Admin.validateCreateServerBedrockPort()">
+            <div id="create-srv-bedrock-port-picker" class="port-picker-box" style="margin-top:8px;"></div>
+            <div class="field-hint" id="create-srv-bedrock-port-hint" data-i18n="admin_field_bedrock_port_hint">Puerto UDP reservado para jugadores Bedrock vía Geyser (par IPv6 automático).</div>
+          </div>
+          <div class="form-group" id="create-srv-bedrock-addr-group">
+            <label class="form-label" data-i18n="admin_field_bedrock_display_addr">IP / Dominio Bedrock — Geyser (Playit.gg / UDP)</label>
+            <input type="text" class="form-input" id="create-srv-bedrock-address" placeholder="amigo.gl.at.ply.gg:54321">
+            <div class="field-hint" data-i18n="admin_field_bedrock_display_addr_hint">Dirección UDP del túnel (ej. Playit.gg Bedrock) para jugadores de consola o móvil.</div>
+          </div>
+        </div>
       </div>
     </div>
-    {% endif %}
+
+    <!-- Section 3: Resources & Billing -->
+    <div class="admin-form-section" style="margin-bottom:0;">
+      <div class="admin-form-section-title" data-i18n="admin_sec_resources">Recursos Asignados</div>
+      <div id="create-srv-custom-fields" class="admin-form-grid-4">
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_ram">RAM Máxima (MB)</label>
+          <input type="number" class="form-input" id="create-srv-ram" value="2048" min="512" step="512">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_cpu">Núcleos CPU</label>
+          <input type="number" class="form-input" id="create-srv-cpu" value="2" min="1" max="128">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_disk">Cuota Disco (GB)</label>
+          <input type="number" class="form-input" id="create-srv-disk" value="10" min="0" step="1">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_backups">Máx. Backups</label>
+          <input type="number" class="form-input" id="create-srv-backups" value="5" min="1" max="200">
+        </div>
+        {% if multi_user %}
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_field_billing_type">Tipo de cobro</label>
+          <select class="form-select" id="create-srv-billing-type" onchange="Admin.updateCreateNextBillingPreview()">
+            <option value="recurring" data-i18n="admin_btype_recurring">Recurrente</option>
+            <option value="one_time" data-i18n="admin_btype_one_time">Pago único</option>
+            <option value="free" data-i18n="admin_btype_free">Gratuito / Cortesía</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="create_srv_custom_amount">Monto</label>
+          <input type="number" class="form-input" id="create-srv-billing-amount" value="0" min="0" step="0.01">
+        </div>
+        {% endif %}
+      </div>
+
+      {% if multi_user %}
+      <div class="admin-form-grid" style="margin-top:12px;">
+        <div class="form-group" id="create-srv-billing-cycle-group">
+          <label class="form-label" data-i18n="admin_field_billing_cycle">Ciclo de facturación</label>
+          <select class="form-select" id="create-srv-billing-cycle" onchange="Admin.updateCreateNextBillingPreview()">
+            <option value="monthly" data-i18n="admin_cycle_monthly">Mensual</option>
+            <option value="quarterly" data-i18n="admin_cycle_quarterly">Trimestral</option>
+            <option value="semiannual" data-i18n="admin_cycle_semiannual">Semestral</option>
+            <option value="annual" data-i18n="admin_cycle_annual">Anual</option>
+            <option value="none" data-i18n="admin_cycle_none">Sin cobro</option>
+          </select>
+          <div class="field-hint" id="create-srv-next-preview"></div>
+        </div>
+        <div class="form-group" id="create-srv-billing-status-group">
+          <label class="form-label" data-i18n="admin_field_billing_status">Estado de pago</label>
+          <select class="form-select" id="create-srv-billing-status" onchange="Admin.updateCreateNextBillingPreview()">
+            <option value="active" data-i18n="admin_bstatus_active">Al día</option>
+            <option value="free" data-i18n="admin_bstatus_free">Cortesía</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="create-srv-email-section" style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:10px;">
+        <div style="font-size:0.84rem; color:var(--text-muted);" data-i18n="create_srv_auto_email_note">
+          El correo de bienvenida con los datos de acceso y recursos se enviará automáticamente al cliente al crear el servidor.
+        </div>
+        <div id="create-srv-existing-pwd-wrap">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="create-srv-reset-pwd" onchange="Admin.toggleCreateTempPwd()">
+            <span data-i18n="create_srv_reset_pwd">Generar / asignar nueva contraseña temporal para el cliente e incluirla en el correo</span>
+          </label>
+        </div>
+        <div class="form-group" id="create-srv-temp-pwd-group" style="display:none; max-width:340px;">
+          <label class="form-label" data-i18n="create_srv_temp_pwd">Contraseña temporal personalizada (opcional)</label>
+          <input type="text" class="form-input" id="create-srv-temp-pwd" placeholder="Automática si se deja vacío">
+        </div>
+      </div>
+      {% endif %}
+    </div>
 
     <div class="admin-form-error" id="create-srv-error" role="alert" style="display:none;"></div>
     <div class="admin-form-actions" style="display:flex; gap:10px; margin-top:16px;">

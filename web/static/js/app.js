@@ -191,8 +191,8 @@ const App = {
     this.openServer(instanceId);
   },
 
-  async copyDisplayAddress() {
-    const el = document.getElementById('sidebar-display-address');
+  async copyDisplayAddress(elementId = 'sidebar-display-address') {
+    const el = document.getElementById(elementId || 'sidebar-display-address');
     const addr = el ? el.textContent.trim() : '';
     if (!addr) return;
     try {
@@ -214,12 +214,14 @@ const App = {
   hydrateConnectAddress() {
     if (this.viewMode !== 'server') return;
     const host = window.location.hostname || 'localhost';
-    const el = document.getElementById('sidebar-display-address');
-    if (!el) return;
-    const fallbackPort = el.getAttribute('data-fallback-port');
-    if (fallbackPort) {
-      el.textContent = `${host}:${fallbackPort}`;
-    }
+    ['sidebar-display-address', 'sidebar-bedrock-display-address'].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const fallbackPort = el.getAttribute('data-fallback-port');
+      if (fallbackPort) {
+        el.textContent = `${host}:${fallbackPort}`;
+      }
+    });
   },
 
   init() {

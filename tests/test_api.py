@@ -200,12 +200,28 @@ def test_page_routes_and_template_rendering():
 
 def test_ssr_initial_state_and_websocket_immediate_stats():
     from app.config import settings
+    from app.core.database import db
     from app.core.security import create_session_token
 
     # Ensure authenticated session in CI environments where ADMIN_PASSWORD is set
     token = create_session_token()
     client.cookies.set("dockraft_token", token)
     client.cookies.set("dockraft_session", token)
+
+    # Fresh installs start with 0 servers; ensure the default test instance exists in CI
+    created_default = False
+    if not db.get_instance("default"):
+        admin_user = db.get_user_by_username(settings.admin_user) or (db.list_users()[0] if db.list_users() else None)
+        if admin_user:
+            db.create_instance(
+                instance_id="default",
+                name="Default Server",
+                owner_id=int(admin_user["id"]),
+                data_dir=str(settings.data_dir),
+                backups_dir=str(settings.backups_dir),
+                mc_port=25565,
+            )
+            created_default = True
 
     # 1. Test SSR hydration when server is installed
     fake_jar = settings.data_dir / "server.jar"
@@ -235,4 +251,6 @@ def test_ssr_initial_state_and_websocket_immediate_stats():
     finally:
         if fake_jar.exists():
             fake_jar.unlink()
+        if created_default and db.get_instance("default"):
+            db.delete_instance("default")
 

@@ -70,7 +70,7 @@
       </select>
       {% endif %}
 
-      <div class="sidebar-connect-box" id="sidebar-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress();}" title="Copiar IP de conexión" data-i18n-title="banner_copy_ip">
+      <div class="sidebar-connect-box" id="sidebar-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress('sidebar-display-address')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress('sidebar-display-address');}" title="Copiar IP de conexión" data-i18n-title="banner_copy_ip">
         <div class="sidebar-connect-head">
           <span data-i18n="banner_connect_ip_label">IP de Conexión:</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -81,6 +81,19 @@
         <code class="sidebar-connect-addr" id="sidebar-display-address" data-fallback-port="{{ active_instance.mc_port if active_instance and active_instance.mc_port else 25565 }}">:{{ active_instance.mc_port if active_instance and active_instance.mc_port else 25565 }}</code>
         {% endif %}
       </div>
+      {% if active_instance and (active_instance.bedrock_display_address or active_instance.bedrock_port) %}
+      <div class="sidebar-connect-box" id="sidebar-bedrock-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress('sidebar-bedrock-display-address')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress('sidebar-bedrock-display-address');}" title="Copiar IP Bedrock / Geyser" style="margin-top: 6px; border-color: rgba(56, 189, 248, 0.3);">
+        <div class="sidebar-connect-head">
+          <span style="color:#38bdf8;">Bedrock / Geyser (UDP):</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </div>
+        {% if active_instance.bedrock_display_address %}
+        <code class="sidebar-connect-addr" id="sidebar-bedrock-display-address">{{ active_instance.bedrock_display_address }}</code>
+        {% else %}
+        <code class="sidebar-connect-addr" id="sidebar-bedrock-display-address" data-fallback-port="{{ active_instance.bedrock_port }}">:{{ active_instance.bedrock_port }}</code>
+        {% endif %}
+      </div>
+      {% endif %}
 
       <button class="nav-btn {{ 'active' if view_mode == 'server' else '' }}" data-tab="console" id="tab-btn-console">
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>

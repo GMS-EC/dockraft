@@ -49,7 +49,61 @@ const Installer = {
     }
     await this.checkLockState();
     await this.loadJavaRuntimes();
+    this.applyServerEditionFilter();
     await this.selectType(this.selectedType);
+  },
+
+  applyServerEditionFilter() {
+    const inst = (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.active_instance) || null;
+    const edition = (inst && inst.server_edition ? String(inst.server_edition) : 'java').toLowerCase();
+    const cards = document.querySelectorAll('#installer-main-card .installer-grid .type-card');
+    const banner = document.getElementById('installer-edition-banner');
+    if (!cards.length) return;
+
+    const tr = (key, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(key, fb) : fb;
+    const trf = (key, args, fb) => {
+      if (typeof I18n !== 'undefined' && I18n.fmt) return I18n.fmt(key, args || [], fb);
+      let s = fb;
+      (args || []).forEach((v, i) => { s = String(s).split(`{${i}}`).join(v); });
+      return s;
+    };
+
+    cards.forEach(card => {
+      const t = (card.getAttribute('data-type') || '').toLowerCase();
+      if (edition === 'bedrock') {
+        card.style.display = (t === 'bedrock') ? '' : 'none';
+      } else {
+        card.style.display = (t === 'bedrock') ? 'none' : '';
+      }
+    });
+
+    if (edition === 'bedrock') {
+      this.selectedType = 'bedrock';
+      if (banner) {
+        const udpPort = inst && inst.mc_port ? inst.mc_port : 19132;
+        banner.style.display = 'block';
+        banner.textContent = trf(
+          't_install_edition_bedrock_banner',
+          [udpPort],
+          `Instancia configurada para Minecraft Bedrock (puerto UDP :${udpPort}).`
+        );
+      }
+    } else if (edition === 'geyser') {
+      if (this.selectedType === 'bedrock') this.selectedType = 'paper';
+      if (banner) {
+        const tcpPort = inst && inst.mc_port ? inst.mc_port : 25565;
+        const udpPort = inst && inst.bedrock_port ? inst.bedrock_port : 19132;
+        banner.style.display = 'block';
+        banner.textContent = trf(
+          't_install_edition_geyser_banner',
+          [tcpPort, udpPort],
+          `Modo Geyser / Crossplay activo — Instala un motor Java (ej. Paper, Purpur o Velocity) en TCP :${tcpPort} y configura el plugin Geyser en el puerto UDP :${udpPort}.`
+        );
+      }
+    } else {
+      if (this.selectedType === 'bedrock') this.selectedType = 'paper';
+      if (banner) banner.style.display = 'none';
+    }
   },
 
   init() {

@@ -103,9 +103,15 @@ def test_unified_admin_network_monitor_rbac_and_ui_isolation(tmp_path: Path):
     orig_pwd = settings.admin_password
     orig_user = settings.admin_user
     orig_state = settings.panel_state_dir
+    orig_data = settings._default_data_dir
+    orig_backups = settings._default_backups_dir
     try:
         db.rebind(tmp_path / "net_api.db")
         settings.panel_state_dir = tmp_path
+        settings._default_data_dir = tmp_path / "data"
+        settings._default_backups_dir = tmp_path / "backups"
+        settings._default_data_dir.mkdir(parents=True, exist_ok=True)
+        (settings._default_data_dir / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
         settings.multi_user = True
         settings.admin_user = "admin"
         settings.admin_password = "AdminPassword123!"
@@ -184,6 +190,8 @@ def test_unified_admin_network_monitor_rbac_and_ui_isolation(tmp_path: Path):
         settings.admin_password = orig_pwd
         settings.admin_user = orig_user
         settings.panel_state_dir = orig_state
+        settings._default_data_dir = orig_data
+        settings._default_backups_dir = orig_backups
         db.rebind(orig_db)
 
 
@@ -193,12 +201,16 @@ def test_panel_resource_budget_caps_overview_monitor_and_allocation(tmp_path: Pa
     orig_pwd = settings.admin_password
     orig_multi = settings.multi_user
     orig_inst = settings.instances_dir
+    orig_data = settings._default_data_dir
+    orig_backups = settings._default_backups_dir
     orig_ram = settings.panel_max_ram_gb
     orig_cpu = settings.panel_max_cpu_cores
     orig_disk = settings.panel_max_disk_gb
     try:
         db.rebind(tmp_path / "budget.db")
         settings.instances_dir = tmp_path / "instances"
+        settings._default_data_dir = tmp_path / "data"
+        settings._default_backups_dir = tmp_path / "backups"
         settings.multi_user = False
         settings.admin_password = "BudgetPassword123!"
         settings.panel_max_ram_gb = 4.0
@@ -253,6 +265,8 @@ def test_panel_resource_budget_caps_overview_monitor_and_allocation(tmp_path: Pa
         settings.panel_max_cpu_cores = orig_cpu
         settings.panel_max_disk_gb = orig_disk
         settings.instances_dir = orig_inst
+        settings._default_data_dir = orig_data
+        settings._default_backups_dir = orig_backups
         settings.multi_user = orig_multi
         settings.admin_password = orig_pwd
         db.rebind(orig_db)

@@ -23,6 +23,9 @@ services:
       # Modo multi-usuario y zona horaria
       - MULTI_USER=${MULTI_USER:-false}
       - TZ=${TZ:-America/Guayaquil}
+      # Rangos de puertos visibles en el selector al crear/editar servidores
+      - MC_JAVA_PORTS=${MC_JAVA_PORTS:-25565-25569}
+      - MC_BEDROCK_PORTS=${MC_BEDROCK_PORTS:-19132-19141}
       # Presupuesto máximo de recursos dedicados a Dockraft (0 = capacidad del host)
       - DOCKRAFT_MAX_RAM_GB=${DOCKRAFT_MAX_RAM_GB:-0}
       - DOCKRAFT_MAX_CPU_CORES=${DOCKRAFT_MAX_CPU_CORES:-0}

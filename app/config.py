@@ -125,6 +125,50 @@ def build_default_runtime_config(session_timeout_minutes: int = 60) -> Dict[str,
     }
 
 
+def parse_port_spec(spec: str, step: int = 1, max_ports: int = 256) -> list[int]:
+    """Parses a port range/list spec like '25565-25569' or '25565-25569,25580'.
+
+    When step=2 (Bedrock IPv4+IPv6 pairs), ranges advance by 2 so '19132-19141'
+    yields [19132, 19134, 19136, 19138, 19140].
+    """
+    ports: set[int] = set()
+    step = max(1, int(step))
+    for raw_token in (spec or "").split(","):
+        token = raw_token.strip()
+        if not token:
+            continue
+        # Strip optional '/tcp' or '/udp' suffix if pasted from compose
+        if "/" in token:
+            token = token.split("/", 1)[0].strip()
+        if "-" in token:
+            parts = token.split("-", 1)
+            try:
+                start = int(parts[0].strip())
+                end = int(parts[1].strip())
+            except ValueError:
+                continue
+            if start > end:
+                start, end = end, start
+            start = max(1024, start)
+            end = min(65535, end)
+            for p in range(start, end + 1, step):
+                if step == 2 and p + 1 > 65535:
+                    break
+                ports.add(p)
+                if len(ports) >= max_ports:
+                    return sorted(ports)
+        else:
+            try:
+                p = int(token)
+            except ValueError:
+                continue
+            if 1024 <= p <= 65535:
+                ports.add(p)
+                if len(ports) >= max_ports:
+                    return sorted(ports)
+    return sorted(ports)
+
+
 class Settings:
     def __init__(self):
         inst_dir = _resolve_instance_dir()
@@ -151,6 +195,9 @@ class Settings:
             self.panel_max_disk_gb: float = max(0.0, float(os.getenv("DOCKRAFT_MAX_DISK_GB", "0") or 0))
         except ValueError:
             self.panel_max_disk_gb = 0.0
+        # Exposed Minecraft port pools from .env / docker-compose.yml
+        self.mc_java_ports_spec: str = os.getenv("MC_JAVA_PORTS", "25565-25569").strip() or "25565-25569"
+        self.mc_bedrock_ports_spec: str = os.getenv("MC_BEDROCK_PORTS", "19132-19141").strip() or "19132-19141"
         self._default_data_dir: Path = Path(os.getenv("DATA_DIR", str(def_data_dir))).resolve()
         self._default_backups_dir: Path = Path(os.getenv("BACKUPS_DIR", str(def_backups_dir))).resolve()
         env_instances_dir = os.getenv("INSTANCES_DIR", "").strip()
@@ -422,6 +469,16 @@ class Settings:
         if inst_dir and inst_dir.parent.name.lower() == "instancias" and inst_dir.name:
             return inst_dir.name
         return cfg_name or "Mi Servidor Dockraft"
+
+    def get_java_port_pool(self) -> list[int]:
+        """Returns the configured Java TCP port pool from MC_JAVA_PORTS."""
+        ports = parse_port_spec(self.mc_java_ports_spec, step=1)
+        return ports or [25565, 25566, 25567, 25568, 25569]
+
+    def get_bedrock_port_pool(self) -> list[int]:
+        """Returns the configured Bedrock UDP IPv4 port pool (pairs with port+1 for IPv6)."""
+        ports = parse_port_spec(self.mc_bedrock_ports_spec, step=2)
+        return ports or [19132, 19134, 19136, 19138, 19140]
 
     def get_configured_mc_port(self) -> Optional[int]:
         """Returns the live MC_PORT configured for this instance (.env, DB, or env var), if set."""

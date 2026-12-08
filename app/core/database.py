@@ -207,7 +207,10 @@ class DockraftDB:
                         data_dir TEXT NOT NULL,
                         backups_dir TEXT NOT NULL,
                         mc_port INTEGER NOT NULL DEFAULT 25565,
+                        server_edition TEXT NOT NULL DEFAULT 'java',
+                        bedrock_port INTEGER DEFAULT NULL,
                         display_address TEXT NOT NULL DEFAULT '',
+                        bedrock_display_address TEXT NOT NULL DEFAULT '',
                         web_url TEXT NOT NULL DEFAULT '',
                         max_ram_mb INTEGER NOT NULL DEFAULT 2048,
                         max_cpu_cores INTEGER NOT NULL DEFAULT 2,
@@ -292,6 +295,7 @@ class DockraftDB:
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
                         description TEXT NOT NULL DEFAULT '',
+                        server_edition TEXT NOT NULL DEFAULT 'java',
                         max_ram_mb INTEGER NOT NULL DEFAULT 2048,
                         max_cpu_cores INTEGER NOT NULL DEFAULT 2,
                         max_disk_gb REAL NOT NULL DEFAULT 10.0,
@@ -414,6 +418,9 @@ class DockraftDB:
                     row["name"] for row in conn.execute("PRAGMA table_info(instances)").fetchall()
                 }
                 inst_migrations = [
+                    ("server_edition", "TEXT NOT NULL DEFAULT 'java'"),
+                    ("bedrock_port", "INTEGER DEFAULT NULL"),
+                    ("bedrock_display_address", "TEXT NOT NULL DEFAULT ''"),
                     ("plan_id", "TEXT NOT NULL DEFAULT ''"),
                     ("plan_name", "TEXT NOT NULL DEFAULT ''"),
                     ("billing_type", "TEXT NOT NULL DEFAULT 'recurring'"),
@@ -430,6 +437,16 @@ class DockraftDB:
                 for col_name, col_def in inst_migrations:
                     if col_name not in existing_inst_cols:
                         conn.execute(f"ALTER TABLE instances ADD COLUMN {col_name} {col_def}")
+
+                existing_plan_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(plans)").fetchall()
+                }
+                plan_migrations = [
+                    ("server_edition", "TEXT NOT NULL DEFAULT 'java'"),
+                ]
+                for col_name, col_def in plan_migrations:
+                    if col_name not in existing_plan_cols:
+                        conn.execute(f"ALTER TABLE plans ADD COLUMN {col_name} {col_def}")
 
                 existing_task_cols = {
                     row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
@@ -1312,7 +1329,10 @@ class DockraftDB:
         backups_dir: str,
         *,
         mc_port: int = 25565,
+        server_edition: str = "java",
+        bedrock_port: Optional[int] = None,
         display_address: str = "",
+        bedrock_display_address: str = "",
         web_url: str = "",
         max_ram_mb: int = 2048,
         max_cpu_cores: int = 2,
@@ -1331,19 +1351,25 @@ class DockraftDB:
     ) -> Dict[str, Any]:
         now = _now_iso()
         cfg_json = json.dumps(runtime_config or {}, ensure_ascii=False)
+        norm_edition = (server_edition or "java").strip().lower()
+        if norm_edition not in ("java", "bedrock", "geyser"):
+            norm_edition = "java"
+        norm_bedrock_port = int(bedrock_port) if (norm_edition == "geyser" and bedrock_port) else None
+        norm_bedrock_addr = (bedrock_display_address or "").strip() if norm_edition == "geyser" else ""
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     """
                     INSERT INTO instances(
-                        id, name, owner_id, data_dir, backups_dir, mc_port, display_address, web_url,
+                        id, name, owner_id, data_dir, backups_dir, mc_port, server_edition, bedrock_port,
+                        display_address, bedrock_display_address, web_url,
                         max_ram_mb, max_cpu_cores, max_disk_gb, max_backups, suspended,
                         runtime_config_json, plan_id, plan_name, billing_type, billing_cycle,
                         billing_amount, billing_currency, next_billing_date, billing_status,
                         created_at, updated_at
                     )
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         instance_id,
@@ -1352,7 +1378,10 @@ class DockraftDB:
                         str(data_dir),
                         str(backups_dir),
                         int(mc_port or 25565),
+                        norm_edition,
+                        norm_bedrock_port,
                         display_address or "",
+                        norm_bedrock_addr,
                         web_url or "",
                         int(max_ram_mb),
                         int(max_cpu_cores),
@@ -1380,7 +1409,8 @@ class DockraftDB:
     def update_instance(self, instance_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
         allowed = {
             "name", "owner_id", "data_dir", "backups_dir", "mc_port",
-            "display_address", "web_url", "max_ram_mb", "max_cpu_cores",
+            "server_edition", "bedrock_port",
+            "display_address", "bedrock_display_address", "web_url", "max_ram_mb", "max_cpu_cores",
             "max_disk_gb", "max_backups", "suspended", "runtime_config_json",
             "plan_id", "plan_name", "billing_type", "billing_cycle",
             "billing_amount", "billing_currency", "next_billing_date", "billing_status",
@@ -1388,6 +1418,17 @@ class DockraftDB:
         clean_fields = {k: v for k, v in fields.items() if k in allowed}
         if not clean_fields:
             return self.get_instance(instance_id)
+        if "server_edition" in clean_fields:
+            ed = str(clean_fields["server_edition"] or "java").strip().lower()
+            clean_fields["server_edition"] = ed if ed in ("java", "bedrock", "geyser") else "java"
+            if clean_fields["server_edition"] != "geyser":
+                if "bedrock_port" not in clean_fields:
+                    clean_fields["bedrock_port"] = None
+                if "bedrock_display_address" not in clean_fields:
+                    clean_fields["bedrock_display_address"] = ""
+        if "bedrock_port" in clean_fields:
+            bp = clean_fields["bedrock_port"]
+            clean_fields["bedrock_port"] = int(bp) if bp else None
         if "suspended" in clean_fields:
             clean_fields["suspended"] = 1 if clean_fields["suspended"] else 0
         clean_fields["updated_at"] = _now_iso()
@@ -1896,6 +1937,7 @@ class DockraftDB:
         name: str,
         *,
         description: str = "",
+        server_edition: str = "java",
         max_ram_mb: int = 2048,
         max_cpu_cores: int = 2,
         max_disk_gb: float = 10.0,
@@ -1907,21 +1949,25 @@ class DockraftDB:
         is_active: bool = True,
     ) -> Dict[str, Any]:
         now = _now_iso()
+        norm_edition = (server_edition or "java").strip().lower()
+        if norm_edition not in ("java", "bedrock", "geyser"):
+            norm_edition = "java"
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     """
                     INSERT INTO plans(
-                        id, name, description, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
+                        id, name, description, server_edition, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
                         billing_type, billing_cycle, price, currency, is_active, created_at, updated_at
                     )
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         plan_id,
                         name.strip(),
                         (description or "").strip(),
+                        norm_edition,
                         int(max_ram_mb),
                         int(max_cpu_cores),
                         float(max_disk_gb),
@@ -1942,12 +1988,15 @@ class DockraftDB:
 
     def update_plan(self, plan_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
         allowed = {
-            "name", "description", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
+            "name", "description", "server_edition", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
             "max_backups", "billing_type", "billing_cycle", "price", "currency", "is_active",
         }
         clean_fields = {k: v for k, v in fields.items() if k in allowed}
         if not clean_fields:
             return self.get_plan(plan_id)
+        if "server_edition" in clean_fields and clean_fields["server_edition"] is not None:
+            ed = str(clean_fields["server_edition"]).strip().lower()
+            clean_fields["server_edition"] = ed if ed in ("java", "bedrock", "geyser") else "java"
         if "is_active" in clean_fields:
             clean_fields["is_active"] = 1 if clean_fields["is_active"] else 0
         if "currency" in clean_fields and clean_fields["currency"] is not None:

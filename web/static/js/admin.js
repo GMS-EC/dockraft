@@ -2,6 +2,7 @@
 const Admin = {
   users: [],
   instances: [],
+  portPool: null,
   searchQuery: '',
   billingSearch: '',
   billingPayments: [],
@@ -106,6 +107,9 @@ const Admin = {
         const billingData = isMu ? parsed[2] : null;
         const usrData = isMu ? parsed[3] : null;
         this.instances = instData.instances || [];
+        if (instData.port_pool || ov.port_pool) {
+          this.portPool = instData.port_pool || ov.port_pool;
+        }
         this.users = usrData ? (usrData.users || []) : [];
         this.billingItems = billingData ? (billingData.items || []) : [];
         this.billingSummary = billingData ? (billingData.summary || null) : null;
@@ -197,12 +201,24 @@ const Admin = {
             ? `<span class="hub-owner-chip">@${this._esc(inst.owner_username)}</span>`
             : '');
       const swLabel = [inst.server_type, inst.server_version].filter(Boolean).join(' ') || 'Minecraft';
-      const addrBox = inst.display_address
+      const edition = (inst.server_edition || 'java').toLowerCase();
+      const editionBadge = this._formatEditionBadge(edition);
+      const udpTag = (!inst.bedrock_display_address && inst.bedrock_port)
+        ? ` · <span style="color:#38bdf8;">UDP <code>:${this._esc(inst.bedrock_port)}</code></span>`
+        : '';
+      const primaryAddrRow = inst.display_address
         ? `<div class="hub-card-addr">
-             <span><code>:${this._esc(inst.mc_port)}</code> · <strong class="hub-connect-addr">${this._esc(inst.display_address)}</strong></span>
+             <span><code>:${this._esc(inst.mc_port)}</code>${udpTag} · <strong class="hub-connect-addr">${this._esc(inst.display_address)}</strong></span>
              <button type="button" class="btn-copy-address" onclick="Admin.copyServerAddress('${this._esc(inst.display_address)}')">${this._esc(this._t('banner_copy_ip', 'Copiar IP'))}</button>
            </div>`
-        : `<div class="hub-card-addr"><span>${this._esc(this._t('admin_field_mc_port', 'Puerto Minecraft'))}: <code>:${this._esc(inst.mc_port)}</code></span></div>`;
+        : `<div class="hub-card-addr"><span>${this._esc(this._t('admin_field_mc_port', 'Puerto Minecraft'))}: <code>:${this._esc(inst.mc_port)}</code>${udpTag}</span></div>`;
+      const bedrockAddrRow = inst.bedrock_display_address
+        ? `<div class="hub-card-addr" style="margin-top:4px;">
+             <span><span style="color:#38bdf8;">UDP</span>${inst.bedrock_port ? ` <code>:${this._esc(inst.bedrock_port)}</code>` : ''} · <strong class="hub-connect-addr">${this._esc(inst.bedrock_display_address)}</strong></span>
+             <button type="button" class="btn-copy-address" onclick="Admin.copyServerAddress('${this._esc(inst.bedrock_display_address)}')">${this._esc(this._t('banner_copy_ip', 'Copiar IP'))}</button>
+           </div>`
+        : '';
+      const addrBox = `${primaryAddrRow}${bedrockAddrRow}`;
       const ramGb = Math.round((inst.max_ram_mb || 2048) / 1024 * 10) / 10;
       const lockTip = this._t('disk_quota_power_locked', 'Bloqueado: cuota de disco superada. Libera espacio primero.');
       const powerBtn = (!inst.suspended && canPower)
@@ -232,7 +248,8 @@ const Admin = {
               <div class="hub-card-sub">${this._esc(swLabel)} · <span>${this._esc(inst.id)}</span></div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; flex-wrap:wrap; justify-content:flex-end;">
+            ${editionBadge}
             ${ownerTag}
             ${statusBadge}
           </div>
@@ -1336,28 +1353,57 @@ const Admin = {
     this.redrawNetworkChart();
   },
 
+  _formatEditionLabel(edition) {
+    const ed = (edition || 'java').toLowerCase();
+    if (ed === 'bedrock') return this._t('admin_edition_short_bedrock', 'Bedrock');
+    if (ed === 'geyser') return this._t('admin_edition_short_geyser', 'Geyser');
+    return this._t('admin_edition_short_java', 'Java');
+  },
+
+  _formatEditionBadge(edition) {
+    const ed = (edition || 'java').toLowerCase();
+    const label = this._formatEditionLabel(ed);
+    if (ed === 'bedrock') {
+      return `<span class="badge" style="background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#34d399; font-size:0.68rem; padding:1px 6px;">${this._esc(label)}</span>`;
+    }
+    if (ed === 'geyser') {
+      return `<span class="badge" style="background:rgba(168,85,247,0.14); border:1px solid rgba(168,85,247,0.4); color:#c084fc; font-size:0.68rem; padding:1px 6px;">${this._esc(label)}</span>`;
+    }
+    return `<span class="badge" style="background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.35); color:#38bdf8; font-size:0.68rem; padding:1px 6px;">${this._esc(label)}</span>`;
+  },
+
+  _getUsedPortsMap(editId = '') {
+    const map = new Map();
+    this.instances.forEach(inst => {
+      if (editId && String(inst.id) === String(editId)) return;
+      const label = inst.name || inst.id;
+      const p1 = Number(inst.mc_port);
+      if (p1) map.set(p1, label);
+      const p2 = Number(inst.bedrock_port);
+      if (p2) map.set(p2, label);
+    });
+    return map;
+  },
+
   validateInstancePort() {
     const portEl = document.getElementById('admin-inst-port');
     const portErr = document.getElementById('admin-inst-port-error');
     const editId = (document.getElementById('admin-inst-edit-id')?.value || '').trim();
+    const edition = (document.getElementById('admin-inst-edition')?.value || 'java').toLowerCase();
+    const pickerMode = edition === 'bedrock' ? 'bedrock' : 'java';
     if (!portEl) return { valid: true, message: '' };
 
     const raw = (portEl.value || '').trim();
     const port = Number(raw);
     let errMsg = '';
+    const usedMap = this._getUsedPortsMap(editId);
 
     if (!raw || !Number.isInteger(port) || port < 1024 || port > 65535) {
       errMsg = this._t('admin_err_port_range', 'El puerto debe ser un número entero entre 1024 y 65535.');
-    } else {
-      const conflict = this.instances.find(i => i.id !== editId && Number(i.mc_port) === port);
-      if (conflict) {
-        errMsg = this._tf('admin_err_port_in_use', [port, conflict.name || conflict.id], `El puerto ${port} ya está en uso por "${conflict.name || conflict.id}".`);
-      } else if (port >= 19133 && port <= 19999 && port % 2 === 1) {
-        const pairConflict = this.instances.find(i => i.id !== editId && Number(i.mc_port) === (port - 1));
-        if (pairConflict) {
-          errMsg = this._tf('admin_err_port_bedrock_v6', [port, pairConflict.name || pairConflict.id, port - 1], `El puerto ${port} está reservado como par IPv6 de Bedrock para "${pairConflict.name || pairConflict.id}" (puerto ${port - 1}). Usa otro puerto.`);
-        }
-      }
+    } else if (usedMap.has(port)) {
+      errMsg = this._tf('admin_err_port_in_use', [port, usedMap.get(port)], `El puerto ${port} ya está en uso por "${usedMap.get(port)}".`);
+    } else if (port >= 19133 && port <= 19999 && port % 2 === 1 && usedMap.has(port - 1)) {
+      errMsg = this._tf('admin_err_port_bedrock_v6', [port, usedMap.get(port - 1), port - 1], `El puerto ${port} está reservado como par IPv6 de Bedrock para "${usedMap.get(port - 1)}" (puerto ${port - 1}). Usa otro puerto.`);
     }
 
     if (errMsg) {
@@ -1366,6 +1412,7 @@ const Admin = {
         portErr.textContent = errMsg;
         portErr.style.display = 'block';
       }
+      this.renderPortPicker('admin-inst-port-picker', 'admin-inst-port', editId, pickerMode);
       return { valid: false, message: errMsg };
     }
 
@@ -1374,7 +1421,139 @@ const Admin = {
       portErr.textContent = '';
       portErr.style.display = 'none';
     }
+    const hintEl = document.getElementById('admin-inst-port-hint');
+    if (hintEl) {
+      const pool = this._getEffectivePortPool();
+      if (this._isPortInPool(port, pool, pickerMode)) {
+        hintEl.textContent = this._t('admin_hint_port_in_pool', 'Puerto disponible dentro del rango configurado.');
+        hintEl.style.color = '#3fb950';
+      } else {
+        hintEl.textContent = this._tf(
+          'admin_hint_port_outside_pool',
+          [pool.java_spec, pool.bedrock_spec],
+          `Puerto manual disponible, pero fuera del rango configurado en .env/Compose (Java: ${pool.java_spec} · Bedrock: ${pool.bedrock_spec}).`
+        );
+        hintEl.style.color = '#d29922';
+      }
+    }
+    this.renderPortPicker('admin-inst-port-picker', 'admin-inst-port', editId, pickerMode);
     return { valid: true, message: '' };
+  },
+
+  validateInstanceBedrockPort() {
+    const edition = (document.getElementById('admin-inst-edition')?.value || 'java').toLowerCase();
+    if (edition !== 'geyser') return { valid: true, message: '' };
+    const portEl = document.getElementById('admin-inst-bedrock-port');
+    const portErr = document.getElementById('admin-inst-bedrock-port-error');
+    const hintEl = document.getElementById('admin-inst-bedrock-port-hint');
+    const editId = (document.getElementById('admin-inst-edit-id')?.value || '').trim();
+    const primaryPort = Number(document.getElementById('admin-inst-port')?.value || 0);
+    if (!portEl) return { valid: true, message: '' };
+
+    const raw = (portEl.value || '').trim();
+    const port = Number(raw);
+    let errMsg = '';
+    const usedMap = this._getUsedPortsMap(editId);
+
+    if (!raw || !Number.isInteger(port) || port < 1024 || port > 65535) {
+      errMsg = this._t('admin_err_port_range', 'El puerto debe ser un número entero entre 1024 y 65535.');
+    } else if (port === primaryPort) {
+      errMsg = this._t('admin_err_bedrock_same_port', 'El puerto UDP de Geyser no puede ser igual al puerto TCP de Java.');
+    } else if (usedMap.has(port)) {
+      errMsg = this._tf('admin_err_port_in_use', [port, usedMap.get(port)], `El puerto ${port} ya está en uso por "${usedMap.get(port)}".`);
+    } else if (port >= 19133 && port <= 19999 && port % 2 === 1 && usedMap.has(port - 1)) {
+      errMsg = this._tf('admin_err_port_bedrock_v6', [port, usedMap.get(port - 1), port - 1], `El puerto ${port} está reservado como par IPv6 de Bedrock para "${usedMap.get(port - 1)}" (puerto ${port - 1}). Usa otro puerto.`);
+    }
+
+    if (errMsg) {
+      portEl.classList.add('input-error');
+      if (portErr) {
+        portErr.textContent = errMsg;
+        portErr.style.display = 'block';
+      }
+      this.renderPortPicker('admin-inst-bedrock-port-picker', 'admin-inst-bedrock-port', editId, 'bedrock');
+      return { valid: false, message: errMsg };
+    }
+
+    portEl.classList.remove('input-error');
+    if (portErr) {
+      portErr.textContent = '';
+      portErr.style.display = 'none';
+    }
+    if (hintEl) {
+      const pool = this._getEffectivePortPool();
+      if (this._isPortInPool(port, pool, 'bedrock')) {
+        hintEl.textContent = this._t('admin_hint_port_in_pool', 'Puerto disponible dentro del rango configurado.');
+        hintEl.style.color = '#3fb950';
+      } else {
+        hintEl.textContent = this._tf(
+          'admin_hint_port_outside_pool',
+          [pool.java_spec, pool.bedrock_spec],
+          `Puerto manual disponible, pero fuera del rango configurado en .env/Compose (Java: ${pool.java_spec} · Bedrock: ${pool.bedrock_spec}).`
+        );
+        hintEl.style.color = '#d29922';
+      }
+    }
+    this.renderPortPicker('admin-inst-bedrock-port-picker', 'admin-inst-bedrock-port', editId, 'bedrock');
+    return { valid: true, message: '' };
+  },
+
+  onInstanceEditionChange(preservePorts = false) {
+    const edition = (document.getElementById('admin-inst-edition')?.value || 'java').toLowerCase();
+    const editId = (document.getElementById('admin-inst-edit-id')?.value || '').trim();
+    const portLabel = document.getElementById('admin-inst-port-label');
+    const portEl = document.getElementById('admin-inst-port');
+    const brGroup = document.getElementById('admin-inst-bedrock-port-group');
+    const brPortEl = document.getElementById('admin-inst-bedrock-port');
+    const addrLabel = document.getElementById('admin-inst-display-addr-label');
+    const brAddrGroup = document.getElementById('admin-inst-bedrock-addr-group');
+    const netGrid = document.getElementById('admin-inst-net-grid');
+    const primaryNetHead = document.getElementById('admin-inst-primary-net-head');
+    const geyserNetCard = document.getElementById('admin-inst-geyser-net-card');
+    const pool = this._getEffectivePortPool();
+
+    if (portLabel) {
+      portLabel.textContent = edition === 'bedrock'
+        ? this._t('admin_field_port_bedrock', 'Puerto Bedrock (UDP)')
+        : this._t('admin_field_port_java', 'Puerto Java (TCP)');
+    }
+    if (primaryNetHead) {
+      primaryNetHead.textContent = edition === 'bedrock'
+        ? this._t('admin_port_pool_bedrock', 'Bedrock (UDP)')
+        : this._t('admin_port_pool_java', 'Java (TCP)');
+      primaryNetHead.style.color = edition === 'bedrock' ? '#34d399' : '#38bdf8';
+    }
+    if (addrLabel) {
+      addrLabel.textContent = edition === 'geyser'
+        ? this._t('admin_field_java_display_addr', 'IP / Dominio Java (Playit.gg / TCP)')
+        : this._t('admin_field_display_addr', 'IP / Dominio de Conexión (Playit.gg / Dominio)');
+    }
+    if (netGrid) netGrid.classList.toggle('is-geyser', edition === 'geyser');
+    if (geyserNetCard) geyserNetCard.style.display = edition === 'geyser' ? 'grid' : 'none';
+    if (brGroup) {
+      brGroup.style.display = edition === 'geyser' ? 'block' : 'none';
+    }
+    if (brAddrGroup) {
+      brAddrGroup.style.display = edition === 'geyser' ? 'block' : 'none';
+    }
+    if (!preservePorts && portEl) {
+      const curPort = Number(portEl.value || 0);
+      const mode = edition === 'bedrock' ? 'bedrock' : 'java';
+      const usedMap = this._getUsedPortsMap(editId);
+      if (!curPort || usedMap.has(curPort) || !this._isPortInPool(curPort, pool, mode)) {
+        portEl.value = String(this._suggestFreePort(mode, editId));
+      }
+    }
+    if (edition === 'geyser' && brPortEl) {
+      const curBr = Number(brPortEl.value || 0);
+      const primary = Number(portEl?.value || 0);
+      const usedMap = this._getUsedPortsMap(editId);
+      if (!preservePorts || !curBr || curBr === primary || usedMap.has(curBr)) {
+        brPortEl.value = String(this._suggestFreePort('bedrock', editId, primary));
+      }
+    }
+    this.validateInstancePort();
+    if (edition === 'geyser') this.validateInstanceBedrockPort();
   },
 
   openInstanceModal(instId = null) {
@@ -1386,8 +1565,11 @@ const Admin = {
     const idEl = document.getElementById('admin-inst-edit-id');
     const nameEl = document.getElementById('admin-inst-name');
     const ownerEl = document.getElementById('admin-inst-owner');
+    const editionEl = document.getElementById('admin-inst-edition');
     const portEl = document.getElementById('admin-inst-port');
+    const brPortEl = document.getElementById('admin-inst-bedrock-port');
     const addrEl = document.getElementById('admin-inst-display-addr');
+    const brAddrEl = document.getElementById('admin-inst-bedrock-addr');
     const ramEl = document.getElementById('admin-inst-ram');
     const cpuEl = document.getElementById('admin-inst-cpu');
     const diskEl = document.getElementById('admin-inst-disk');
@@ -1399,28 +1581,32 @@ const Admin = {
       idEl.value = inst.id;
       nameEl.value = inst.name;
       ownerEl.value = String(inst.owner_id);
+      if (editionEl) editionEl.value = (inst.server_edition || 'java').toLowerCase();
       portEl.value = String(inst.mc_port);
+      if (brPortEl) brPortEl.value = inst.bedrock_port ? String(inst.bedrock_port) : '';
       addrEl.value = inst.display_address || '';
+      if (brAddrEl) brAddrEl.value = inst.bedrock_display_address || '';
       ramEl.value = String(inst.max_ram_mb);
       cpuEl.value = String(inst.max_cpu_cores);
       diskEl.value = String(inst.max_disk_gb);
       bkEl.value = String(inst.max_backups);
       if (titleEl) titleEl.textContent = this._t('admin_inst_form_edit', 'Editar Instancia');
+      this.onInstanceEditionChange(true);
     } else {
       idEl.value = '';
       nameEl.value = '';
-      const usedPorts = new Set(this.instances.map(i => Number(i.mc_port)));
-      let nextPort = 25565;
-      while (usedPorts.has(nextPort)) nextPort++;
-      portEl.value = String(nextPort);
+      if (editionEl) editionEl.value = 'java';
+      portEl.value = String(this._suggestFreePort('java'));
+      if (brPortEl) brPortEl.value = String(this._suggestFreePort('bedrock'));
       addrEl.value = '';
+      if (brAddrEl) brAddrEl.value = '';
       ramEl.value = '4096';
       cpuEl.value = '2';
       diskEl.value = '15';
       bkEl.value = '5';
       if (titleEl) titleEl.textContent = this._t('admin_inst_form_new', 'Nueva Instancia');
+      this.onInstanceEditionChange(false);
     }
-    this.validateInstancePort();
     card.style.display = 'block';
     card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   },
@@ -1435,8 +1621,15 @@ const Admin = {
     const editId = document.getElementById('admin-inst-edit-id').value;
     const ownerVal = document.getElementById('admin-inst-owner') ? Number(document.getElementById('admin-inst-owner').value) : null;
     const name = document.getElementById('admin-inst-name').value.trim();
+    const serverEdition = (document.getElementById('admin-inst-edition')?.value || 'java').toLowerCase();
     const mcPort = Number(document.getElementById('admin-inst-port').value);
+    const bedrockPort = serverEdition === 'geyser'
+      ? Number(document.getElementById('admin-inst-bedrock-port')?.value || 0)
+      : null;
     const displayAddress = document.getElementById('admin-inst-display-addr').value.trim();
+    const bedrockDisplayAddress = serverEdition === 'geyser'
+      ? (document.getElementById('admin-inst-bedrock-addr')?.value || '').trim()
+      : '';
     const maxRamMb = Number(document.getElementById('admin-inst-ram').value);
     const maxCpuCores = Number(document.getElementById('admin-inst-cpu').value);
     const maxDiskGb = Number(document.getElementById('admin-inst-disk').value);
@@ -1455,6 +1648,12 @@ const Admin = {
     if (!portCheck.valid) {
       return fail(portCheck.message, 'admin-inst-port');
     }
+    if (serverEdition === 'geyser') {
+      const brCheck = this.validateInstanceBedrockPort();
+      if (!brCheck.valid) {
+        return fail(brCheck.message, 'admin-inst-bedrock-port');
+      }
+    }
     if (!Number.isInteger(maxRamMb) || maxRamMb < 512 || maxRamMb > 262144) {
       return fail(this._t('admin_err_ram_invalid', 'La RAM máxima debe estar entre 512 MB y 262144 MB.'), 'admin-inst-ram');
     }
@@ -1470,8 +1669,11 @@ const Admin = {
 
     const payload = {
       name,
+      server_edition: serverEdition,
       mc_port: mcPort,
+      bedrock_port: bedrockPort,
       display_address: displayAddress,
+      bedrock_display_address: bedrockDisplayAddress,
       max_ram_mb: maxRamMb,
       max_cpu_cores: maxCpuCores,
       max_disk_gb: maxDiskGb,
@@ -1609,9 +1811,10 @@ const Admin = {
       const descLine = p.description
         ? `<div style="font-size:0.76rem; color:var(--text-muted); margin-top:2px;">${this._esc(p.description)}</div>`
         : '';
+      const edBadge = this._formatEditionBadge(p.server_edition || 'java');
 
       return `<tr>
-        <td><strong>${this._esc(p.name)}</strong>${descLine}</td>
+        <td><div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;"><strong>${this._esc(p.name)}</strong>${edBadge}</div>${descLine}</td>
         <td style="font-size:0.82rem; font-family:var(--font-mono);">${this._esc(resTxt)}</td>
         <td style="font-size:0.82rem;">${this._esc(priceTxt)}</td>
         <td>${activeBadge}</td>
@@ -1633,6 +1836,7 @@ const Admin = {
     const idEl = document.getElementById('admin-plan-edit-id');
     const nameEl = document.getElementById('admin-plan-name');
     const descEl = document.getElementById('admin-plan-desc');
+    const editionEl = document.getElementById('admin-plan-edition');
     const ramEl = document.getElementById('admin-plan-ram');
     const cpuEl = document.getElementById('admin-plan-cpu');
     const diskEl = document.getElementById('admin-plan-disk');
@@ -1649,6 +1853,7 @@ const Admin = {
       idEl.value = p.id;
       nameEl.value = p.name || '';
       descEl.value = p.description || '';
+      if (editionEl) editionEl.value = (p.server_edition || 'java').toLowerCase();
       ramEl.value = String(p.max_ram_mb || 2048);
       cpuEl.value = String(p.max_cpu_cores || 2);
       diskEl.value = String(p.max_disk_gb != null ? p.max_disk_gb : 10);
@@ -1663,6 +1868,7 @@ const Admin = {
       idEl.value = '';
       nameEl.value = '';
       descEl.value = '';
+      if (editionEl) editionEl.value = 'java';
       ramEl.value = '4096';
       cpuEl.value = '2';
       diskEl.value = '15';
@@ -1688,6 +1894,7 @@ const Admin = {
     const editId = document.getElementById('admin-plan-edit-id')?.value || '';
     const name = (document.getElementById('admin-plan-name')?.value || '').trim();
     const description = (document.getElementById('admin-plan-desc')?.value || '').trim();
+    const server_edition = (document.getElementById('admin-plan-edition')?.value || 'java').toLowerCase();
     const max_ram_mb = Number(document.getElementById('admin-plan-ram')?.value || 2048);
     const max_cpu_cores = Number(document.getElementById('admin-plan-cpu')?.value || 2);
     const max_disk_gb = Number(document.getElementById('admin-plan-disk')?.value || 10);
@@ -1708,7 +1915,7 @@ const Admin = {
     if (btn) btn.disabled = true;
     try {
       const payload = {
-        name, description, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
+        name, description, server_edition, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
         billing_type, billing_cycle, price, currency, is_active
       };
       const res = await fetch(editId ? `/api/admin/plans/${encodeURIComponent(editId)}` : '/api/admin/plans', {
@@ -1850,12 +2057,125 @@ const Admin = {
     }
   },
 
-  // --- Create Server Wizard Tab ---
-  _suggestFreePort() {
-    const usedPorts = new Set(this.instances.map(i => Number(i.mc_port)));
+  // --- Port Pool Selector & Create Server Wizard Tab ---
+  _getEffectivePortPool() {
+    if (this.portPool && Array.isArray(this.portPool.java) && Array.isArray(this.portPool.bedrock)) {
+      return this.portPool;
+    }
+    return {
+      java_spec: '25565-25569',
+      bedrock_spec: '19132-19141',
+      java: [25565, 25566, 25567, 25568, 25569].map(p => ({ port: p })),
+      bedrock: [19132, 19134, 19136, 19138, 19140].map(p => ({ port: p, ipv6_port: p + 1 }))
+    };
+  },
+
+  _isPortInPool(port, pool, mode = 'both') {
+    const p = Number(port);
+    if (!pool) return false;
+    if (mode === 'java') return (pool.java || []).some(e => Number(e.port) === p);
+    if (mode === 'bedrock') return (pool.bedrock || []).some(e => Number(e.port) === p);
+    return (pool.java || []).some(e => Number(e.port) === p) || (pool.bedrock || []).some(e => Number(e.port) === p);
+  },
+
+  _suggestFreePort(kind = 'java', editId = '', extraUsedPort = 0) {
+    const usedMap = this._getUsedPortsMap(editId);
+    if (extraUsedPort) usedMap.set(Number(extraUsedPort), '__self__');
+    const pool = this._getEffectivePortPool();
+    if (kind === 'bedrock') {
+      const freeBr = (pool.bedrock || []).find(e => {
+        const p = Number(e.port);
+        const v6 = Number(e.ipv6_port || (p + 1));
+        return !usedMap.has(p) && !usedMap.has(v6);
+      });
+      if (freeBr) return Number(freeBr.port);
+      let nextBr = 19132;
+      while ((usedMap.has(nextBr) || usedMap.has(nextBr + 1)) && nextBr < 65534) nextBr += 2;
+      return nextBr;
+    }
+    const freeJava = (pool.java || []).find(e => !usedMap.has(Number(e.port)));
+    if (freeJava) return Number(freeJava.port);
     let nextPort = 25565;
-    while (usedPorts.has(nextPort) && nextPort < 65535) nextPort++;
+    while (usedMap.has(nextPort) && nextPort < 65535) nextPort++;
     return nextPort;
+  },
+
+  renderPortPicker(containerId, inputId, editId = '', mode = 'both') {
+    const box = document.getElementById(containerId);
+    const inputEl = document.getElementById(inputId);
+    if (!box || !inputEl) return;
+
+    const pool = this._getEffectivePortPool();
+    const selectedPort = Number((inputEl.value || '').trim());
+    const usedMap = this._getUsedPortsMap(editId);
+
+    const renderGroup = (label, entries, isBedrock) => {
+      if (!entries || entries.length === 0) return '';
+      let freeCount = 0;
+      const chips = entries.map(entry => {
+        const port = Number(entry.port);
+        const v6 = isBedrock ? Number(entry.ipv6_port || (port + 1)) : null;
+        const ownerName = usedMap.get(port) || (v6 ? usedMap.get(v6) : null) || null;
+        const inUse = Boolean(ownerName);
+        if (!inUse) freeCount++;
+        const isSelected = selectedPort === port;
+        const title = inUse
+          ? this._tf('admin_port_chip_used_title', [port, ownerName], `Puerto ${port} ocupado por ${ownerName}`)
+          : (isBedrock
+            ? this._tf('admin_port_chip_bedrock_free_title', [port, v6], `Seleccionar puerto Bedrock ${port} (IPv6: ${v6})`)
+            : this._tf('admin_port_chip_java_free_title', [port], `Seleccionar puerto Java ${port}`));
+
+        let style = 'padding: 3px 8px; font-size: 0.74rem; font-family: var(--font-mono); border-radius: 5px; border: 1px solid ';
+        if (inUse) {
+          style += '#30363d; background: rgba(110, 118, 129, 0.12); color: #6e7681; text-decoration: line-through; cursor: not-allowed; opacity: 0.75;';
+        } else if (isSelected) {
+          style += '#38bdf8; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; font-weight: 700; cursor: pointer;';
+        } else {
+          style += 'rgba(46, 160, 67, 0.45); background: rgba(46, 160, 67, 0.1); color: #3fb950; cursor: pointer;';
+        }
+        return `<button type="button" data-pick-port="${port}" ${inUse ? 'disabled' : ''} title="${this._esc(title)}" style="${style}">:${port}</button>`;
+      }).join('');
+
+      const freeTxt = this._tf('admin_port_pool_free_count', [freeCount, entries.length], `${freeCount}/${entries.length} libres`);
+      return `
+        <div style="display:flex; flex-direction:column; gap:5px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:0.74rem; color:var(--text-dim);">
+            <span style="font-weight:600; color:#c9d1d9;">${this._esc(label)}</span>
+            <span style="color:${freeCount > 0 ? '#3fb950' : '#f85149'};">${this._esc(freeTxt)}</span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:5px;">${chips}</div>
+        </div>
+      `;
+    };
+
+    const javaLabel = this._t('admin_port_pool_java', 'Java (TCP)');
+    const bedrockLabel = this._t('admin_port_pool_bedrock', 'Bedrock (UDP)');
+    const sections = [];
+    if (mode === 'java' || mode === 'both') sections.push(renderGroup(javaLabel, pool.java || [], false));
+    if (mode === 'bedrock' || mode === 'both') sections.push(renderGroup(bedrockLabel, pool.bedrock || [], true));
+
+    box.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:8px; padding:9px 10px; background:rgba(22, 27, 34, 0.55); border:1px solid #232b42; border-radius:6px;">
+        ${sections.join('')}
+      </div>
+    `;
+
+    box.querySelectorAll('button[data-pick-port]:not([disabled])').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const picked = btn.getAttribute('data-pick-port');
+        if (!picked) return;
+        inputEl.value = picked;
+        if (inputId === 'create-srv-port') {
+          this.validateCreateServerPort();
+        } else if (inputId === 'create-srv-bedrock-port') {
+          this.validateCreateServerBedrockPort();
+        } else if (inputId === 'admin-inst-bedrock-port') {
+          this.validateInstanceBedrockPort();
+        } else {
+          this.validateInstancePort();
+        }
+      });
+    });
   },
 
   async loadCreateServerTab() {
@@ -1868,6 +2188,9 @@ const Admin = {
       const resps = await Promise.all(reqs);
       const instData = await window.readApiJson(resps[0]);
       this.instances = Array.isArray(instData.instances) ? instData.instances : [];
+      if (instData.port_pool) {
+        this.portPool = instData.port_pool;
+      }
       if (isMu && resps[1]) {
         const plansData = await window.readApiJson(resps[1]);
         this.plans = Array.isArray(plansData.plans) ? plansData.plans : [];
@@ -1912,7 +2235,8 @@ const Admin = {
           const priceLabel = p.billing_type === 'free' || Number(p.price || 0) <= 0
             ? this._t('admin_bstatus_free', 'Cortesía')
             : `${Number(p.price).toFixed(2)} ${p.currency || 'USD'}`;
-          return `<option value="${this._esc(p.id)}">${this._esc(p.name)} (${ramGb}GB · ${priceLabel})</option>`;
+          const edTag = this._formatEditionLabel(p.server_edition || 'java');
+          return `<option value="${this._esc(p.id)}">${this._esc(p.name)} [${this._esc(edTag)}] (${ramGb}GB · ${priceLabel})</option>`;
         }).join('') + `<option value="">${this._esc(this._t('create_srv_plan_custom', 'Personalizado (manual)'))}</option>`;
 
         if (activePlans.length > 0 && !planSel.value) {
@@ -1921,11 +2245,7 @@ const Admin = {
         this.applyPlanToCreateForm(planSel.value);
       }
 
-      const portEl = document.getElementById('create-srv-port');
-      if (portEl && (!portEl.value || portEl.value === '25565')) {
-        portEl.value = String(this._suggestFreePort());
-      }
-      this.validateCreateServerPort();
+      this.onCreateEditionChange(true);
       this.updateCreateNextBillingPreview();
     } catch (e) {
       this._toast(e.message || 'Error', 'danger');
@@ -1970,6 +2290,7 @@ const Admin = {
       : `${scaledAmt.toFixed(2)} ${p.currency || 'USD'} (${this._formatBillingCycle(effectiveCycle)})`;
     summaryEl.innerHTML = `
       <strong>${this._esc(p.name)}</strong>
+      ${this._formatEditionBadge(p.server_edition || 'java')}
       <span>${ramGb} GB RAM</span>
       <span>${this._esc(p.max_cpu_cores)} vCPU</span>
       <span>${this._esc(p.max_disk_gb)} GB Disco</span>
@@ -2023,33 +2344,172 @@ const Admin = {
     setVal('create-srv-billing-cycle', p.billing_cycle || 'monthly');
     setVal('create-srv-billing-amount', p.price != null ? p.price : 0);
     setVal('create-srv-billing-status', p.billing_type === 'free' ? 'free' : 'active');
+    if (p.server_edition) {
+      setVal('create-srv-edition', String(p.server_edition).toLowerCase());
+      this.onCreateEditionChange(false);
+    }
 
     this._renderCreatePlanSummary(p, p.billing_cycle || 'monthly');
     this.updateCreateNextBillingPreview();
+  },
+
+  onCreateEditionChange(onlyIfEmptyOrTaken = false) {
+    const edition = (document.getElementById('create-srv-edition')?.value || 'java').toLowerCase();
+    const portLabel = document.getElementById('create-srv-port-label');
+    const portEl = document.getElementById('create-srv-port');
+    const brGroup = document.getElementById('create-srv-bedrock-port-group');
+    const brPortEl = document.getElementById('create-srv-bedrock-port');
+    const addrLabel = document.getElementById('create-srv-address-label');
+    const brAddrGroup = document.getElementById('create-srv-bedrock-addr-group');
+    const netGrid = document.getElementById('create-srv-net-grid');
+    const primaryNetHead = document.getElementById('create-srv-primary-net-head');
+    const geyserNetCard = document.getElementById('create-srv-geyser-net-card');
+    const pool = this._getEffectivePortPool();
+    const usedMap = this._getUsedPortsMap();
+
+    if (portLabel) {
+      portLabel.textContent = edition === 'bedrock'
+        ? this._t('admin_field_port_bedrock', 'Puerto Bedrock (UDP)')
+        : this._t('admin_field_port_java', 'Puerto Java (TCP)');
+    }
+    if (primaryNetHead) {
+      primaryNetHead.textContent = edition === 'bedrock'
+        ? this._t('admin_port_pool_bedrock', 'Bedrock (UDP)')
+        : this._t('admin_port_pool_java', 'Java (TCP)');
+      primaryNetHead.style.color = edition === 'bedrock' ? '#34d399' : '#38bdf8';
+    }
+    if (addrLabel) {
+      addrLabel.textContent = edition === 'geyser'
+        ? this._t('admin_field_java_display_addr', 'IP / Dominio Java (Playit.gg / TCP)')
+        : this._t('admin_field_display_address', 'IP / Dominio de Conexión (Playit.gg / Dominio)');
+    }
+    if (netGrid) netGrid.classList.toggle('is-geyser', edition === 'geyser');
+    if (geyserNetCard) geyserNetCard.style.display = edition === 'geyser' ? 'grid' : 'none';
+    if (brGroup) {
+      brGroup.style.display = edition === 'geyser' ? 'block' : 'none';
+    }
+    if (brAddrGroup) {
+      brAddrGroup.style.display = edition === 'geyser' ? 'block' : 'none';
+    }
+    if (portEl) {
+      const mode = edition === 'bedrock' ? 'bedrock' : 'java';
+      const curPort = Number(portEl.value || 0);
+      const needsAuto = !curPort || usedMap.has(curPort) || !this._isPortInPool(curPort, pool, mode);
+      if (!onlyIfEmptyOrTaken || needsAuto) {
+        portEl.value = String(this._suggestFreePort(mode));
+      }
+    }
+    if (edition === 'geyser' && brPortEl) {
+      const primary = Number(portEl?.value || 0);
+      const curBr = Number(brPortEl.value || 0);
+      const needsBr = !curBr || curBr === primary || usedMap.has(curBr) || !this._isPortInPool(curBr, pool, 'bedrock');
+      if (!onlyIfEmptyOrTaken || needsBr) {
+        brPortEl.value = String(this._suggestFreePort('bedrock', '', primary));
+      }
+    }
+    this.validateCreateServerPort();
+    if (edition === 'geyser') this.validateCreateServerBedrockPort();
   },
 
   validateCreateServerPort() {
     const portEl = document.getElementById('create-srv-port');
     const hintEl = document.getElementById('create-srv-port-hint');
     if (!portEl || !hintEl) return true;
+    const edition = (document.getElementById('create-srv-edition')?.value || 'java').toLowerCase();
+    const pickerMode = edition === 'bedrock' ? 'bedrock' : 'java';
     const raw = (portEl.value || '').trim();
     const port = Number(raw);
+    const usedMap = this._getUsedPortsMap();
     portEl.classList.remove('input-error');
     if (!raw || !Number.isInteger(port) || port < 1024 || port > 65535) {
       portEl.classList.add('input-error');
       hintEl.textContent = this._t('admin_err_port_range', 'El puerto debe ser un número entero entre 1024 y 65535.');
       hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-port-picker', 'create-srv-port', '', pickerMode);
       return false;
     }
-    const conflict = this.instances.find(i => Number(i.mc_port) === port);
-    if (conflict) {
+    if (usedMap.has(port)) {
       portEl.classList.add('input-error');
-      hintEl.textContent = this._tf('admin_err_port_in_use', [String(port), conflict.name], `El puerto ${port} ya está ocupado por "${conflict.name}".`);
+      hintEl.textContent = this._tf('admin_err_port_in_use', [String(port), usedMap.get(port)], `El puerto ${port} ya está ocupado por "${usedMap.get(port)}".`);
       hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-port-picker', 'create-srv-port', '', pickerMode);
       return false;
     }
-    hintEl.textContent = this._t('admin_hint_port_free', 'Puerto disponible (Java: 25565+, Bedrock: 19132, 19134...)');
-    hintEl.style.color = 'var(--text-muted)';
+    if (port >= 19133 && port <= 19999 && port % 2 === 1 && usedMap.has(port - 1)) {
+      portEl.classList.add('input-error');
+      hintEl.textContent = this._tf('admin_err_port_bedrock_v6', [port, usedMap.get(port - 1), port - 1], `El puerto ${port} está reservado como par IPv6 de Bedrock para "${usedMap.get(port - 1)}" (puerto ${port - 1}). Usa otro puerto.`);
+      hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-port-picker', 'create-srv-port', '', pickerMode);
+      return false;
+    }
+    const pool = this._getEffectivePortPool();
+    if (this._isPortInPool(port, pool, pickerMode)) {
+      hintEl.textContent = this._t('admin_hint_port_in_pool', 'Puerto disponible dentro del rango configurado.');
+      hintEl.style.color = '#3fb950';
+    } else {
+      hintEl.textContent = this._tf(
+        'admin_hint_port_outside_pool',
+        [pool.java_spec, pool.bedrock_spec],
+        `Puerto manual disponible, pero fuera del rango configurado en .env/Compose (Java: ${pool.java_spec} · Bedrock: ${pool.bedrock_spec}).`
+      );
+      hintEl.style.color = '#d29922';
+    }
+    this.renderPortPicker('create-srv-port-picker', 'create-srv-port', '', pickerMode);
+    return true;
+  },
+
+  validateCreateServerBedrockPort() {
+    const edition = (document.getElementById('create-srv-edition')?.value || 'java').toLowerCase();
+    if (edition !== 'geyser') return true;
+    const portEl = document.getElementById('create-srv-bedrock-port');
+    const hintEl = document.getElementById('create-srv-bedrock-port-hint');
+    if (!portEl || !hintEl) return true;
+    const primary = Number(document.getElementById('create-srv-port')?.value || 0);
+    const raw = (portEl.value || '').trim();
+    const port = Number(raw);
+    const usedMap = this._getUsedPortsMap();
+    portEl.classList.remove('input-error');
+    if (!raw || !Number.isInteger(port) || port < 1024 || port > 65535) {
+      portEl.classList.add('input-error');
+      hintEl.textContent = this._t('admin_err_port_range', 'El puerto debe ser un número entero entre 1024 y 65535.');
+      hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-bedrock-port-picker', 'create-srv-bedrock-port', '', 'bedrock');
+      return false;
+    }
+    if (port === primary) {
+      portEl.classList.add('input-error');
+      hintEl.textContent = this._t('admin_err_bedrock_same_port', 'El puerto UDP de Geyser no puede ser igual al puerto TCP de Java.');
+      hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-bedrock-port-picker', 'create-srv-bedrock-port', '', 'bedrock');
+      return false;
+    }
+    if (usedMap.has(port)) {
+      portEl.classList.add('input-error');
+      hintEl.textContent = this._tf('admin_err_port_in_use', [String(port), usedMap.get(port)], `El puerto ${port} ya está ocupado por "${usedMap.get(port)}".`);
+      hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-bedrock-port-picker', 'create-srv-bedrock-port', '', 'bedrock');
+      return false;
+    }
+    if (port >= 19133 && port <= 19999 && port % 2 === 1 && usedMap.has(port - 1)) {
+      portEl.classList.add('input-error');
+      hintEl.textContent = this._tf('admin_err_port_bedrock_v6', [port, usedMap.get(port - 1), port - 1], `El puerto ${port} está reservado como par IPv6 de Bedrock para "${usedMap.get(port - 1)}" (puerto ${port - 1}). Usa otro puerto.`);
+      hintEl.style.color = '#f85149';
+      this.renderPortPicker('create-srv-bedrock-port-picker', 'create-srv-bedrock-port', '', 'bedrock');
+      return false;
+    }
+    const pool = this._getEffectivePortPool();
+    if (this._isPortInPool(port, pool, 'bedrock')) {
+      hintEl.textContent = this._t('admin_hint_port_in_pool', 'Puerto disponible dentro del rango configurado.');
+      hintEl.style.color = '#3fb950';
+    } else {
+      hintEl.textContent = this._tf(
+        'admin_hint_port_outside_pool',
+        [pool.java_spec, pool.bedrock_spec],
+        `Puerto manual disponible, pero fuera del rango configurado en .env/Compose (Java: ${pool.java_spec} · Bedrock: ${pool.bedrock_spec}).`
+      );
+      hintEl.style.color = '#d29922';
+    }
+    this.renderPortPicker('create-srv-bedrock-port-picker', 'create-srv-bedrock-port', '', 'bedrock');
     return true;
   },
 
@@ -2125,6 +2585,7 @@ const Admin = {
     const ids = [
       'create-srv-name',
       'create-srv-address',
+      'create-srv-bedrock-address',
       'create-srv-temp-pwd',
       'create-srv-client-fullname',
       'create-srv-client-email',
@@ -2143,21 +2604,28 @@ const Admin = {
       ownerSel.value = firstClient ? String(firstClient.id) : '__new__';
       this.onCreateOwnerChange(ownerSel.value);
     }
-    const portEl = document.getElementById('create-srv-port');
-    if (portEl) portEl.value = String(this._suggestFreePort());
+    const editionEl = document.getElementById('create-srv-edition');
+    if (editionEl && !planEl?.value) editionEl.value = 'java';
     const resetCb = document.getElementById('create-srv-reset-pwd');
     if (resetCb) resetCb.checked = false;
     this.toggleCreateTempPwd();
     this._clearFormErrors('tab-hub-create-server', 'create-srv-error');
-    this.validateCreateServerPort();
+    this.onCreateEditionChange(false);
     this.updateCreateNextBillingPreview();
   },
 
   async submitCreateServer() {
     this._clearFormErrors('tab-hub-create-server', 'create-srv-error');
     const name = (document.getElementById('create-srv-name')?.value || '').trim();
-    const mc_port = Number(document.getElementById('create-srv-port')?.value || 25565);
+    const server_edition = (document.getElementById('create-srv-edition')?.value || 'java').toLowerCase();
+    const mc_port = Number(document.getElementById('create-srv-port')?.value || (server_edition === 'bedrock' ? 19132 : 25565));
+    const bedrock_port = server_edition === 'geyser'
+      ? Number(document.getElementById('create-srv-bedrock-port')?.value || 0)
+      : null;
     const display_address = (document.getElementById('create-srv-address')?.value || '').trim();
+    const bedrock_display_address = server_edition === 'geyser'
+      ? (document.getElementById('create-srv-bedrock-address')?.value || '').trim()
+      : '';
     const ownerEl = document.getElementById('create-srv-owner');
     const ownerVal = ownerEl ? ownerEl.value : '';
     const isNewClient = ownerVal === '__new__';
@@ -2213,6 +2681,10 @@ const Admin = {
       this._showFormError('create-srv-error', document.getElementById('create-srv-port-hint')?.textContent || 'Puerto inválido', ['create-srv-port']);
       return;
     }
+    if (server_edition === 'geyser' && !this.validateCreateServerBedrockPort()) {
+      this._showFormError('create-srv-error', document.getElementById('create-srv-bedrock-port-hint')?.textContent || 'Puerto UDP inválido', ['create-srv-bedrock-port']);
+      return;
+    }
 
     const btn = document.getElementById('create-srv-submit-btn');
     if (btn) btn.disabled = true;
@@ -2224,8 +2696,11 @@ const Admin = {
         new_client_full_name,
         new_client_email,
         new_client_phone,
+        server_edition,
         mc_port,
+        bedrock_port,
         display_address,
+        bedrock_display_address,
         max_ram_mb,
         max_cpu_cores,
         max_disk_gb,

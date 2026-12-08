@@ -314,8 +314,14 @@ def test_hub_and_server_view_modes(tmp_path: Path):
     orig_db = db.db_path
     orig_multi_user = settings.multi_user
     orig_pwd = settings.admin_password
+    orig_data = settings._default_data_dir
+    orig_backups = settings._default_backups_dir
     try:
         db.rebind(tmp_path / "hub_views.db")
+        settings._default_data_dir = tmp_path / "data"
+        settings._default_backups_dir = tmp_path / "backups"
+        settings._default_data_dir.mkdir(parents=True, exist_ok=True)
+        (settings._default_data_dir / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
         settings.admin_password = "HubPassword123!"
         db.bootstrap_and_migrate(settings)
 
@@ -371,6 +377,8 @@ def test_hub_and_server_view_modes(tmp_path: Path):
     finally:
         settings.multi_user = orig_multi_user
         settings.admin_password = orig_pwd
+        settings._default_data_dir = orig_data
+        settings._default_backups_dir = orig_backups
         db.rebind(orig_db)
 
 
@@ -1921,6 +1929,100 @@ def test_smtp_email_templates_jinja_preview_and_rbac(multi_env):
         with TestClient(app) as c_cli:
             assert c_cli.post("/api/auth/login", json={"username": "prevcli", "password": "ClientPass123!"}).status_code == 200
             assert c_cli.get("/api/admin/smtp/preview?template=welcome").status_code == 403
+
+
+def test_port_pool_spec_and_admin_availability(multi_env, monkeypatch):
+    """Verify MC_JAVA_PORTS / MC_BEDROCK_PORTS parsing, editions (java/bedrock/geyser), dual-port auto-assignment, and plan inheritance."""
+    from app.config import parse_port_spec, settings
+    from app.main import app
+
+    assert parse_port_spec("25565-25567,25580", step=1) == [25565, 25566, 25567, 25580]
+    assert parse_port_spec("19132-19137/udp", step=2) == [19132, 19134, 19136]
+
+    monkeypatch.setattr(settings, "mc_java_ports_spec", "25570-25572")
+    monkeypatch.setattr(settings, "mc_bedrock_ports_spec", "19132-19137")
+
+    with TestClient(app) as admin_client:
+        assert admin_client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+
+        # 1. Java server auto-picks free TCP port from MC_JAVA_PORTS
+        c_java = admin_client.post("/api/admin/instances", json={"name": "JavaPoolOne", "server_edition": "java", "max_ram_mb": 1024})
+        assert c_java.status_code == 201
+        java_inst = c_java.json()["instance"]
+        assert java_inst["server_edition"] == "java"
+        assert java_inst["mc_port"] == 25570
+        assert java_inst["bedrock_port"] is None
+
+        # 2. Bedrock server auto-picks free UDP port from MC_BEDROCK_PORTS
+        c_br = admin_client.post("/api/admin/instances", json={"name": "BedrockPoolOne", "server_edition": "bedrock", "max_ram_mb": 1024})
+        assert c_br.status_code == 201
+        br_inst = c_br.json()["instance"]
+        assert br_inst["server_edition"] == "bedrock"
+        assert br_inst["mc_port"] == 19132
+        assert br_inst["bedrock_port"] is None
+
+        # 3. Geyser plan -> server inherits edition='geyser' and auto-picks BOTH free TCP (25571) and free UDP (19134)
+        p_res = admin_client.post(
+            "/api/admin/plans",
+            json={"name": "Plan Geyser", "server_edition": "geyser", "max_ram_mb": 2048, "max_cpu_cores": 2, "max_disk_gb": 10.0},
+        )
+        assert p_res.status_code == 201
+        plan_id = p_res.json()["plan"]["id"]
+        assert p_res.json()["plan"]["server_edition"] == "geyser"
+
+        c_gey = admin_client.post(
+            "/api/admin/instances",
+            json={
+                "name": "GeyserCrossplay",
+                "plan_id": plan_id,
+                "max_ram_mb": 1024,
+                "display_address": "java.gl.joinmc.link:25571",
+                "bedrock_display_address": "bedrock.gl.at.ply.gg:19134",
+            },
+        )
+        assert c_gey.status_code == 201
+        gey_inst = c_gey.json()["instance"]
+        assert gey_inst["server_edition"] == "geyser"
+        assert gey_inst["mc_port"] == 25571
+        assert gey_inst["bedrock_port"] == 19134
+        assert gey_inst["display_address"] == "java.gl.joinmc.link:25571"
+        assert gey_inst["bedrock_display_address"] == "bedrock.gl.at.ply.gg:19134"
+
+        # 4. Another Bedrock server cannot steal Geyser's UDP port (19134 -> 409)
+        c_conflict = admin_client.post(
+            "/api/admin/instances",
+            json={"name": "BedrockConflict", "server_edition": "bedrock", "mc_port": 19134, "max_ram_mb": 1024},
+        )
+        assert c_conflict.status_code == 409
+
+        # 5. Verify port_pool reflects all occupied TCP + UDP ports (including Geyser's dual allocation)
+        inst_res = admin_client.get("/api/admin/instances")
+        assert inst_res.status_code == 200
+        pool = inst_res.json()["port_pool"]
+        java_map = {e["port"]: e for e in pool["java"]}
+        assert java_map[25570]["in_use"] is True
+        assert java_map[25571]["in_use"] is True
+        assert java_map[25571]["used_by_name"] == "GeyserCrossplay"
+        assert java_map[25572]["in_use"] is False
+
+        bedrock_map = {e["port"]: e for e in pool["bedrock"]}
+        assert bedrock_map[19132]["in_use"] is True
+        assert bedrock_map[19134]["in_use"] is True
+        assert bedrock_map[19134]["used_by_name"] == "GeyserCrossplay"
+        assert bedrock_map[19136]["in_use"] is False
+
+        # 6. Switching Geyser instance back to Java releases its bedrock_port and clears bedrock_display_address
+        upd = admin_client.put(f"/api/admin/instances/{gey_inst['id']}", json={"server_edition": "java"})
+        assert upd.status_code == 200
+        assert upd.json()["instance"]["bedrock_port"] is None
+        assert upd.json()["instance"]["bedrock_display_address"] == ""
+        pool_after = admin_client.get("/api/admin/instances").json()["port_pool"]
+        assert {e["port"]: e for e in pool_after["bedrock"]}[19134]["in_use"] is False
+
+        ov_res = admin_client.get("/api/admin/overview")
+        assert ov_res.status_code == 200
+        assert "port_pool" in ov_res.json()
+
 
 
 
