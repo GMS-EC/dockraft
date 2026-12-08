@@ -9,3 +9,7 @@ if str(ROOT_DIR) not in sys.path:
 
 # Provide a default test ADMIN_PASSWORD so fail-closed auth works for authenticated TestClient suites
 os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password")
+# Isolate tests from developer-local .env panel resource caps (dedicated tests set them explicitly)
+os.environ["DOCKRAFT_MAX_RAM_GB"] = "0"
+os.environ["DOCKRAFT_MAX_CPU_CORES"] = "0"
+os.environ["DOCKRAFT_MAX_DISK_GB"] = "0"

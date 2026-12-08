@@ -3,7 +3,6 @@ import html
 import json
 import logging
 import asyncio
-import threading
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart

@@ -211,16 +211,18 @@ const Tasks = {
     if (t.action === 'command' && t.command) {
       return t.command;
     }
+    const preDelay = parseInt(t.pre_command_delay_seconds || 0, 10) || 0;
+    const preBadge = t.pre_command ? ` [Pre${preDelay > 0 ? ' ' + preDelay + 's' : ''}]` : '';
     switch (t.action) {
       case 'start': return 'start_server';
-      case 'stop': return 'stop_server';
-      case 'restart': return 'restart_server';
+      case 'stop': return 'stop_server' + preBadge;
+      case 'restart': return 'restart_server' + preBadge;
       case 'backup': {
         if (t.backup_policy_id && this.backupPolicies.length > 0) {
           const pol = this.backupPolicies.find(p => p.id === t.backup_policy_id);
-          if (pol) return this.trf('t_tasks_policy_prefix', [pol.name], `Política: ${pol.name}`);
+          if (pol) return this.trf('t_tasks_policy_prefix', [pol.name], `Política: ${pol.name}`) + preBadge;
         }
-        return 'backup_server';
+        return 'backup_server' + preBadge;
       }
       case 'check_updates': return 'check_versions';
       default: return t.command || t.action;
@@ -379,6 +381,12 @@ const Tasks = {
     document.getElementById('task-name-input').value = '';
     document.getElementById('task-action-select').value = 'restart';
     document.getElementById('task-command-input').value = '';
+    const preCmdEl = document.getElementById('task-pre-command-input');
+    const preDelayEl = document.getElementById('task-pre-delay-input');
+    const postCmdEl = document.getElementById('task-post-command-input');
+    if (preCmdEl) preCmdEl.value = '';
+    if (preDelayEl) preDelayEl.value = '0';
+    if (postCmdEl) postCmdEl.value = '';
     document.getElementById('task-interval-val').value = '1';
     document.getElementById('task-interval-unit').value = 'days';
     document.getElementById('task-cron-input').value = '0 4 * * *';
@@ -405,6 +413,12 @@ const Tasks = {
     document.getElementById('task-name-input').value = task.name || '';
     document.getElementById('task-action-select').value = task.action || 'restart';
     document.getElementById('task-command-input').value = task.command || '';
+    const preCmdEl = document.getElementById('task-pre-command-input');
+    const preDelayEl = document.getElementById('task-pre-delay-input');
+    const postCmdEl = document.getElementById('task-post-command-input');
+    if (preCmdEl) preCmdEl.value = task.pre_command || '';
+    if (preDelayEl) preDelayEl.value = String(task.pre_command_delay_seconds ?? 0);
+    if (postCmdEl) postCmdEl.value = task.post_command || '';
     document.getElementById('task-interval-val').value = task.interval_value || 1;
     document.getElementById('task-interval-unit').value = task.interval_unit || 'days';
     document.getElementById('task-cron-input').value = task.cron_expression || '0 4 * * *';
@@ -432,6 +446,10 @@ const Tasks = {
     const cmdGroup = document.getElementById('task-command-group');
     if (cmdGroup) {
       cmdGroup.style.display = action === 'command' ? 'block' : 'none';
+    }
+    const hooksGroup = document.getElementById('task-hooks-group');
+    if (hooksGroup) {
+      hooksGroup.style.display = ['restart', 'stop', 'backup', 'command'].includes(action) ? 'block' : 'none';
     }
     const policyGroup = document.getElementById('task-backup-policy-group');
     if (policyGroup) {
@@ -466,6 +484,12 @@ const Tasks = {
     const name = document.getElementById('task-name-input').value.trim();
     const action = document.getElementById('task-action-select').value;
     const command = document.getElementById('task-command-input').value.trim();
+    const preCmdEl = document.getElementById('task-pre-command-input');
+    const preDelayEl = document.getElementById('task-pre-delay-input');
+    const postCmdEl = document.getElementById('task-post-command-input');
+    const pre_command = preCmdEl ? preCmdEl.value.trim() : '';
+    const pre_command_delay_seconds = Math.max(0, Math.min(3600, parseInt(preDelayEl ? preDelayEl.value : '0', 10) || 0));
+    const post_command = postCmdEl ? postCmdEl.value.trim() : '';
     const schedTypeRadio = document.querySelector('input[name="task-schedule-type"]:checked');
     const schedule_type = schedTypeRadio ? schedTypeRadio.value : 'interval';
     const interval_value = parseInt(document.getElementById('task-interval-val').value) || 1;
@@ -485,6 +509,9 @@ const Tasks = {
       name,
       action,
       command,
+      pre_command,
+      pre_command_delay_seconds,
+      post_command,
       backup_policy_id,
       schedule_type,
       interval_value,

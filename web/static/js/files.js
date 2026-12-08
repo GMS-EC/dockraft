@@ -1099,14 +1099,6 @@ const Files = {
     }
   },
 
-  uploadFile(file) {
-    if (file) this.handleUploadFiles([file]);
-  },
-
-  uploadFiles(fileList) {
-    if (fileList) this.handleUploadFiles(fileList);
-  },
-
   handleUploadFiles(fileList) {
     if (!fileList || fileList.length === 0) return;
     this.hideContextMenu();

@@ -11,10 +11,19 @@ router = APIRouter(tags=["players"])
 class PlayerActionRequest(BaseModel):
     player: str
     reason: Optional[str] = ""
+    whitelist: bool = False
 
 
 class KickAllRequest(BaseModel):
     reason: Optional[str] = "Mantenimiento del servidor"
+
+
+class WhitelistToggleRequest(BaseModel):
+    enabled: bool
+
+
+class WhitelistAllRequest(BaseModel):
+    only_online: bool = False
 
 
 @router.get("/api/players/list", dependencies=[Depends(get_current_user)])
@@ -55,5 +64,33 @@ async def deop_player(req: PlayerActionRequest):
 
 @router.post("/api/players/add", dependencies=[Depends(get_current_user)])
 async def add_player(req: PlayerActionRequest):
-    return player_manager.add_player(req.player)
+    res = player_manager.add_player(req.player)
+    if req.whitelist and isinstance(res, dict) and res.get("status") == "success":
+        wl_res = await player_manager.set_whitelist_player(req.player, True)
+        if isinstance(wl_res, dict) and wl_res.get("status") == "success":
+            res["whitelisted"] = True
+            res["message"] = f"{res['message']} También añadido a la whitelist."
+        elif isinstance(wl_res, dict) and wl_res.get("status") == "error":
+            return wl_res
+    return res
+
+
+@router.post("/api/players/whitelist/toggle", dependencies=[Depends(get_current_user)])
+async def toggle_whitelist(req: WhitelistToggleRequest):
+    return await player_manager.set_whitelist_enabled(req.enabled)
+
+
+@router.post("/api/players/whitelist/add", dependencies=[Depends(get_current_user)])
+async def whitelist_add_player(req: PlayerActionRequest):
+    return await player_manager.set_whitelist_player(req.player, True)
+
+
+@router.post("/api/players/whitelist/remove", dependencies=[Depends(get_current_user)])
+async def whitelist_remove_player(req: PlayerActionRequest):
+    return await player_manager.set_whitelist_player(req.player, False)
+
+
+@router.post("/api/players/whitelist/add-all", dependencies=[Depends(get_current_user)])
+async def whitelist_add_all_players(req: WhitelistAllRequest = WhitelistAllRequest()):
+    return await player_manager.whitelist_all_players(only_online=req.only_online)
 

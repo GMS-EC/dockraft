@@ -230,10 +230,13 @@
             Comando adicional antes del respaldo (Opcional)
           </label>
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="color: var(--text-dim); font-family: var(--font-mono); font-weight: bold;">></span>
+            <span style="color: var(--text-dim); font-family: var(--font-mono); font-weight: bold;">&gt;</span>
             <input type="text" class="form-input" id="backup-config-pre-cmd" style="flex: 1;" data-i18n-placeholder="t_backup_pre_cmd_placeholder" placeholder="ej: say Creando copia de seguridad..." value="">
+            <div style="width: 105px; flex-shrink: 0;">
+              <input type="number" class="form-input" id="backup-config-pre-delay" min="0" max="3600" value="0" title="Segundos de espera antes del respaldo" data-i18n-title="t_backup_cfg_predelay_title" style="text-align: center;">
+            </div>
           </div>
-          <div class="field-hint" data-i18n="t_backup_cfg_precmd_hint">El comando save-all se ejecuta siempre de forma obligatoria antes del respaldo. Aquí puedes añadir otro comando extra.</div>
+          <div class="field-hint" data-i18n="t_backup_cfg_precmd_hint">El comando save-all se ejecuta siempre de forma obligatoria antes del respaldo. Aquí puedes añadir otro comando extra y cuántos segundos esperar tras enviarlo.</div>
         </div>
 
         <div class="form-group" style="margin-bottom: 0;">
@@ -482,6 +485,26 @@
         <label class="form-label" for="task-backup-policy-select" data-i18n="t_modal_task_backup_policy_label">Política de Respaldo a Ejecutar</label>
         <select id="task-backup-policy-select" class="form-input"></select>
         <div class="field-hint" data-i18n="t_modal_task_backup_policy_hint">Elige qué alcance y opciones de respaldo usará esta tarea. Puedes crear más políticas en la pestaña Respaldos.</div>
+      </div>
+
+      <div id="task-hooks-group" style="padding: 12px; background: rgba(22, 27, 34, 0.55); border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 14px;">
+        <div class="form-group" style="margin-bottom: 10px;">
+          <div style="display: flex; gap: 10px; align-items: flex-end;">
+            <div style="flex: 1; min-width: 0;">
+              <label class="form-label" for="task-pre-command-input" data-i18n="t_modal_task_pre_cmd_label">Comando previo (Opcional)</label>
+              <input type="text" id="task-pre-command-input" class="form-input" data-i18n-placeholder="t_modal_task_pre_cmd_ph" placeholder="Ej: say El servidor se reiniciará en 1 minuto">
+            </div>
+            <div style="width: 105px; flex-shrink: 0;">
+              <label class="form-label" for="task-pre-delay-input" data-i18n="t_modal_task_pre_delay_label">Espera (seg)</label>
+              <input type="number" min="0" max="3600" value="0" id="task-pre-delay-input" class="form-input" style="text-align: center;">
+            </div>
+          </div>
+          <div class="field-hint" data-i18n="t_modal_task_pre_cmd_hint">Se envía a la consola y espera los segundos indicados antes de ejecutar la tarea.</div>
+        </div>
+        <div class="form-group" style="margin-bottom: 0;">
+          <label class="form-label" for="task-post-command-input" data-i18n="t_modal_task_post_cmd_label">Comando posterior (Opcional)</label>
+          <input type="text" id="task-post-command-input" class="form-input" data-i18n-placeholder="t_modal_task_post_cmd_ph" placeholder="Ej: say ¡Mantenimiento completado!">
+        </div>
       </div>
 
       <div class="form-group">
@@ -832,16 +855,39 @@
 
 <!-- Modal: User Account & Change Password -->
 <div class="modal-backdrop" id="account-modal">
-  <div class="modal-box" style="max-width: 480px;">
+  <div class="modal-box" style="max-width: 540px;">
     <div class="modal-header">
       <h3 style="display: flex; align-items: center; gap: 8px;">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#3ca374" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-        <span data-i18n="account_modal_title">Mi Cuenta y Contraseña</span>
+        <span data-i18n="account_modal_title">Mi Cuenta y Seguridad</span>
       </h3>
       <button type="button" class="action-icon-btn" onclick="App.closeAccountModal()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
-    <div class="modal-body">
+    <div class="modal-body" style="max-height: 80vh; overflow-y: auto;">
       <div id="account-profile-summary" class="account-info-grid"></div>
+
+      <!-- Editable Own Profile (Admin & Clients, username stays read-only) -->
+      <div id="account-profile-section" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="font-weight:600; font-size:0.9rem; margin-bottom:10px;" data-i18n="account_profile_title">Información personal</div>
+        <div class="admin-form-grid" style="gap:10px 12px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="account-profile-fullname" data-i18n="admin_field_full_name">Nombre completo</label>
+            <input type="text" class="form-input" id="account-profile-fullname" autocomplete="name" maxlength="120" placeholder="Tu nombre">
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="account-profile-email" data-i18n="admin_field_email">Correo electrónico</label>
+            <input type="email" class="form-input" id="account-profile-email" autocomplete="email" maxlength="160" placeholder="correo@ejemplo.com">
+          </div>
+          <div class="form-group" style="margin-bottom:0; grid-column: 1 / -1;">
+            <label class="form-label" for="account-profile-phone" data-i18n="admin_field_phone">Teléfono / Contacto</label>
+            <input type="text" class="form-input" id="account-profile-phone" autocomplete="tel" maxlength="64" placeholder="+593 ... / Discord">
+          </div>
+        </div>
+        <div class="admin-form-error" id="account-profile-error" role="alert" style="display:none;"></div>
+        <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-account-save-profile" onclick="App.saveOwnProfile()" data-i18n="account_profile_save_btn">Guardar perfil</button>
+        </div>
+      </div>
 
       <div id="account-env-admin-note" class="field-hint" style="display:none; margin-top:12px; padding:10px 12px; border-radius:6px; background:rgba(255,255,255,0.04); border:1px solid var(--border-color);" data-i18n="account_env_admin_note">
         La contraseña del administrador principal se gestiona mediante ADMIN_PASSWORD en .env / docker-compose.yml.
@@ -862,6 +908,59 @@
           <input type="password" class="form-input" id="account-confirm-password" autocomplete="new-password">
         </div>
         <div class="admin-form-error" id="account-pwd-error" role="alert" style="display:none;"></div>
+      </div>
+
+      <!-- 2FA (TOTP) Security Section -->
+      <div id="account-2fa-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+          <div style="font-weight:600; font-size:0.9rem;" data-i18n="account_2fa_title">Autenticación en dos pasos (2FA / TOTP)</div>
+          <span class="badge" id="account-2fa-badge">Desactivado</span>
+        </div>
+        <div id="account-2fa-enable-area">
+          <button type="button" class="btn btn-outline btn-sm" id="btn-2fa-start-setup" onclick="App.start2FASetup()" data-i18n="account_2fa_enable_btn">Activar 2FA</button>
+          <div id="account-2fa-setup-box" style="display:none; margin-top:12px; padding:12px; background:rgba(22,27,34,0.7); border:1px solid var(--border-color); border-radius:8px;">
+            <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+              <img id="account-2fa-qr-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="2FA QR" style="width:128px; height:128px; border-radius:6px; background:#fff; padding:4px;">
+              <div style="flex:1; min-width:180px;">
+                <div class="field-hint" style="margin-bottom:6px;" data-i18n="account_2fa_scan_hint">Escanea este código QR con Google Authenticator, Authy o Bitwarden, o ingresa la clave manualmente:</div>
+                <code id="account-2fa-secret" style="display:block; padding:6px 8px; background:#0d1117; border:1px solid var(--border-color); border-radius:6px; font-size:0.78rem; word-break:break-all; margin-bottom:8px;"></code>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <input type="text" class="form-input" id="account-2fa-confirm-code" placeholder="000000" maxlength="8" inputmode="numeric" style="max-width:120px; text-align:center;">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="App.confirm2FASetup()" data-i18n="account_2fa_confirm_btn">Confirmar</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="account-2fa-disable-area" style="display:none; margin-top:8px;">
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <input type="password" class="form-input" id="account-2fa-disable-pwd" placeholder="Contraseña o código 2FA" data-i18n-placeholder="account_2fa_disable_ph" style="flex:1; min-width:160px;">
+            <button type="button" class="btn btn-danger btn-sm" onclick="App.disable2FA()" data-i18n="account_2fa_disable_btn">Desactivar 2FA</button>
+          </div>
+        </div>
+        <div id="account-2fa-backup-box" style="display:none; margin-top:10px; padding:10px 12px; background:rgba(60,163,116,0.1); border:1px solid rgba(60,163,116,0.35); border-radius:8px;">
+          <div style="font-weight:600; font-size:0.84rem; color:#7ee787; margin-bottom:6px;" data-i18n="account_2fa_backup_title">Guarda estos códigos de recuperación de un solo uso:</div>
+          <div id="account-2fa-backup-codes" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px; font-family:var(--font-mono); font-size:0.8rem;"></div>
+        </div>
+      </div>
+
+      <!-- Passkeys (WebAuthn) Section -->
+      <div id="account-passkeys-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="font-weight:600; font-size:0.9rem; margin-bottom:6px;" data-i18n="account_passkeys_title">Passkeys (Huella, Face ID, Llave de seguridad)</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <input type="text" class="form-input" id="account-passkey-name" placeholder="Nombre (ej: Windows Hello)" data-i18n-placeholder="account_passkey_name_ph" style="flex:1; min-width:160px;">
+          <button type="button" class="btn btn-outline btn-sm" id="btn-register-passkey" onclick="App.registerPasskey()" data-i18n="account_passkey_add_btn">+ Registrar Passkey</button>
+        </div>
+        <div id="account-passkeys-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </div>
+
+      <!-- Active Sessions & Login History Section -->
+      <div id="account-sessions-section" style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div style="font-weight:600; font-size:0.9rem;" data-i18n="account_sessions_title">Sesiones e historial de accesos</div>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-revoke-other-sessions" onclick="App.revokeOtherSessions()" data-i18n="account_sessions_revoke_others">Cerrar otras sesiones</button>
+        </div>
+        <div id="account-sessions-list" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
     </div>
     <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:10px;">

@@ -37,8 +37,6 @@
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span data-i18n="nav_hub_users">Usuarios</span>
       </button>
-      {% endif %}
-      {% if is_admin %}
       <button class="nav-btn" data-tab="hub-billing" id="tab-btn-hub-billing">
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
         <span data-i18n="nav_hub_billing">Facturación</span>
@@ -48,6 +46,8 @@
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         <span data-i18n="nav_hub_plans">Planes</span>
       </button>
+      {% endif %}
+      {% if is_admin %}
       <button class="nav-btn" data-tab="hub-create-server" id="tab-btn-hub-create-server">
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
         <span data-i18n="nav_hub_create_server">Crear servidor</span>
@@ -70,7 +70,7 @@
       </select>
       {% endif %}
 
-      <div class="sidebar-connect-box" id="sidebar-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress();}" title="Copiar IP de conexión" data-i18n-title="banner_copy_ip">
+      <div class="sidebar-connect-box" id="sidebar-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress('sidebar-display-address')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress('sidebar-display-address');}" title="Copiar IP de conexión" data-i18n-title="banner_copy_ip">
         <div class="sidebar-connect-head">
           <span data-i18n="banner_connect_ip_label">IP de Conexión:</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -81,6 +81,19 @@
         <code class="sidebar-connect-addr" id="sidebar-display-address" data-fallback-port="{{ active_instance.mc_port if active_instance and active_instance.mc_port else 25565 }}">:{{ active_instance.mc_port if active_instance and active_instance.mc_port else 25565 }}</code>
         {% endif %}
       </div>
+      {% if active_instance and (active_instance.bedrock_display_address or active_instance.bedrock_port) %}
+      <div class="sidebar-connect-box" id="sidebar-bedrock-connect-card" role="button" tabindex="0" onclick="App.copyDisplayAddress('sidebar-bedrock-display-address')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();App.copyDisplayAddress('sidebar-bedrock-display-address');}" title="Copiar IP Bedrock / Geyser" style="margin-top: 6px; border-color: rgba(56, 189, 248, 0.3);">
+        <div class="sidebar-connect-head">
+          <span style="color:#38bdf8;">Bedrock / Geyser (UDP):</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </div>
+        {% if active_instance.bedrock_display_address %}
+        <code class="sidebar-connect-addr" id="sidebar-bedrock-display-address">{{ active_instance.bedrock_display_address }}</code>
+        {% else %}
+        <code class="sidebar-connect-addr" id="sidebar-bedrock-display-address" data-fallback-port="{{ active_instance.bedrock_port }}">:{{ active_instance.bedrock_port }}</code>
+        {% endif %}
+      </div>
+      {% endif %}
 
       <button class="nav-btn {{ 'active' if view_mode == 'server' else '' }}" data-tab="console" id="tab-btn-console">
         <svg class="tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -126,8 +139,8 @@
   </nav>
 
   <div class="header-status">
-    {% if multi_user and current_user %}
-    <button type="button" class="user-role-pill" id="btn-open-account-modal" onclick="App.openAccountModal()" title="Mi Cuenta y Contraseña" data-i18n-title="account_modal_title">
+    {% if current_user %}
+    <button type="button" class="user-role-pill" id="btn-open-account-modal" onclick="App.openAccountModal()" title="Mi Cuenta y Seguridad" data-i18n-title="account_modal_title">
       <span class="user-pill-name">{{ current_user.username }}</span>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7; flex-shrink:0;" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
     </button>

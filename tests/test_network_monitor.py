@@ -103,9 +103,15 @@ def test_unified_admin_network_monitor_rbac_and_ui_isolation(tmp_path: Path):
     orig_pwd = settings.admin_password
     orig_user = settings.admin_user
     orig_state = settings.panel_state_dir
+    orig_data = settings._default_data_dir
+    orig_backups = settings._default_backups_dir
     try:
         db.rebind(tmp_path / "net_api.db")
         settings.panel_state_dir = tmp_path
+        settings._default_data_dir = tmp_path / "data"
+        settings._default_backups_dir = tmp_path / "backups"
+        settings._default_data_dir.mkdir(parents=True, exist_ok=True)
+        (settings._default_data_dir / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
         settings.multi_user = True
         settings.admin_user = "admin"
         settings.admin_password = "AdminPassword123!"
@@ -184,4 +190,83 @@ def test_unified_admin_network_monitor_rbac_and_ui_isolation(tmp_path: Path):
         settings.admin_password = orig_pwd
         settings.admin_user = orig_user
         settings.panel_state_dir = orig_state
+        settings._default_data_dir = orig_data
+        settings._default_backups_dir = orig_backups
+        db.rebind(orig_db)
+
+
+def test_panel_resource_budget_caps_overview_monitor_and_allocation(tmp_path: Path):
+    from app.core.network_monitor import network_monitor
+    orig_db = db.db_path
+    orig_pwd = settings.admin_password
+    orig_multi = settings.multi_user
+    orig_inst = settings.instances_dir
+    orig_data = settings._default_data_dir
+    orig_backups = settings._default_backups_dir
+    orig_ram = settings.panel_max_ram_gb
+    orig_cpu = settings.panel_max_cpu_cores
+    orig_disk = settings.panel_max_disk_gb
+    try:
+        db.rebind(tmp_path / "budget.db")
+        settings.instances_dir = tmp_path / "instances"
+        settings._default_data_dir = tmp_path / "data"
+        settings._default_backups_dir = tmp_path / "backups"
+        settings.multi_user = False
+        settings.admin_password = "BudgetPassword123!"
+        settings.panel_max_ram_gb = 4.0
+        settings.panel_max_cpu_cores = 2
+        settings.panel_max_disk_gb = 20.0
+        db.bootstrap_and_migrate(settings)
+        network_monitor.reset_history()
+
+        with TestClient(app) as client:
+            assert client.post("/api/auth/login", json={"username": "admin", "password": "BudgetPassword123!"}).status_code == 200
+
+            ov = client.get("/api/admin/overview").json()
+            assert ov["panel_budget_active"] is True
+            assert ov["host_ram_total_mb"] <= 4096.0
+            assert ov["host_cpu_cores"] <= 2
+            assert ov["host_disk_total_gb"] <= 20.0
+
+            hist = client.get("/api/admin/network/history").json()
+            assert hist["summary"]["panel_budget_active"] is True
+            assert hist["summary"]["host_ram_total_mb"] <= 4096.0
+            assert hist["summary"]["host_cpu_cores"] <= 2
+
+            # Within budget: 2048 MB RAM, 2 vCPU, 10 GB Disk -> OK
+            r1 = client.post(
+                "/api/admin/instances",
+                json={"name": "Srv 1", "mc_port": 25565, "max_ram_mb": 2048, "max_cpu_cores": 2, "max_disk_gb": 10.0},
+            )
+            assert r1.status_code == 201
+
+            # Exceeding RAM budget (2048 + 3072 > 4096) -> 400
+            r_ram_fail = client.post(
+                "/api/admin/instances",
+                json={"name": "Srv RAM", "mc_port": 25566, "max_ram_mb": 3072, "max_cpu_cores": 1, "max_disk_gb": 5.0},
+            )
+            assert r_ram_fail.status_code == 400
+
+            # Exceeding CPU cores budget (3 > 2) -> 400
+            r_cpu_fail = client.post(
+                "/api/admin/instances",
+                json={"name": "Srv CPU", "mc_port": 25567, "max_ram_mb": 1024, "max_cpu_cores": 3, "max_disk_gb": 5.0},
+            )
+            assert r_cpu_fail.status_code == 400
+
+            # Exceeding Disk budget (10 + 15 > 20) -> 400
+            r_disk_fail = client.post(
+                "/api/admin/instances",
+                json={"name": "Srv Disk", "mc_port": 25568, "max_ram_mb": 1024, "max_cpu_cores": 1, "max_disk_gb": 15.0},
+            )
+            assert r_disk_fail.status_code == 400
+    finally:
+        settings.panel_max_ram_gb = orig_ram
+        settings.panel_max_cpu_cores = orig_cpu
+        settings.panel_max_disk_gb = orig_disk
+        settings.instances_dir = orig_inst
+        settings._default_data_dir = orig_data
+        settings._default_backups_dir = orig_backups
+        settings.multi_user = orig_multi
+        settings.admin_password = orig_pwd
         db.rebind(orig_db)

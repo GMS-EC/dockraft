@@ -5,6 +5,47 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.2.0] - 2026-12-07
+
+### Añadido (Added)
+- **Espera Configurable en Tareas y Políticas de Respaldo (`app/core/task_scheduler.py`, `app/core/backup_manager.py`, `app/routers/tasks.py`, `app/routers/backups.py`, `web/templates/components/modals.html`):**
+  - Nuevo campo `pre_command_delay_seconds` (`0–3600s`) junto al comando previo y comando posterior opcional (`post_command`) en Tareas Programadas y Políticas de Respaldo, con persistencia SQLite completa (`tasks`) y ejecución asíncrona no bloqueante en `scheduler_loop()`.
+- **Auto-Reinicio Inteligente y Protección Crash-Loop (`app/core/process_manager.py`, `app/config.py`, `app/routers/server.py`, `web/templates/tabs/settings.html`, `web/static/js/settings.js`):**
+  - Parámetros configurables en Ajustes (`crash_max_retries`, `crash_window_seconds`, `crash_restart_delay_seconds`), omisión de reinicio si la instancia está suspendida o excede disco (`105%`), y pausa automática al detectar bucle de caídas creando una alerta persistente (`crash_loop_stopped`) y notificación Telegram crítica.
+- **Soporte Nativo de Velocity Proxy (`app/core/server_properties.py`, `app/core/java_manager.py`, `app/core/process_manager.py`, `app/core/downloader.py`, `web/templates/tabs/installer.html`, `web/static/css/redesign.css`):**
+  - Tarjeta **Velocity Proxy** en cuadrícula `3 × 3`, recomendación automática de Java 21, generación/sincronización de puerto en `velocity.toml` (sin `server.properties` ni `eula.txt`), arranque sin `nogui` con flags G1GC para proxy, apagado limpio con `shutdown` y exclusión de `/tps` y `save-all`.
+- **Sub-usuarios con Permisos Granulares por Servidor (`app/core/database.py`, `app/main.py`, `app/routers/server.py`, `app/routers/admin.py`, `web/templates/tabs/settings.html`, `web/static/js/app.js`, `web/static/js/settings.js`):**
+  - Tabla `instance_members` en SQLite con 8 permisos granulares (`console`, `power`, `players`, `files`, `backups`, `tasks`, `settings`, `installer`), enforcement central en middleware HTTP y WebSocket `/ws/console`, creación inline de cuentas `client`, presets (*Moderador*, *Co-Admin*) y ocultamiento completo de facturación para colaboradores.
+- **Seguridad Avanzada: 2FA (TOTP), Passkeys (WebAuthn), Sesiones Activas y Recuperación por Correo (`app/core/mfa.py`, `app/core/mailer.py`, `app/routers/auth.py`, `app/routers/admin.py`, `web/templates/emails/security_alert.html`, `web/templates/emails/password_reset_code.html`, `web/templates/login.html`, `web/static/js/login.js`, `web/templates/components/modals.html`, `web/static/js/app.js`):**
+  - Verificación en dos pasos **TOTP (RFC 6238)** con QR SVG offline (`segno`), protección anti-replay de pasos y 8 códigos de recuperación de un solo uso.
+  - Autenticación sin contraseña con **Passkeys (WebAuthn / FIDO2)** (`webauthn` importado de forma diferida), separador estilo GitHub y `autocomplete="username webauthn"` en `/login`, protección `login_limiter`, bloqueo de cuentas no-admin en modo `MULTI_USER=false`, ocultamiento de `public_key_b64`/secretos MFA y recuperación administrativa (`POST /api/admin/users/{id}/reset-mfa`).
+  - **Edición de perfil propio (`PUT /api/auth/me`)** para admin y clientes (nombre, correo, teléfono; usuario inmutable) accesible siempre desde **Mi Cuenta y Seguridad** incluso con `MULTI_USER=false`.
+  - **Historial de inicios de sesión y cierre individual por sesión** (`user_sessions`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/{id}`, `POST /api/auth/sessions/revoke-others`).
+  - **Plantillas HTML dedicadas de seguridad** (`security_alert.html` y `password_reset_code.html`) heredadas de `base_email.html` con alertas automáticas SMTP al activar/desactivar 2FA, registrar/eliminar Passkeys o cambiar contraseña, vista previa completa en Notificaciones y flujo **"¿Olvidaste tu contraseña?"** por código de 6 dígitos en `MULTI_USER=true`.
+- **Asistente de Enlace Velocity ↔ Servidores del Hub y Editor Guiado (`app/core/proxy_config.py`, `app/routers/server.py`, `web/templates/tabs/settings.html`, `web/static/js/settings.js`):**
+  - Enlace en 1 clic entre un proxy **Velocity** y servidores Paper/Purpur/Spigot del Hub (`POST /api/server/velocity/link`): sincroniza `forwarding.secret`, `[servers]`/`try` en `velocity.toml`, `online-mode=false` en `server.properties` y `config/paper-global.yml` o `spigot.yml`.
+  - Editor guiado de `velocity.toml`, `config/paper-global.yml` y `spigot.yml` (`GET/PUT /api/server/guided-config`).
+- **Presupuesto Dedicado de Recursos, KPI de Disco y Monitor Enfocado en la App (`app/config.py`, `app/core/network_monitor.py`, `app/routers/admin.py`, `web/templates/tabs/admin.html`, `web/static/js/admin.js`, `.env.example`, `docker-compose.yml`):**
+  - Nuevas variables opcionales `DOCKRAFT_MAX_RAM_GB`, `DOCKRAFT_MAX_CPU_CORES` y `DOCKRAFT_MAX_DISK_GB` (`0` = capacidad del host) para reservar recursos del servidor físico y bloquear sobre-asignaciones al crear o editar instancias, junto con la tarjeta KPI **Disco Asignado / Límite** en el Dashboard del Hub.
+  - El **Monitor** y `/api/admin/overview` miden ahora CPU, RAM y tráfico de red reales de Dockraft (panel + instancias de Minecraft) contra su presupuesto asignado en lugar de procesos ajenos del host, con etiquetas actualizadas a **Dockraft**.
+- **Ediciones de Servidor (Java / Bedrock / Geyser) y Selector Interactivo de Puertos (`app/config.py`, `app/core/database.py`, `app/routers/admin.py`, `app/main.py`, `docker-compose.yml`, `web/templates/tabs/admin.html`, `web/templates/components/header.html`, `web/templates/tabs/installer.html`, `web/static/css/redesign.css`, `web/static/js/admin.js`, `web/static/js/app.js`, `web/static/js/installer.js`):**
+  - Nuevo selector de edición (`java`, `bedrock`, `geyser`) en **Planes** y al crear/editar servidores (en modo `MULTI_USER=false` y `true`): **Java** asigna automáticamente un puerto TCP libre (`MC_JAVA_PORTS`), **Bedrock** un par UDP libre (`MC_BEDROCK_PORTS`), y **Geyser / Crossplay** asigna automáticamente ambos puertos (`mc_port` TCP + `bedrock_port` UDP) protegiendo conflictos en todo el pool.
+  - Doble campo de **IP / Dominio (Playit.gg / túnel)** exclusivo para instancias **Geyser** (`display_address` TCP + `bedrock_display_address` UDP) con botón de copia individual en el Hub y en la barra lateral del servidor.
+  - Formularios de **Crear** y **Editar servidor** rediseñados en 3 bloques limpios (*Identidad y Edición*, *Red / Puertos / Conexión* con tarjetas simétricas lado a lado en modo Geyser, y *Recursos Asignados* en 4 columnas), chips compactos de puertos disponibles/ocupados (`port_pool`) con aviso si un puerto manual queda fuera de `.env`/Compose, y filtrado automático del Instalador según la edición de la instancia.
+- **Gestión Rápida de Whitelist en Jugadores (`app/core/player_manager.py`, `app/routers/players.py`, `web/templates/tabs/players.html`, `web/static/js/players.js`):**
+  - Barra rápida de **Whitelist** para activar/desactivar la lista blanca en 1 clic (`POST /api/players/whitelist/toggle`), añadir a todos los jugadores existentes no baneados (`POST /api/players/whitelist/add-all`), botón instantáneo `+ WL` / `✓ WL` en cada fila (`POST /api/players/whitelist/add` y `/remove`) y casilla opcional al registrar un jugador manualmente, compatible con Java (`whitelist.json` / `white-list`) y Bedrock (`allowlist.json` / `allow-list`) tanto en línea como fuera de línea.
+- **Arranque Limpio sin Servidor Automático (`app/core/database.py`, `app/core/activity_manager.py`):**
+  - En instalaciones nuevas con `data/` vacío, el Hub inicia con **0 servidores** para crear el primero manualmente desde **Crear servidor** (conservando la migración automática de `default` solo cuando se detecta un servidor legado previo).
+- **Aislamiento Mono-Usuario (`MULTI_USER=false`) y Pulido Móvil (`web/templates/components/header.html`, `web/templates/tabs/admin.html`, `web/static/css/redesign.css`, `app/routers/admin.py`):**
+  - Ocultamiento y bloqueo `403` de **Facturación**, **Planes**, automatización de cobros y recuperación de contraseña cuando `MULTI_USER=false`, dejando **Notificaciones** limpia para alertas de seguridad y Telegram.
+  - Ajustes responsivos para pantallas móviles (`≤ 640px`), caché PWA actualizada a `dockraft-v20` y limpieza de código muerto/legado.
+
+### Notas de actualización desde v2.1.0
+- **Migración SQLite automática y no destructiva:** Al iniciar `v2.2.0`, `dockraft.db` agrega columnas nuevas en `tasks` y `users`, y crea las tablas `instance_members`, `user_passkeys` y `user_sessions` sin pérdida de datos.
+- **Dependencias ligeras y caché PWA:** Se añaden `webauthn>=2.2.0` y `segno>=1.6.1` en `requirements.txt`, y se actualiza el Service Worker a `dockraft-v20`.
+
+---
+
 ## [2.1.0] - 2026-12-07
 
 ### Añadido (Added)

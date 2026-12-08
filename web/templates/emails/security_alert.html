@@ -1,0 +1,11 @@
+{% extends "base_email.html" %}
+{% block extra_body %}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:16px; background-color:#1b1e23; border:1px solid #2c313a; border-left:3px solid {{ (accent or '#3ca374')|e }}; border-radius:8px; overflow:hidden;">
+  <tr>
+    <td style="padding:12px 14px; font-size:13px; line-height:1.55; color:#9ca3af;">
+      <strong style="color:#e5e7eb; display:block; margin-bottom:4px;">{{ security_notice_title or '¿No reconoces esta actividad?' }}</strong>
+      {{ security_notice_body or 'Si no realizaste este cambio, cambia tu contraseña de inmediato y revisa tus sesiones, 2FA y Passkeys desde Mi Cuenta.' }}
+    </td>
+  </tr>
+</table>
+{% endblock %}

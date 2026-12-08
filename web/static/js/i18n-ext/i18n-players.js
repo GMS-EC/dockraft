@@ -113,12 +113,38 @@
     t_player_deop_confirm_msg: '¿Confirmas quitar permisos de Operador (DEOP) a {0}?',
     t_player_deop_confirm_btn: 'Quitar OP',
 
+    // --- Quick Whitelist bar & row controls ---
+    t_player_wl_title: 'Whitelist',
+    t_player_wl_enabled: 'Activa',
+    t_player_wl_disabled: 'Desactivada',
+    t_player_wl_count_badge: '{0} en whitelist',
+    t_player_wl_btn_enable: 'Activar Whitelist',
+    t_player_wl_btn_disable: 'Desactivar Whitelist',
+    t_player_wl_toggle_title: 'Activar o desactivar la whitelist del servidor',
+    t_player_wl_add_all: 'Añadir existentes',
+    t_player_wl_add_all_count: 'Añadir existentes ({0})',
+    t_player_wl_all_added: 'Todos en whitelist',
+    t_player_wl_add_all_title: 'Añadir todos los jugadores existentes a la whitelist',
+    t_player_wl_add_all_confirm_title: 'Añadir jugadores a la Whitelist',
+    t_player_wl_add_all_confirm_msg: '¿Deseas añadir a los {0} jugador(es) existentes a la whitelist?',
+    t_player_wl_add_all_confirm_btn: 'Añadir a Whitelist',
+    t_player_wl_badge_title: 'Permitido en la whitelist',
+    t_player_btn_wl_add: '+ WL',
+    t_player_btn_wl_remove: '✓ WL',
+    t_player_btn_wl_add_title: 'Añadir a la whitelist',
+    t_player_btn_wl_remove_title: 'Quitar de la whitelist',
+    t_player_modal_add_whitelist: 'Añadir también a la Whitelist',
+
     // --- Error toast fallbacks ---
     t_player_err_kick: 'Error al expulsar',
     t_player_err_kickall: 'Error al expulsar a todos',
     t_player_err_ban: 'Error al banear',
     t_player_err_pardon: 'Error al desbanear',
-    t_player_err_op: 'Error al cambiar permisos de operador'
+    t_player_err_op: 'Error al cambiar permisos de operador',
+    t_player_err_add: 'Error al añadir jugador',
+    t_player_err_wl_toggle: 'Error al cambiar el estado de la whitelist',
+    t_player_err_wl_player: 'Error al actualizar la whitelist del jugador',
+    t_player_err_wl_all: 'Error al añadir jugadores a la whitelist'
   }, {
     // --- Players tab headers / toolbar ---
     t_player_section_title: 'Players:',
@@ -228,11 +254,37 @@
     t_player_deop_confirm_msg: 'Do you want to remove Operator (DEOP) permissions from {0}?',
     t_player_deop_confirm_btn: 'Remove OP',
 
+    // --- Quick Whitelist bar & row controls ---
+    t_player_wl_title: 'Whitelist',
+    t_player_wl_enabled: 'Enabled',
+    t_player_wl_disabled: 'Disabled',
+    t_player_wl_count_badge: '{0} whitelisted',
+    t_player_wl_btn_enable: 'Enable Whitelist',
+    t_player_wl_btn_disable: 'Disable Whitelist',
+    t_player_wl_toggle_title: 'Enable or disable the server whitelist',
+    t_player_wl_add_all: 'Add existing',
+    t_player_wl_add_all_count: 'Add existing ({0})',
+    t_player_wl_all_added: 'All whitelisted',
+    t_player_wl_add_all_title: 'Add all existing players to the whitelist',
+    t_player_wl_add_all_confirm_title: 'Add Players to Whitelist',
+    t_player_wl_add_all_confirm_msg: 'Do you want to add the {0} existing player(s) to the whitelist?',
+    t_player_wl_add_all_confirm_btn: 'Add to Whitelist',
+    t_player_wl_badge_title: 'Allowed on the whitelist',
+    t_player_btn_wl_add: '+ WL',
+    t_player_btn_wl_remove: '✓ WL',
+    t_player_btn_wl_add_title: 'Add to whitelist',
+    t_player_btn_wl_remove_title: 'Remove from whitelist',
+    t_player_modal_add_whitelist: 'Also add to Whitelist',
+
     // --- Error toast fallbacks ---
     t_player_err_kick: 'Error kicking player',
     t_player_err_kickall: 'Error kicking all players',
     t_player_err_ban: 'Error banning player',
     t_player_err_pardon: 'Error unbanning player',
-    t_player_err_op: 'Error changing operator permissions'
+    t_player_err_op: 'Error changing operator permissions',
+    t_player_err_add: 'Error adding player',
+    t_player_err_wl_toggle: 'Error toggling whitelist',
+    t_player_err_wl_player: 'Error updating player whitelist',
+    t_player_err_wl_all: 'Error adding players to whitelist'
   });
 })();

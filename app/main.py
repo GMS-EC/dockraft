@@ -4,7 +4,7 @@ import json
 import time
 import logging
 import asyncio
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, Optional, List, Tuple
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, status
@@ -16,7 +16,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from app.config import settings, BASE_DIR, APP_VERSION
-from app.core.database import db
+from app.core.database import db, VALID_INSTANCE_PERMISSIONS
 from app.core.instance_context import (
     get_current_instance_id,
     instance_scope,
@@ -30,7 +30,6 @@ from app.core.network_monitor import network_monitor
 from app.core.security import (
     decode_session_token,
     get_token_from_request,
-    verify_session_token,
     resolve_active_ws_token,
     get_current_user,
     login_limiter,
@@ -74,6 +73,49 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+def _required_permissions_for_request(path: str, method: str) -> Optional[Tuple[str, ...]]:
+    """Maps an instance-scoped HTTP request path/method to required member permission(s)."""
+    if path.startswith("/api/server/members") or path in ("/api/server/delete", "/api/activity/clear"):
+        return ("__owner__",)
+    if path in ("/api/server/start", "/api/server/stop", "/api/server/restart", "/api/server/kill"):
+        return ("power",)
+    if path == "/api/server/command":
+        return ("console",)
+    if path.startswith("/api/server/alerts/") and method in ("POST", "PUT", "DELETE", "PATCH"):
+        return ("power", "settings")
+    if path.startswith("/api/players"):
+        return ("players",)
+    if path.startswith("/api/files"):
+        return ("files",)
+    if path.startswith("/api/backups"):
+        return ("backups",)
+    if path.startswith("/api/tasks"):
+        return ("tasks",)
+    if path == "/api/server/import":
+        return ("installer",)
+    if path == "/api/server/eula" and method != "GET":
+        return ("installer", "settings", "power")
+    if path.startswith("/api/diagnostics") and method != "GET":
+        return ("console", "settings")
+    if (
+        path.startswith("/api/server/properties")
+        or path.startswith("/api/server/guided-config")
+        or path.startswith("/api/server/velocity/")
+        or path.startswith("/api/webhooks")
+        or path == "/api/metrics/reset"
+        or (path == "/api/config" and method != "GET")
+    ):
+        return ("settings",)
+    if (
+        path.startswith("/api/installer")
+        or path.startswith("/api/plugins")
+        or path.startswith("/api/mods")
+        or path.startswith("/api/modpacks")
+    ):
+        return ("installer",)
+    return None
+
+
 class InstanceContextMiddleware(BaseHTTPMiddleware):
     """Resolves the active server instance for each HTTP request and enforces ownership/suspension."""
 
@@ -113,28 +155,32 @@ class InstanceContextMiddleware(BaseHTTPMiddleware):
                 if explicit:
                     reset_current_user_ctx(tok_user)
                     return JSONResponse({"detail": f"Instancia '{requested_id}' no encontrada."}, status_code=404)
-                owned = db.list_instances() if user.get("role") == "admin" else db.list_instances(owner_id=int(user["id"]))
+                owned = db.list_instances() if user.get("role") == "admin" else db.list_instances_for_user(int(user["id"]))
                 if owned:
                     chosen_id = owned[0]["id"]
                     inst = owned[0]
             if inst:
-                if user.get("role") != "admin" and int(inst["owner_id"]) != int(user["id"]):
-                    if explicit:
-                        reset_current_user_ctx(tok_user)
-                        return JSONResponse(
-                            {"detail": "No tienes permiso para acceder a esta instancia."},
-                            status_code=403,
-                        )
-                    owned = db.list_instances(owner_id=int(user["id"]))
-                    if owned:
-                        chosen_id = owned[0]["id"]
-                        inst = owned[0]
-                    else:
-                        reset_current_user_ctx(tok_user)
-                        return JSONResponse(
-                            {"detail": "No tienes ninguna instancia asignada."},
-                            status_code=403,
-                        )
+                membership = None
+                if user.get("role") != "admin":
+                    membership = db.get_instance_membership(inst["id"], int(user["id"]))
+                    if not membership:
+                        if explicit:
+                            reset_current_user_ctx(tok_user)
+                            return JSONResponse(
+                                {"detail": "No tienes permiso para acceder a esta instancia."},
+                                status_code=403,
+                            )
+                        owned = db.list_instances_for_user(int(user["id"]))
+                        if owned:
+                            chosen_id = owned[0]["id"]
+                            inst = owned[0]
+                            membership = db.get_instance_membership(inst["id"], int(user["id"]))
+                        else:
+                            reset_current_user_ctx(tok_user)
+                            return JSONResponse(
+                                {"detail": "No tienes ninguna instancia asignada."},
+                                status_code=403,
+                            )
                 if (
                     user.get("role") != "admin"
                     and inst.get("suspended")
@@ -147,6 +193,16 @@ class InstanceContextMiddleware(BaseHTTPMiddleware):
                         {"detail": "Esta instancia está suspendida por el administrador."},
                         status_code=403,
                     )
+                if membership and membership.get("role") == "member":
+                    req_perms = _required_permissions_for_request(path, request.method)
+                    if req_perms:
+                        granted = set(membership.get("permissions") or [])
+                        if "__owner__" in req_perms or not any(p in granted for p in req_perms):
+                            reset_current_user_ctx(tok_user)
+                            return JSONResponse(
+                                {"detail": "No tienes permiso para realizar esta acción en esta instancia."},
+                                status_code=403,
+                            )
 
         tok_inst = set_current_instance_id(chosen_id)
         try:
@@ -276,7 +332,7 @@ from app.routers import (
     plugins as plugins_router,
     admin as admin_router,
 )
-from app.routers.installer import get_update_info, get_version_changelog_info
+from app.routers.installer import get_update_info
 from app.routers.auth import clear_session_cookies as _clear_session_cookies
 
 app.include_router(auth_router.router)
@@ -328,6 +384,7 @@ async def websocket_console(websocket: WebSocket):
         return
 
     ws_instance_id = "default"
+    ws_membership: Optional[Dict[str, Any]] = None
     if settings.multi_instance:
         ws_instance_id = (
             (websocket.query_params.get("instance") or "").strip()
@@ -338,9 +395,16 @@ async def websocket_console(websocket: WebSocket):
         if not inst_row:
             await websocket.close(code=4004)
             return
-        if ws_user.get("role") != "admin" and int(inst_row["owner_id"]) != int(ws_user["id"]):
-            await websocket.close(code=4003)
-            return
+        if ws_user.get("role") != "admin":
+            ws_membership = db.get_instance_membership(ws_instance_id, int(ws_user["id"]))
+            if not ws_membership:
+                await websocket.close(code=4003)
+                return
+            if ws_membership.get("role") == "member":
+                perms = set(ws_membership.get("permissions") or [])
+                if "console" not in perms and "power" not in perms:
+                    await websocket.close(code=4003)
+                    return
 
     with instance_scope(ws_instance_id):
         await websocket.accept()
@@ -397,6 +461,8 @@ async def websocket_console(websocket: WebSocket):
                     await websocket.send_json({"type": "pong"})
                 elif msg_type == "command":
                     if settings.multi_instance and ws_user.get("role") != "admin":
+                        if ws_membership and ws_membership.get("role") == "member" and "console" not in (ws_membership.get("permissions") or []):
+                            continue
                         cur_inst = db.get_instance(ws_instance_id)
                         if cur_inst and cur_inst.get("suspended"):
                             continue
@@ -479,25 +545,32 @@ async def root(request: Request):
     accessible_instances: List[Dict[str, Any]] = []
     active_inst_row: Optional[Dict[str, Any]] = None
     if settings.multi_instance:
-        rows = db.list_instances() if is_admin else db.list_instances(owner_id=int(cur_user["id"]))
-        accessible_instances = [
-            {
+        rows = db.list_instances() if is_admin else db.list_instances_for_user(int(cur_user["id"]))
+        accessible_instances = []
+        for r in rows:
+            acc_role = "admin" if is_admin else (r.get("access_role") or "owner")
+            perms = list(VALID_INSTANCE_PERMISSIONS) if acc_role in ("admin", "owner") else list(r.get("permissions") or [])
+            is_member = acc_role == "member"
+            accessible_instances.append({
                 "id": r["id"],
                 "name": r["name"],
                 "mc_port": int(r.get("mc_port", 25565)),
+                "server_edition": (r.get("server_edition") or "java").strip().lower() or "java",
+                "bedrock_port": int(r["bedrock_port"]) if r.get("bedrock_port") else None,
                 "display_address": r.get("display_address", "") or "",
+                "bedrock_display_address": r.get("bedrock_display_address", "") or "",
                 "web_url": r.get("web_url", "") or "",
                 "max_ram_mb": int(r.get("max_ram_mb", 2048)),
                 "max_cpu_cores": int(r.get("max_cpu_cores", 2)),
                 "max_disk_gb": float(r.get("max_disk_gb", 10.0)),
                 "max_backups": int(r.get("max_backups", 5)),
                 "suspended": bool(r.get("suspended", 0)),
-                "billing_type": r.get("billing_type", "recurring") or "recurring",
-                "billing_status": r.get("billing_status", "active") or "active",
-                "next_billing_date": r.get("next_billing_date", "") or "",
-            }
-            for r in rows
-        ]
+                "access_role": acc_role,
+                "permissions": perms,
+                "billing_type": "" if is_member else (r.get("billing_type", "recurring") or "recurring"),
+                "billing_status": "" if is_member else (r.get("billing_status", "active") or "active"),
+                "next_billing_date": "" if is_member else (r.get("next_billing_date", "") or ""),
+            })
         active_inst_row = next((i for i in accessible_instances if i["id"] == active_inst_id), None)
         if not active_inst_row and accessible_instances:
             active_inst_row = accessible_instances[0]
@@ -543,11 +616,20 @@ async def root(request: Request):
             "id": active_inst_id,
             "name": instance_name,
             "mc_port": settings.get_configured_mc_port() or 25565,
+            "server_edition": "java",
+            "bedrock_port": None,
             "display_address": "",
+            "bedrock_display_address": "",
             "suspended": False,
+            "access_role": "admin" if is_admin else "owner",
+            "permissions": list(VALID_INSTANCE_PERMISSIONS),
         },
         "instances": accessible_instances,
     }
+
+    active_access_role = (active_inst_row or {}).get("access_role", "admin" if is_admin else "owner")
+    can_manage_members = bool(is_admin or active_access_role == "owner")
+    active_permissions = list((active_inst_row or {}).get("permissions") or VALID_INSTANCE_PERMISSIONS)
 
     billing_banner_info: Dict[str, Any] = {
         "next_billing_date": "",
@@ -555,7 +637,7 @@ async def root(request: Request):
         "delete_scheduled_date": "",
         "show_expiring_warning": False,
     }
-    if view_mode == "server" and active_inst_row:
+    if view_mode == "server" and active_inst_row and active_access_role != "member":
         b_type = active_inst_row.get("billing_type", "recurring")
         b_status = active_inst_row.get("billing_status", "active")
         raw_due = (active_inst_row.get("next_billing_date") or "").strip()
@@ -598,6 +680,8 @@ async def root(request: Request):
             "instance_suspended": bool(dockraft_ctx["active_instance"].get("suspended", False)),
             "billing_banner_info": billing_banner_info,
             "instance_alerts": instance_alerts,
+            "can_manage_members": can_manage_members,
+            "active_permissions": active_permissions,
             "app_name": "Dockraft",
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,

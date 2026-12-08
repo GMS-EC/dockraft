@@ -34,6 +34,25 @@
         </div>
       </div>
 
+      <!-- Quick Whitelist Control Bar -->
+      <div id="players-whitelist-bar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 14px; background: rgba(22, 27, 34, 0.75); border: 1px solid #232b42; border-radius: 8px;">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3fb950" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span style="font-weight: 600; font-size: 0.86rem; color: #f0f6fc;" data-i18n="t_player_wl_title">Whitelist</span>
+          <span id="players-whitelist-status-badge" class="badge" style="background: rgba(110, 118, 129, 0.2); color: #8b949e; font-size: 0.72rem;" data-i18n="t_player_wl_disabled">Desactivada</span>
+          <span id="players-whitelist-count-badge" class="badge" style="background: rgba(46, 160, 67, 0.12); color: #3fb950; font-size: 0.72rem;">0 en whitelist</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <button type="button" id="btn-whitelist-all" class="btn btn-outline" onclick="Players.whitelistAllPlayers()" style="padding: 4px 10px; font-size: 0.78rem; min-height: 28px; border-color: #2ea043; color: #3fb950; display: inline-flex; align-items: center; gap: 5px;" title="Añadir todos los jugadores existentes a la whitelist" data-i18n-title="t_player_wl_add_all_title">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg>
+            <span id="btn-whitelist-all-label" data-i18n="t_player_wl_add_all">Añadir existentes</span>
+          </button>
+          <button type="button" id="btn-toggle-whitelist" class="btn btn-primary" onclick="Players.toggleWhitelist()" style="padding: 4px 12px; font-size: 0.78rem; min-height: 28px; display: inline-flex; align-items: center; gap: 5px;" title="Activar o desactivar la whitelist del servidor" data-i18n-title="t_player_wl_toggle_title">
+            <span id="btn-toggle-whitelist-label" data-i18n="t_player_wl_btn_enable">Activar Whitelist</span>
+          </button>
+        </div>
+      </div>
+
       <!-- Players Table -->
       <div class="table-container table-responsive" style="border: 1px solid #232b42; border-radius: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; width: 100%;">
         <table class="data-table" style="width: 100%; min-width: 320px; border-collapse: collapse; font-size: 0.85rem;">
@@ -116,6 +135,10 @@
           <input type="text" class="form-input" id="add-player-name" placeholder="ej: Marcus8604" data-i18n-placeholder="t_player_modal_name_placeholder" required>
           <div class="field-hint" data-i18n="t_player_modal_add_hint">Registra el nombre de un jugador para gestionarlo antes de que se conecte.</div>
         </div>
+        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.84rem; color: #c9d1d9; margin-top: 8px;">
+          <input type="checkbox" id="add-player-whitelist" style="accent-color: #2ea043;">
+          <span data-i18n="t_player_modal_add_whitelist">Añadir también a la Whitelist</span>
+        </label>
       </div>
       <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
         <button class="btn btn-outline" onclick="Players.closeAddModal()" data-i18n="modal_btn_cancel">Cancelar</button>

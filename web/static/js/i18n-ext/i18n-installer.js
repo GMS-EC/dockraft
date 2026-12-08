@@ -143,6 +143,7 @@
     t_install_desc_fabric: 'Ligero y rápido para jugar con mods modernos.',
     t_install_desc_forge: 'El sistema tradicional y con mayor variedad de mods.',
     t_install_desc_neoforge: 'El cargador moderno sucesor de Forge para versiones actuales con mods.',
+    t_install_desc_velocity: 'Proxy moderno y ligero de PaperMC para conectar redes multi-servidor.',
     t_install_title_modpack: 'Modpacks / Mods',
     t_install_desc_modpack: 'Busca un modpack o mod (ej. Cobblemon) e instala loader y dependencias en 1 clic.',
     t_install_desc_bedrock: 'Para jugar desde celulares, consolas (Xbox, PlayStation, Switch) y Windows.',
@@ -303,7 +304,9 @@
     t_install_mods_updates_count: '{0} actualizables',
     t_install_current_ver_tag: 'Actual',
     t_install_mods_btn_install_one: 'Instalar',
-    t_install_mods_load_error: 'No se pudo cargar la lista de mods.'
+    t_install_mods_load_error: 'No se pudo cargar la lista de mods.',
+    t_install_edition_bedrock_banner: 'Instancia configurada para Minecraft Bedrock (puerto UDP :{0}).',
+    t_install_edition_geyser_banner: 'Modo Geyser / Crossplay activo — Instala un motor Java (ej. Paper, Purpur o Velocity) en TCP :{0} y configura el plugin Geyser en el puerto UDP :{1}.'
   }, {
     // Locked banner
     t_install_banner_locked_title: 'Server Currently Installed',
@@ -446,6 +449,7 @@
     t_install_desc_fabric: 'Lightweight and fast for modern modpacks.',
     t_install_desc_forge: 'The classic, battle-tested modding ecosystem.',
     t_install_desc_neoforge: 'The modern Forge successor for current modded Minecraft versions.',
+    t_install_desc_velocity: 'Modern lightweight PaperMC proxy for linking multi-server networks.',
     t_install_title_modpack: 'Modpacks / Mods',
     t_install_desc_modpack: 'Search a modpack or mod (e.g. Cobblemon) and auto-install loader & dependencies.',
     t_install_desc_bedrock: 'For mobile devices, consoles (Xbox, PlayStation, Switch), and Windows.',
@@ -606,6 +610,8 @@
     t_install_mods_updates_count: '{0} updates',
     t_install_current_ver_tag: 'Current',
     t_install_mods_btn_install_one: 'Install',
-    t_install_mods_load_error: 'Could not load installed mods list.'
+    t_install_mods_load_error: 'Could not load installed mods list.',
+    t_install_edition_bedrock_banner: 'Instance configured for Minecraft Bedrock (UDP port :{0}).',
+    t_install_edition_geyser_banner: 'Geyser / Crossplay mode active — Install a Java engine (e.g. Paper, Purpur, or Velocity) on TCP :{0} and point the Geyser plugin to UDP port :{1}.'
   });
 })();

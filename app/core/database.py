@@ -17,6 +17,17 @@ logger = logging.getLogger("dockraft.database")
 
 _PBKDF2_ITERATIONS = 260_000
 
+VALID_INSTANCE_PERMISSIONS = (
+    "console",
+    "power",
+    "players",
+    "files",
+    "backups",
+    "tasks",
+    "settings",
+    "installer",
+)
+
 
 def _get_db_secret_key() -> str:
     try:
@@ -196,7 +207,10 @@ class DockraftDB:
                         data_dir TEXT NOT NULL,
                         backups_dir TEXT NOT NULL,
                         mc_port INTEGER NOT NULL DEFAULT 25565,
+                        server_edition TEXT NOT NULL DEFAULT 'java',
+                        bedrock_port INTEGER DEFAULT NULL,
                         display_address TEXT NOT NULL DEFAULT '',
+                        bedrock_display_address TEXT NOT NULL DEFAULT '',
                         web_url TEXT NOT NULL DEFAULT '',
                         max_ram_mb INTEGER NOT NULL DEFAULT 2048,
                         max_cpu_cores INTEGER NOT NULL DEFAULT 2,
@@ -222,6 +236,11 @@ class DockraftDB:
                         name TEXT NOT NULL,
                         action TEXT NOT NULL,
                         command TEXT NOT NULL DEFAULT '',
+                        pre_command TEXT NOT NULL DEFAULT '',
+                        pre_command_delay_seconds INTEGER NOT NULL DEFAULT 0,
+                        post_command TEXT NOT NULL DEFAULT '',
+                        backup_policy_id TEXT,
+                        system_managed INTEGER NOT NULL DEFAULT 0,
                         schedule_type TEXT NOT NULL DEFAULT 'interval',
                         interval_value INTEGER NOT NULL DEFAULT 1,
                         interval_unit TEXT NOT NULL DEFAULT 'days',
@@ -276,6 +295,7 @@ class DockraftDB:
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
                         description TEXT NOT NULL DEFAULT '',
+                        server_edition TEXT NOT NULL DEFAULT 'java',
                         max_ram_mb INTEGER NOT NULL DEFAULT 2048,
                         max_cpu_cores INTEGER NOT NULL DEFAULT 2,
                         max_disk_gb REAL NOT NULL DEFAULT 10.0,
@@ -331,6 +351,46 @@ class DockraftDB:
                     );
                     CREATE INDEX IF NOT EXISTS idx_instance_alerts_active
                         ON instance_alerts(instance_id, dismissed, id DESC);
+
+                    CREATE TABLE IF NOT EXISTS instance_members (
+                        instance_id TEXT NOT NULL REFERENCES instances(id) ON DELETE CASCADE,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        permissions_json TEXT NOT NULL DEFAULT '[]',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (instance_id, user_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_instance_members_user
+                        ON instance_members(user_id);
+
+                    CREATE TABLE IF NOT EXISTS user_passkeys (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        credential_id TEXT NOT NULL UNIQUE,
+                        public_key_b64 TEXT NOT NULL,
+                        sign_count INTEGER NOT NULL DEFAULT 0,
+                        name TEXT NOT NULL DEFAULT 'Passkey',
+                        transports_json TEXT NOT NULL DEFAULT '[]',
+                        created_at TEXT NOT NULL,
+                        last_used_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_user_passkeys_user
+                        ON user_passkeys(user_id);
+
+                    CREATE TABLE IF NOT EXISTS user_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        method TEXT NOT NULL DEFAULT 'password',
+                        ip_address TEXT NOT NULL DEFAULT '',
+                        user_agent TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        revoked INTEGER NOT NULL DEFAULT 0,
+                        revoked_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_user_sessions_user
+                        ON user_sessions(user_id, created_at DESC);
                     """
                 )
                 existing_user_cols = {
@@ -345,6 +405,10 @@ class DockraftDB:
                     ("billing_currency", "TEXT NOT NULL DEFAULT 'USD'"),
                     ("next_billing_date", "TEXT NOT NULL DEFAULT ''"),
                     ("billing_status", "TEXT NOT NULL DEFAULT 'active'"),
+                    ("totp_secret_enc", "TEXT NOT NULL DEFAULT ''"),
+                    ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                    ("totp_backup_codes_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("totp_last_step", "INTEGER NOT NULL DEFAULT 0"),
                 ]
                 for col_name, col_def in user_migrations:
                     if col_name not in existing_user_cols:
@@ -354,6 +418,9 @@ class DockraftDB:
                     row["name"] for row in conn.execute("PRAGMA table_info(instances)").fetchall()
                 }
                 inst_migrations = [
+                    ("server_edition", "TEXT NOT NULL DEFAULT 'java'"),
+                    ("bedrock_port", "INTEGER DEFAULT NULL"),
+                    ("bedrock_display_address", "TEXT NOT NULL DEFAULT ''"),
                     ("plan_id", "TEXT NOT NULL DEFAULT ''"),
                     ("plan_name", "TEXT NOT NULL DEFAULT ''"),
                     ("billing_type", "TEXT NOT NULL DEFAULT 'recurring'"),
@@ -362,10 +429,38 @@ class DockraftDB:
                     ("billing_currency", "TEXT NOT NULL DEFAULT 'USD'"),
                     ("next_billing_date", "TEXT NOT NULL DEFAULT ''"),
                     ("billing_status", "TEXT NOT NULL DEFAULT 'active'"),
+                    ("totp_secret_enc", "TEXT NOT NULL DEFAULT ''"),
+                    ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                    ("totp_backup_codes_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("totp_last_step", "INTEGER NOT NULL DEFAULT 0"),
                 ]
                 for col_name, col_def in inst_migrations:
                     if col_name not in existing_inst_cols:
                         conn.execute(f"ALTER TABLE instances ADD COLUMN {col_name} {col_def}")
+
+                existing_plan_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(plans)").fetchall()
+                }
+                plan_migrations = [
+                    ("server_edition", "TEXT NOT NULL DEFAULT 'java'"),
+                ]
+                for col_name, col_def in plan_migrations:
+                    if col_name not in existing_plan_cols:
+                        conn.execute(f"ALTER TABLE plans ADD COLUMN {col_name} {col_def}")
+
+                existing_task_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+                }
+                task_migrations = [
+                    ("pre_command", "TEXT NOT NULL DEFAULT ''"),
+                    ("pre_command_delay_seconds", "INTEGER NOT NULL DEFAULT 0"),
+                    ("post_command", "TEXT NOT NULL DEFAULT ''"),
+                    ("backup_policy_id", "TEXT"),
+                    ("system_managed", "INTEGER NOT NULL DEFAULT 0"),
+                ]
+                for col_name, col_def in task_migrations:
+                    if col_name not in existing_task_cols:
+                        conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
                 conn.commit()
             finally:
                 conn.close()
@@ -416,6 +511,21 @@ class DockraftDB:
             finally:
                 conn.close()
 
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        clean = (email or "").strip()
+        if not clean or "@" not in clean:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE email = ? COLLATE NOCASE AND is_active = 1 ORDER BY id ASC LIMIT 1",
+                    (clean,),
+                ).fetchone()
+                return self._row_to_dict(row)
+            finally:
+                conn.close()
+
     def list_users(self) -> List[Dict[str, Any]]:
         with self._lock:
             conn = self._connect()
@@ -430,6 +540,556 @@ class DockraftDB:
                     """
                 ).fetchall()
                 return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _sanitize_permissions(permissions: Optional[List[str]]) -> List[str]:
+        raw = {str(p or "").strip().lower() for p in (permissions or [])}
+        return [p for p in VALID_INSTANCE_PERMISSIONS if p in raw]
+
+    def get_instance_membership(self, instance_id: str, user_id: int) -> Optional[Dict[str, Any]]:
+        """Returns {'role': 'owner'|'member', 'permissions': [...]} for user_id on instance_id, or None."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                inst = conn.execute(
+                    "SELECT owner_id FROM instances WHERE id = ?",
+                    (instance_id,),
+                ).fetchone()
+                if not inst:
+                    return None
+                if int(inst["owner_id"]) == int(user_id):
+                    return {"role": "owner", "permissions": list(VALID_INSTANCE_PERMISSIONS)}
+                row = conn.execute(
+                    "SELECT permissions_json FROM instance_members WHERE instance_id = ? AND user_id = ?",
+                    (instance_id, int(user_id)),
+                ).fetchone()
+                if not row:
+                    return None
+                try:
+                    perms = json.loads(row["permissions_json"] or "[]")
+                except Exception:
+                    perms = []
+                return {"role": "member", "permissions": self._sanitize_permissions(perms)}
+            finally:
+                conn.close()
+
+    def list_instances_for_user(self, user_id: int) -> List[Dict[str, Any]]:
+        """Lists all owned and shared instances for user_id, annotated with access_role & permissions."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT i.*, u.username AS owner_username,
+                           CASE WHEN i.owner_id = ? THEN 'owner' ELSE 'member' END AS access_role,
+                           m.permissions_json AS member_permissions_json
+                    FROM instances i
+                    LEFT JOIN users u ON u.id = i.owner_id
+                    LEFT JOIN instance_members m ON m.instance_id = i.id AND m.user_id = ?
+                    WHERE i.owner_id = ? OR m.user_id = ?
+                    ORDER BY (i.id = 'default') DESC, i.created_at ASC
+                    """,
+                    (int(user_id), int(user_id), int(user_id), int(user_id)),
+                ).fetchall()
+                result: List[Dict[str, Any]] = []
+                for r in rows:
+                    d = dict(r)
+                    role = d.get("access_role") or "owner"
+                    raw_pj = d.pop("member_permissions_json", None)
+                    if role == "owner":
+                        d["permissions"] = list(VALID_INSTANCE_PERMISSIONS)
+                    else:
+                        try:
+                            parsed = json.loads(raw_pj or "[]")
+                        except Exception:
+                            parsed = []
+                        d["permissions"] = self._sanitize_permissions(parsed)
+                    result.append(d)
+                return result
+            finally:
+                conn.close()
+
+    def list_instance_members(self, instance_id: str) -> List[Dict[str, Any]]:
+        """Lists all sub-users with delegated access to instance_id."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT m.user_id, m.permissions_json, m.created_at, m.updated_at,
+                           u.username, u.full_name, u.email, u.is_active
+                    FROM instance_members m
+                    JOIN users u ON u.id = m.user_id
+                    WHERE m.instance_id = ?
+                    ORDER BY u.username ASC
+                    """,
+                    (instance_id,),
+                ).fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    try:
+                        perms = json.loads(r["permissions_json"] or "[]")
+                    except Exception:
+                        perms = []
+                    out.append({
+                        "user_id": int(r["user_id"]),
+                        "username": r["username"],
+                        "full_name": r["full_name"] or "",
+                        "email": r["email"] or "",
+                        "is_active": bool(r["is_active"]),
+                        "permissions": self._sanitize_permissions(perms),
+                        "created_at": r["created_at"],
+                        "updated_at": r["updated_at"],
+                    })
+                return out
+            finally:
+                conn.close()
+
+    def upsert_instance_member(
+        self,
+        instance_id: str,
+        user_id: int,
+        permissions: List[str],
+    ) -> Dict[str, Any]:
+        clean_perms = self._sanitize_permissions(permissions)
+        now = _now_iso()
+        pj = json.dumps(clean_perms)
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT created_at FROM instance_members WHERE instance_id = ? AND user_id = ?",
+                    (instance_id, int(user_id)),
+                ).fetchone()
+                created_at = existing["created_at"] if existing else now
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO instance_members(
+                        instance_id, user_id, permissions_json, created_at, updated_at
+                    ) VALUES(?, ?, ?, ?, ?)
+                    """,
+                    (instance_id, int(user_id), pj, created_at, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        members = self.list_instance_members(instance_id)
+        return next((m for m in members if m["user_id"] == int(user_id)), {
+            "user_id": int(user_id),
+            "permissions": clean_perms,
+            "created_at": now,
+            "updated_at": now,
+        })
+
+    def remove_instance_member(self, instance_id: str, user_id: int) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM instance_members WHERE instance_id = ? AND user_id = ?",
+                    (instance_id, int(user_id)),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    # --- MFA (2FA TOTP) & Passkeys ---
+    def get_user_mfa_state(self, user_id: int) -> Dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT totp_secret_enc, totp_enabled, totp_backup_codes_json, totp_last_step FROM users WHERE id = ?",
+                    (int(user_id),),
+                ).fetchone()
+                pk_cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS c FROM user_passkeys WHERE user_id = ?",
+                    (int(user_id),),
+                ).fetchone()
+                if not row:
+                    return {
+                        "totp_enabled": False,
+                        "totp_secret": "",
+                        "backup_code_hashes": [],
+                        "totp_last_step": 0,
+                        "passkeys_count": 0,
+                    }
+                try:
+                    hashes = json.loads(row["totp_backup_codes_json"] or "[]")
+                    if not isinstance(hashes, list):
+                        hashes = []
+                except Exception:
+                    hashes = []
+                return {
+                    "totp_enabled": bool(row["totp_enabled"]),
+                    "totp_secret": _decrypt_secret(row["totp_secret_enc"] or ""),
+                    "backup_code_hashes": [str(h) for h in hashes],
+                    "totp_last_step": int(row["totp_last_step"] or 0),
+                    "passkeys_count": int(pk_cnt_row["c"]) if pk_cnt_row else 0,
+                }
+            finally:
+                conn.close()
+
+    def enable_user_totp(self, user_id: int, secret: str, backup_code_hashes: List[str]) -> None:
+        enc = _encrypt_secret(secret)
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET totp_secret_enc = ?, totp_enabled = 1, totp_backup_codes_json = ?, totp_last_step = 0, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (enc, json.dumps(list(backup_code_hashes or [])), now, int(user_id)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def disable_user_totp(self, user_id: int) -> None:
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET totp_secret_enc = '', totp_enabled = 0, totp_backup_codes_json = '[]', totp_last_step = 0, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, int(user_id)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def update_user_totp_last_step(self, user_id: int, step: int) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE users SET totp_last_step = ? WHERE id = ?",
+                    (int(step), int(user_id)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def replace_user_backup_codes(self, user_id: int, hashes: List[str]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE users SET totp_backup_codes_json = ? WHERE id = ?",
+                    (json.dumps(list(hashes or [])), int(user_id)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_user_passkeys(self, user_id: int) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, user_id, credential_id, public_key_b64, sign_count, name, transports_json, created_at, last_used_at FROM user_passkeys WHERE user_id = ? ORDER BY id DESC",
+                    (int(user_id),),
+                ).fetchall()
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    try:
+                        transports = json.loads(r["transports_json"] or "[]")
+                    except Exception:
+                        transports = []
+                    out.append({
+                        "id": int(r["id"]),
+                        "user_id": int(r["user_id"]),
+                        "credential_id": r["credential_id"],
+                        "public_key_b64": r["public_key_b64"],
+                        "sign_count": int(r["sign_count"] or 0),
+                        "name": r["name"] or "Passkey",
+                        "transports": transports,
+                        "created_at": r["created_at"],
+                        "last_used_at": r["last_used_at"] or "",
+                    })
+                return out
+            finally:
+                conn.close()
+
+    def get_passkey_by_credential_id(self, credential_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                r = conn.execute(
+                    "SELECT id, user_id, credential_id, public_key_b64, sign_count, name, transports_json, created_at, last_used_at FROM user_passkeys WHERE credential_id = ?",
+                    (str(credential_id or ""),),
+                ).fetchone()
+                if not r:
+                    return None
+                try:
+                    transports = json.loads(r["transports_json"] or "[]")
+                except Exception:
+                    transports = []
+                return {
+                    "id": int(r["id"]),
+                    "user_id": int(r["user_id"]),
+                    "credential_id": r["credential_id"],
+                    "public_key_b64": r["public_key_b64"],
+                    "sign_count": int(r["sign_count"] or 0),
+                    "name": r["name"] or "Passkey",
+                    "transports": transports,
+                    "created_at": r["created_at"],
+                    "last_used_at": r["last_used_at"] or "",
+                }
+            finally:
+                conn.close()
+
+    def add_user_passkey(
+        self,
+        user_id: int,
+        credential_id: str,
+        public_key_b64: str,
+        sign_count: int,
+        name: str,
+        transports: List[str],
+    ) -> Dict[str, Any]:
+        now = _now_iso()
+        clean_name = (str(name or "").strip() or "Passkey")[:64]
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO user_passkeys(user_id, credential_id, public_key_b64, sign_count, name, transports_json, created_at, last_used_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, '')
+                    """,
+                    (int(user_id), credential_id, public_key_b64, int(sign_count or 0), clean_name, json.dumps(list(transports or [])), now),
+                )
+                pk_id = int(cur.lastrowid)
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "id": pk_id,
+            "user_id": int(user_id),
+            "credential_id": credential_id,
+            "sign_count": int(sign_count or 0),
+            "name": clean_name,
+            "transports": list(transports or []),
+            "created_at": now,
+            "last_used_at": "",
+        }
+
+    def update_passkey_usage(self, credential_id: str, sign_count: int) -> None:
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE user_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
+                    (int(sign_count or 0), now, str(credential_id or "")),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def delete_user_passkey(self, user_id: int, passkey_id: int) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM user_passkeys WHERE id = ? AND user_id = ?",
+                    (int(passkey_id), int(user_id)),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    # --- User Sessions & Login History ---
+    @staticmethod
+    def _hash_session_token(token: str) -> str:
+        return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+    def record_user_session(
+        self,
+        user_id: int,
+        token: str,
+        *,
+        method: str = "password",
+        ip_address: str = "",
+        user_agent: str = "",
+    ) -> int:
+        now = _now_iso()
+        tok_hash = self._hash_session_token(token)
+        clean_ua = str(user_agent or "").strip()[:240]
+        clean_ip = str(ip_address or "").strip()[:64]
+        clean_method = str(method or "password").strip()[:24]
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT OR REPLACE INTO user_sessions(
+                        user_id, token_hash, method, ip_address, user_agent,
+                        created_at, last_seen_at, revoked, revoked_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '')
+                    """,
+                    (int(user_id), tok_hash, clean_method, clean_ip, clean_ua, now, now),
+                )
+                sid = int(cur.lastrowid or 0)
+                # Keep the most recent 30 sessions per user
+                conn.execute(
+                    """
+                    DELETE FROM user_sessions
+                    WHERE user_id = ?
+                      AND id NOT IN (
+                          SELECT id FROM user_sessions WHERE user_id = ? ORDER BY id DESC LIMIT 30
+                      )
+                    """,
+                    (int(user_id), int(user_id)),
+                )
+                conn.commit()
+                return sid
+            finally:
+                conn.close()
+
+    def list_user_sessions(self, user_id: int, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, user_id, token_hash, method, ip_address, user_agent,
+                           created_at, last_seen_at, revoked, revoked_at
+                    FROM user_sessions
+                    WHERE user_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (int(user_id), max(1, min(50, int(limit)))),
+                ).fetchall()
+                return [
+                    {
+                        "id": int(r["id"]),
+                        "user_id": int(r["user_id"]),
+                        "token_hash": r["token_hash"],
+                        "method": r["method"] or "password",
+                        "ip_address": r["ip_address"] or "",
+                        "user_agent": r["user_agent"] or "",
+                        "created_at": r["created_at"] or "",
+                        "last_seen_at": r["last_seen_at"] or "",
+                        "revoked": bool(r["revoked"]),
+                        "revoked_at": r["revoked_at"] or "",
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+
+    def is_session_revoked_by_token(self, token: str) -> bool:
+        if not token:
+            return False
+        tok_hash = self._hash_session_token(token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT revoked FROM user_sessions WHERE token_hash = ? LIMIT 1",
+                    (tok_hash,),
+                ).fetchone()
+                return bool(row and row["revoked"])
+            finally:
+                conn.close()
+
+    def revoke_user_session(self, user_id: int, session_id: int) -> Optional[str]:
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT token_hash FROM user_sessions WHERE id = ? AND user_id = ?",
+                    (int(session_id), int(user_id)),
+                ).fetchone()
+                if not row:
+                    return None
+                conn.execute(
+                    "UPDATE user_sessions SET revoked = 1, revoked_at = ? WHERE id = ? AND user_id = ?",
+                    (now, int(session_id), int(user_id)),
+                )
+                conn.commit()
+                return str(row["token_hash"])
+            finally:
+                conn.close()
+
+    def revoke_session_by_token(self, token: str) -> None:
+        if not token:
+            return
+        now = _now_iso()
+        tok_hash = self._hash_session_token(token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE user_sessions SET revoked = 1, revoked_at = ? WHERE token_hash = ?",
+                    (now, tok_hash),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def revoke_other_user_sessions(self, user_id: int, current_token: str) -> int:
+        now = _now_iso()
+        cur_hash = self._hash_session_token(current_token) if current_token else ""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    UPDATE user_sessions
+                    SET revoked = 1, revoked_at = ?
+                    WHERE user_id = ? AND revoked = 0 AND token_hash != ?
+                    """,
+                    (now, int(user_id), cur_hash),
+                )
+                conn.commit()
+                return int(cur.rowcount or 0)
+            finally:
+                conn.close()
+
+    def update_session_token_on_refresh(self, old_token: str, new_token: str) -> None:
+        if not old_token or not new_token:
+            return
+        now = _now_iso()
+        old_hash = self._hash_session_token(old_token)
+        new_hash = self._hash_session_token(new_token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE user_sessions
+                    SET token_hash = ?, last_seen_at = ?
+                    WHERE token_hash = ? AND revoked = 0
+                    """,
+                    (new_hash, now, old_hash),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def reset_user_mfa(self, user_id: int) -> None:
+        self.disable_user_totp(user_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM user_passkeys WHERE user_id = ?", (int(user_id),))
+                conn.commit()
             finally:
                 conn.close()
 
@@ -669,7 +1329,10 @@ class DockraftDB:
         backups_dir: str,
         *,
         mc_port: int = 25565,
+        server_edition: str = "java",
+        bedrock_port: Optional[int] = None,
         display_address: str = "",
+        bedrock_display_address: str = "",
         web_url: str = "",
         max_ram_mb: int = 2048,
         max_cpu_cores: int = 2,
@@ -688,19 +1351,25 @@ class DockraftDB:
     ) -> Dict[str, Any]:
         now = _now_iso()
         cfg_json = json.dumps(runtime_config or {}, ensure_ascii=False)
+        norm_edition = (server_edition or "java").strip().lower()
+        if norm_edition not in ("java", "bedrock", "geyser"):
+            norm_edition = "java"
+        norm_bedrock_port = int(bedrock_port) if (norm_edition == "geyser" and bedrock_port) else None
+        norm_bedrock_addr = (bedrock_display_address or "").strip() if norm_edition == "geyser" else ""
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     """
                     INSERT INTO instances(
-                        id, name, owner_id, data_dir, backups_dir, mc_port, display_address, web_url,
+                        id, name, owner_id, data_dir, backups_dir, mc_port, server_edition, bedrock_port,
+                        display_address, bedrock_display_address, web_url,
                         max_ram_mb, max_cpu_cores, max_disk_gb, max_backups, suspended,
                         runtime_config_json, plan_id, plan_name, billing_type, billing_cycle,
                         billing_amount, billing_currency, next_billing_date, billing_status,
                         created_at, updated_at
                     )
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         instance_id,
@@ -709,7 +1378,10 @@ class DockraftDB:
                         str(data_dir),
                         str(backups_dir),
                         int(mc_port or 25565),
+                        norm_edition,
+                        norm_bedrock_port,
                         display_address or "",
+                        norm_bedrock_addr,
                         web_url or "",
                         int(max_ram_mb),
                         int(max_cpu_cores),
@@ -737,7 +1409,8 @@ class DockraftDB:
     def update_instance(self, instance_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
         allowed = {
             "name", "owner_id", "data_dir", "backups_dir", "mc_port",
-            "display_address", "web_url", "max_ram_mb", "max_cpu_cores",
+            "server_edition", "bedrock_port",
+            "display_address", "bedrock_display_address", "web_url", "max_ram_mb", "max_cpu_cores",
             "max_disk_gb", "max_backups", "suspended", "runtime_config_json",
             "plan_id", "plan_name", "billing_type", "billing_cycle",
             "billing_amount", "billing_currency", "next_billing_date", "billing_status",
@@ -745,6 +1418,17 @@ class DockraftDB:
         clean_fields = {k: v for k, v in fields.items() if k in allowed}
         if not clean_fields:
             return self.get_instance(instance_id)
+        if "server_edition" in clean_fields:
+            ed = str(clean_fields["server_edition"] or "java").strip().lower()
+            clean_fields["server_edition"] = ed if ed in ("java", "bedrock", "geyser") else "java"
+            if clean_fields["server_edition"] != "geyser":
+                if "bedrock_port" not in clean_fields:
+                    clean_fields["bedrock_port"] = None
+                if "bedrock_display_address" not in clean_fields:
+                    clean_fields["bedrock_display_address"] = ""
+        if "bedrock_port" in clean_fields:
+            bp = clean_fields["bedrock_port"]
+            clean_fields["bedrock_port"] = int(bp) if bp else None
         if "suspended" in clean_fields:
             clean_fields["suspended"] = 1 if clean_fields["suspended"] else 0
         clean_fields["updated_at"] = _now_iso()
@@ -807,6 +1491,16 @@ class DockraftDB:
                 for r in rows:
                     d = dict(r)
                     d["enabled"] = bool(d.get("enabled", 1))
+                    d["pre_command"] = str(d.get("pre_command") or "")
+                    try:
+                        d["pre_command_delay_seconds"] = max(0, min(3600, int(d.get("pre_command_delay_seconds") or 0)))
+                    except (TypeError, ValueError):
+                        d["pre_command_delay_seconds"] = 0
+                    d["post_command"] = str(d.get("post_command") or "")
+                    if d.get("system_managed"):
+                        d["system_managed"] = True
+                    else:
+                        d.pop("system_managed", None)
                     d.pop("instance_id", None)
                     result.append(d)
                 return result
@@ -819,12 +1513,18 @@ class DockraftDB:
             try:
                 conn.execute("DELETE FROM tasks WHERE instance_id = ?", (instance_id,))
                 for t in tasks:
+                    try:
+                        pre_delay = max(0, min(3600, int(t.get("pre_command_delay_seconds") or 0)))
+                    except (TypeError, ValueError):
+                        pre_delay = 0
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO tasks(
-                            id, instance_id, name, action, command, schedule_type,
-                            interval_value, interval_unit, cron_expression, enabled, last_run, created_at
-                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            id, instance_id, name, action, command, pre_command,
+                            pre_command_delay_seconds, post_command, backup_policy_id,
+                            system_managed, schedule_type, interval_value, interval_unit,
+                            cron_expression, enabled, last_run, created_at
+                        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(t.get("id", "")),
@@ -832,6 +1532,11 @@ class DockraftDB:
                             str(t.get("name", "Tarea")),
                             str(t.get("action", "restart")),
                             str(t.get("command", "")),
+                            str(t.get("pre_command", "") or ""),
+                            pre_delay,
+                            str(t.get("post_command", "") or ""),
+                            t.get("backup_policy_id") or None,
+                            1 if t.get("system_managed") else 0,
                             str(t.get("schedule_type", "interval")),
                             int(t.get("interval_value", 1) or 1),
                             str(t.get("interval_unit", "days")),
@@ -1068,8 +1773,27 @@ class DockraftDB:
             except Exception:
                 pass
 
+            def _has_legacy_default_server(data_dir: Path) -> bool:
+                if not data_dir.is_dir():
+                    return False
+                markers = (
+                    "dockraft_config.json",
+                    "litemc_config.json",
+                    "server.properties",
+                    "velocity.toml",
+                    "tasks.json",
+                    "activity_log.json",
+                    "webhooks.json",
+                    "players_cache.json",
+                    "server.jar",
+                    "bedrock_server",
+                    "bedrock_server.exe",
+                )
+                return any((data_dir / m).is_file() for m in markers)
+
             inst = self.get_instance("default")
-            if not inst and self.get_meta("default_instance_deleted") != "1":
+            has_legacy = _has_legacy_default_server(default_data_dir)
+            if not inst and self.get_meta("default_instance_deleted") != "1" and has_legacy:
                 def_cfg = getattr(settings_obj, "_default_runtime_config", {}) or {}
                 max_cpu = int(def_cfg.get("cpu_cores", 2) or 2)
                 max_disk = float(def_cfg.get("disk_limit_gb", 10.0) or 10.0)
@@ -1090,7 +1814,9 @@ class DockraftDB:
                     runtime_config=def_cfg,
                 )
 
-            if self.get_meta("legacy_json_migrated") == "1":
+            if self.get_meta("legacy_json_migrated") == "1" or not has_legacy:
+                if self.get_meta("legacy_json_migrated") != "1":
+                    self.set_meta("legacy_json_migrated", "1")
                 return
 
             # 1. Runtime config JSON + sync default instance specs
@@ -1211,6 +1937,7 @@ class DockraftDB:
         name: str,
         *,
         description: str = "",
+        server_edition: str = "java",
         max_ram_mb: int = 2048,
         max_cpu_cores: int = 2,
         max_disk_gb: float = 10.0,
@@ -1222,21 +1949,25 @@ class DockraftDB:
         is_active: bool = True,
     ) -> Dict[str, Any]:
         now = _now_iso()
+        norm_edition = (server_edition or "java").strip().lower()
+        if norm_edition not in ("java", "bedrock", "geyser"):
+            norm_edition = "java"
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
                     """
                     INSERT INTO plans(
-                        id, name, description, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
+                        id, name, description, server_edition, max_ram_mb, max_cpu_cores, max_disk_gb, max_backups,
                         billing_type, billing_cycle, price, currency, is_active, created_at, updated_at
                     )
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         plan_id,
                         name.strip(),
                         (description or "").strip(),
+                        norm_edition,
                         int(max_ram_mb),
                         int(max_cpu_cores),
                         float(max_disk_gb),
@@ -1257,12 +1988,15 @@ class DockraftDB:
 
     def update_plan(self, plan_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
         allowed = {
-            "name", "description", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
+            "name", "description", "server_edition", "max_ram_mb", "max_cpu_cores", "max_disk_gb",
             "max_backups", "billing_type", "billing_cycle", "price", "currency", "is_active",
         }
         clean_fields = {k: v for k, v in fields.items() if k in allowed}
         if not clean_fields:
             return self.get_plan(plan_id)
+        if "server_edition" in clean_fields and clean_fields["server_edition"] is not None:
+            ed = str(clean_fields["server_edition"]).strip().lower()
+            clean_fields["server_edition"] = ed if ed in ("java", "bedrock", "geyser") else "java"
         if "is_active" in clean_fields:
             clean_fields["is_active"] = 1 if clean_fields["is_active"] else 0
         if "currency" in clean_fields and clean_fields["currency"] is not None:

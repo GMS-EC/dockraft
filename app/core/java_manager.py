@@ -120,6 +120,9 @@ class JavaManager:
 
                 if major >= 25 or (major == 1 and minor >= 25):
                     return 25
+                elif major == 3:
+                    # Velocity 3.x requires Java 17+, Java 21 LTS recommended
+                    return 21
                 elif major == 1:
                     if minor < 17:
                         return 8

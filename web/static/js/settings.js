@@ -39,6 +39,8 @@ const Settings = {
     ]);
     this.renderViewByServerType();
     this.applyClientQuotaLocks();
+    this.loadMembers();
+    this.loadGuidedConfig();
   },
 
   applyClientQuotaLocks() {
@@ -115,7 +117,8 @@ const Settings = {
       forge: 't_setting_name_forge',
       neoforge: 't_setting_name_neoforge',
       quilt: 't_setting_name_quilt',
-      vanilla: 't_setting_name_vanilla'
+      vanilla: 't_setting_name_vanilla',
+      velocity: 't_setting_name_velocity'
     };
     const key = keys[serverType];
     if (key) return this._t(key, fallbackName);
@@ -130,6 +133,7 @@ const Settings = {
     if (serverType === 'neoforge') return this._tf('t_setting_tip_neoforge', ['mods/'], fallbackTip);
     if (serverType === 'quilt') return this._tf('t_setting_tip_quilt', ['mods/'], fallbackTip);
     if (serverType === 'vanilla') return this._t('t_setting_tip_vanilla', fallbackTip);
+    if (serverType === 'velocity') return this._tf('t_setting_tip_velocity', ['velocity.toml', 'forwarding.secret'], fallbackTip);
     return this._t('t_setting_tip_generic', fallbackTip);
   },
 
@@ -189,7 +193,7 @@ const Settings = {
     }
 
     if (titleEl) titleEl.textContent = this.javaServerName(serverType, 'Servidor Minecraft Java Edition');
-    if (editionEl) editionEl.textContent = 'Java Edition';
+    if (editionEl) editionEl.textContent = (serverType === 'velocity') ? 'Velocity Proxy' : 'Java Edition';
 
     const tipText = document.getElementById('settings-software-tip-text');
     if (tipText) tipText.innerHTML = this.javaServerTip(serverType, 'Servidor Minecraft Java Edition.');
@@ -350,6 +354,11 @@ const Settings = {
           icon: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="1"/><rect x="2" y="14" width="20" height="8" rx="1"/><line x1="6" y1="6" x2="6" y2="6"/><line x1="18" y1="18" x2="18" y2="18"/></svg>`, 
           name: 'Servidor Minecraft Vanilla', 
           tip: 'Servidor Vanilla Oficial: Sin modificaciones ni plugins externos.' 
+        },
+        velocity: {
+          icon: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>`,
+          name: 'Velocity Proxy',
+          tip: 'Sugerencia Velocity: Configura tus servidores backend y reenvío en <strong>velocity.toml</strong> y <strong>forwarding.secret</strong> desde Archivos.'
         }
       };
 
@@ -359,7 +368,7 @@ const Settings = {
       if (iconEl) iconEl.innerHTML = info.icon;
       if (titleEl) titleEl.textContent = this.javaServerName(serverType, info.name);
       if (editionEl) {
-        editionEl.textContent = 'Java Edition';
+        editionEl.textContent = (serverType === 'velocity') ? 'Velocity Proxy' : 'Java Edition';
         editionEl.style.color = '#58a6ff';
         editionEl.style.backgroundColor = 'rgba(56, 139, 253, 0.15)';
       }
@@ -378,6 +387,8 @@ const Settings = {
 
       if (bedrockContainer) bedrockContainer.style.display = 'none';
       if (javaContainer) javaContainer.style.display = 'block';
+      const propsCard = document.getElementById('card-server-properties');
+      if (propsCard) propsCard.style.display = (serverType === 'velocity') ? 'none' : '';
 
       this.populateJavaRuntimesUI();
       this.populateJavaPropertiesUI();
@@ -478,6 +489,9 @@ const Settings = {
         const bAutostart = document.getElementById('bedrock-setting-autostart-server')?.checked ?? (this.runtimeConfig.autostart_server || false);
         const bCrashEl = document.getElementById('bedrock-setting-crash-detection');
         const bCrash = bCrashEl ? bCrashEl.checked : (this.runtimeConfig.crash_detection !== false);
+        const bCrashRetries = Math.max(1, Math.min(10, parseInt(document.getElementById('bedrock-setting-crash-max-retries')?.value || '3', 10) || 3));
+        const bCrashWinMin = Math.max(1, Math.min(60, parseInt(document.getElementById('bedrock-setting-crash-window-min')?.value || '15', 10) || 15));
+        const bCrashDelay = Math.max(1, Math.min(60, parseInt(document.getElementById('bedrock-setting-crash-restart-delay')?.value || '5', 10) || 5));
         const bTimeoutEl = document.getElementById('bedrock-setting-session-timeout');
         const bParsed = bTimeoutEl ? parseInt(bTimeoutEl.value, 10) : NaN;
         const bSessionTimeout = !isNaN(bParsed) && bParsed >= 0 ? bParsed : (this.runtimeConfig.session_timeout_minutes ?? 60);
@@ -488,6 +502,9 @@ const Settings = {
           disk_limit_gb: diskVal,
           autostart_server: bAutostart,
           crash_detection: bCrash,
+          crash_max_retries: bCrashRetries,
+          crash_window_seconds: bCrashWinMin * 60,
+          crash_restart_delay_seconds: bCrashDelay,
           session_timeout_minutes: bSessionTimeout
         };
         if (bServerName) updatePayload.server_name = bServerName;
@@ -820,6 +837,18 @@ const Settings = {
     if (crashEl) crashEl.checked = cfg.crash_detection !== false;
     if (bCrashEl) bCrashEl.checked = cfg.crash_detection !== false;
 
+    const crashRetries = cfg.crash_max_retries !== undefined ? cfg.crash_max_retries : 3;
+    const crashWinMin = Math.max(1, Math.round((cfg.crash_window_seconds !== undefined ? cfg.crash_window_seconds : 900) / 60));
+    const crashDelay = cfg.crash_restart_delay_seconds !== undefined ? cfg.crash_restart_delay_seconds : 5;
+    ['', 'bedrock-'].forEach(pfx => {
+      const rEl = document.getElementById(pfx + 'setting-crash-max-retries');
+      const wEl = document.getElementById(pfx + 'setting-crash-window-min');
+      const dEl = document.getElementById(pfx + 'setting-crash-restart-delay');
+      if (rEl) rEl.value = crashRetries;
+      if (wEl) wEl.value = crashWinMin;
+      if (dEl) dEl.value = crashDelay;
+    });
+
     const timeoutEl = document.getElementById('setting-session-timeout');
     const bTimeoutEl = document.getElementById('bedrock-setting-session-timeout');
     const sessionTimeout = cfg.session_timeout_minutes !== undefined ? cfg.session_timeout_minutes : 60;
@@ -852,6 +881,9 @@ const Settings = {
     const crashEl = document.getElementById('setting-crash-detection');
     const autostart = autostartEl ? autostartEl.checked : (this.runtimeConfig.autostart_server || false);
     const crashDetection = crashEl ? crashEl.checked : (this.runtimeConfig.crash_detection !== false);
+    const crashRetries = Math.max(1, Math.min(10, parseInt(document.getElementById('setting-crash-max-retries')?.value || '3', 10) || 3));
+    const crashWinMin = Math.max(1, Math.min(60, parseInt(document.getElementById('setting-crash-window-min')?.value || '15', 10) || 15));
+    const crashDelay = Math.max(1, Math.min(60, parseInt(document.getElementById('setting-crash-restart-delay')?.value || '5', 10) || 5));
 
     const timeoutEl = document.getElementById('setting-session-timeout');
     const parsedTimeout = timeoutEl ? parseInt(timeoutEl.value, 10) : NaN;
@@ -869,6 +901,9 @@ const Settings = {
       disk_limit_gb: diskLimit,
       autostart_server: autostart,
       crash_detection: crashDetection,
+      crash_max_retries: crashRetries,
+      crash_window_seconds: crashWinMin * 60,
+      crash_restart_delay_seconds: crashDelay,
       session_timeout_minutes: sessionTimeout
     };
 
@@ -893,6 +928,334 @@ const Settings = {
       }
     } catch (e) {
       App.showToast(e.message, 'danger');
+    }
+  },
+
+  escapeHtml(str) {
+    return window.escapeHtml ? window.escapeHtml(str) : String(str || '');
+  },
+
+  _canManageMembers() {
+    const ctx = window.__DOCKRAFT_CTX__;
+    if (!ctx || !ctx.multi_user) return false;
+    if (ctx.user && ctx.user.role === 'admin') return true;
+    const role = ctx.active_instance && ctx.active_instance.access_role;
+    return role === 'owner' || role === 'admin';
+  },
+
+  onToggleCreateMember() {
+    const cb = document.getElementById('member-create-missing-cb');
+    const box = document.getElementById('member-new-account-fields');
+    if (box) box.style.display = (cb && cb.checked) ? 'block' : 'none';
+  },
+
+  applyMemberPreset(preset) {
+    const modPerms = new Set(['console', 'power', 'players']);
+    document.querySelectorAll('.member-perm-cb').forEach(cb => {
+      cb.checked = preset === 'coadmin' ? true : modPerms.has(cb.value);
+    });
+  },
+
+  resetMemberForm() {
+    const idEl = document.getElementById('member-edit-user-id');
+    const userEl = document.getElementById('member-username-input');
+    const cb = document.getElementById('member-create-missing-cb');
+    const pwdEl = document.getElementById('member-password-input');
+    const fnEl = document.getElementById('member-fullname-input');
+    const cancelBtn = document.getElementById('member-cancel-edit-btn');
+    if (idEl) idEl.value = '';
+    if (userEl) { userEl.value = ''; userEl.disabled = false; }
+    if (cb) { cb.checked = false; cb.disabled = false; }
+    if (pwdEl) pwdEl.value = '';
+    if (fnEl) fnEl.value = '';
+    if (cancelBtn) cancelBtn.style.display = 'none';
+    this.onToggleCreateMember();
+    this.applyMemberPreset('mod');
+  },
+
+  async loadMembers() {
+    const card = document.getElementById('settings-members-card');
+    if (!this._canManageMembers()) {
+      if (card) card.classList.add('d-none');
+      return;
+    }
+    if (card) card.classList.remove('d-none');
+    const listEl = document.getElementById('settings-members-list');
+    if (!listEl) return;
+    try {
+      const res = await fetch('/api/server/members');
+      if (!res.ok) return;
+      const data = await res.json();
+      const members = Array.isArray(data.members) ? data.members : [];
+      this._membersList = members;
+      if (!members.length) {
+        listEl.innerHTML = `<div style="font-size:0.82rem; color:var(--text-dim);">${this.escapeHtml(this._t('settings_members_empty', 'No hay sub-usuarios asignados a este servidor.'))}</div>`;
+        return;
+      }
+      listEl.innerHTML = members.map(m => {
+        const badges = (m.permissions || []).map(p => `<span class="badge" style="background:rgba(60,163,116,0.14); border:1px solid rgba(60,163,116,0.35); color:#7ee787; font-size:0.72rem;">${this.escapeHtml(this._t('perm_' + p, p))}</span>`).join(' ');
+        return `<div style="padding:10px 12px; background:rgba(22,27,34,0.65); border:1px solid var(--border-color); border-radius:8px; display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:0.88rem; color:#f0f6fc;">@${this.escapeHtml(m.username)}</div>
+            <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">${badges}</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-outline btn-xs" onclick="Settings.editMember(${Number(m.user_id)})">${this.escapeHtml(this._t('admin_btn_edit', 'Editar'))}</button>
+            <button type="button" class="btn btn-danger btn-xs" onclick="Settings.removeMember(${Number(m.user_id)}, '${this.escapeHtml(m.username)}')">${this.escapeHtml(this._t('admin_btn_delete', 'Quitar'))}</button>
+          </div>
+        </div>`;
+      }).join('');
+    } catch (e) {
+      console.warn('Error loading members:', e);
+    }
+  },
+
+  editMember(userId) {
+    const m = (this._membersList || []).find(x => Number(x.user_id) === Number(userId));
+    if (!m) return;
+    const idEl = document.getElementById('member-edit-user-id');
+    const userEl = document.getElementById('member-username-input');
+    const cb = document.getElementById('member-create-missing-cb');
+    const cancelBtn = document.getElementById('member-cancel-edit-btn');
+    if (idEl) idEl.value = String(m.user_id);
+    if (userEl) { userEl.value = m.username; userEl.disabled = true; }
+    if (cb) { cb.checked = false; cb.disabled = true; }
+    this.onToggleCreateMember();
+    const granted = new Set(m.permissions || []);
+    document.querySelectorAll('.member-perm-cb').forEach(el => { el.checked = granted.has(el.value); });
+    if (cancelBtn) cancelBtn.style.display = 'inline-flex';
+  },
+
+  async saveMember() {
+    const editId = document.getElementById('member-edit-user-id')?.value.trim();
+    const username = document.getElementById('member-username-input')?.value.trim() || '';
+    const createMissing = Boolean(document.getElementById('member-create-missing-cb')?.checked);
+    const password = document.getElementById('member-password-input')?.value || '';
+    const fullName = document.getElementById('member-fullname-input')?.value.trim() || '';
+    const perms = Array.from(document.querySelectorAll('.member-perm-cb:checked')).map(cb => cb.value);
+
+    if (!perms.length) {
+      App.showToast(this._t('settings_members_need_perm', 'Selecciona al menos un permiso.'), 'warning');
+      return;
+    }
+    try {
+      let res;
+      if (editId) {
+        res = await fetch(`/api/server/members/${encodeURIComponent(editId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ permissions: perms })
+        });
+      } else {
+        if (!username) {
+          App.showToast(this._t('settings_members_need_user', 'Ingresa el nombre de usuario.'), 'warning');
+          return;
+        }
+        res = await fetch('/api/server/members', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            permissions: perms,
+            create_if_missing: createMissing,
+            password: createMissing ? password : null,
+            full_name: createMissing ? fullName : ''
+          })
+        });
+      }
+      await window.readApiJson(res, this._t('settings_members_save_err', 'Error al guardar sub-usuario'));
+      App.showToast(this._t('settings_members_saved', 'Sub-usuario guardado correctamente.'), 'success');
+      this.resetMemberForm();
+      await this.loadMembers();
+    } catch (e) {
+      App.showToast(e.message, 'danger');
+    }
+  },
+
+  async removeMember(userId, username) {
+    try {
+      const res = await fetch(`/api/server/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+      await window.readApiJson(res, this._t('settings_members_del_err', 'Error al quitar sub-usuario'));
+      App.showToast(this._tf('settings_members_deleted', [username], `Acceso revocado para @${username}.`), 'success');
+      await this.loadMembers();
+    } catch (e) {
+      App.showToast(e.message, 'danger');
+    }
+  },
+
+  async loadGuidedConfig() {
+    const wizCard = document.getElementById('card-velocity-wizard');
+    const cfgCard = document.getElementById('card-guided-config');
+    const velPane = document.getElementById('guided-velocity-pane');
+    const javaPane = document.getElementById('guided-java-pane');
+    if (!cfgCard) return;
+
+    try {
+      const res = await fetch('/api/server/guided-config', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      this._guidedConfigState = data;
+
+      if (data.server_type === 'bedrock') {
+        if (wizCard) wizCard.classList.add('d-none');
+        cfgCard.classList.add('d-none');
+        return;
+      }
+
+      cfgCard.classList.remove('d-none');
+      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+      const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+
+      if (data.is_velocity) {
+        if (velPane) velPane.style.display = 'block';
+        if (javaPane) javaPane.style.display = 'none';
+        const v = data.velocity || {};
+        setVal('g-vel-motd', v.motd || '');
+        setVal('g-vel-max-players', v.show_max_players != null ? v.show_max_players : 500);
+        setVal('g-vel-forwarding', v.forwarding_mode || 'modern');
+        setVal('g-vel-compression', v.compression_threshold != null ? v.compression_threshold : 256);
+        setChk('g-vel-online-mode', v.online_mode !== false);
+        const sumEl = document.getElementById('g-vel-servers-summary');
+        if (sumEl) {
+          const entries = Object.entries(v.servers || {});
+          sumEl.textContent = entries.length
+            ? `${this._t('guided_vel_linked_lbl', 'Servidores en velocity.toml')}: ${entries.map(([k, addr]) => `${k} (${addr})`).join(' · ')}`
+            : this._t('guided_vel_no_linked', 'Aún no hay servidores enlazados en [servers]. Usa el asistente superior para enlazarlos.');
+        }
+
+        if (wizCard) {
+          wizCard.classList.remove('d-none');
+          const listEl = document.getElementById('vel-link-backends-list');
+          const linkable = Array.isArray(data.linkable_instances) ? data.linkable_instances : [];
+          if (listEl) {
+            if (!linkable.length) {
+              listEl.innerHTML = `<div class="field-hint">${this.escapeHtml(this._t('vel_wizard_empty', 'No hay otros servidores Java en el Hub disponibles para enlazar.'))}</div>`;
+            } else {
+              const linkedAddrs = new Set(Object.values(v.servers || {}));
+              listEl.innerHTML = linkable.map((inst) => {
+                const isLinked = linkedAddrs.has(`127.0.0.1:${inst.mc_port}`);
+                return `<div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 10px; background:rgba(255,255,255,0.03); border:1px solid var(--border-color); border-radius:6px;">
+                  <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem; flex:1 1 180px;">
+                    <input type="checkbox" class="vel-link-cb" value="${this.escapeHtml(inst.id)}" ${isLinked ? 'checked' : ''}>
+                    <span><strong>${this.escapeHtml(inst.name)}</strong> <span style="color:var(--text-muted); font-family:var(--font-mono);">:${Number(inst.mc_port)}</span></span>
+                  </label>
+                  <input type="text" class="form-input vel-link-alias" data-inst-id="${this.escapeHtml(inst.id)}" value="${this.escapeHtml(inst.alias)}" placeholder="alias" style="width:140px; padding:4px 8px; font-size:0.8rem;">
+                </div>`;
+              }).join('');
+            }
+          }
+        }
+      } else {
+        if (wizCard) wizCard.classList.add('d-none');
+        if (velPane) velPane.style.display = 'none';
+        if (javaPane) javaPane.style.display = 'block';
+        const pg = data.paper_global || {};
+        setChk('g-paper-vel-enabled', pg.velocity_enabled);
+        setChk('g-paper-vel-online', pg.velocity_online_mode !== false);
+        setChk('g-paper-piston-dup', pg.allow_piston_duplication);
+        setChk('g-paper-bedrock-break', pg.allow_permanent_block_break);
+        setVal('g-paper-vel-secret', pg.velocity_secret || '');
+
+        const sp = data.spigot || {};
+        setChk('g-spigot-bungee', sp.bungeecord);
+        setChk('g-spigot-restart', sp.restart_on_crash);
+        setVal('g-spigot-timeout', sp.timeout_time != null ? sp.timeout_time : 60);
+        setVal('g-spigot-mob-range', sp.mob_spawn_range != null ? sp.mob_spawn_range : 8);
+        setVal('g-spigot-merge-item', sp.merge_radius_item != null ? sp.merge_radius_item : 2.5);
+        setVal('g-spigot-merge-exp', sp.merge_radius_exp != null ? sp.merge_radius_exp : 3.0);
+        setVal('g-spigot-act-animals', sp.activation_animals != null ? sp.activation_animals : 32);
+        setVal('g-spigot-act-monsters', sp.activation_monsters != null ? sp.activation_monsters : 32);
+      }
+    } catch (e) {
+      console.warn('Error loading guided config:', e);
+    }
+  },
+
+  async saveGuidedConfig() {
+    const st = this._guidedConfigState || {};
+    const btn = document.getElementById('btn-guided-cfg-save');
+    if (btn) btn.disabled = true;
+    try {
+      let payload = {};
+      if (st.is_velocity) {
+        payload = {
+          velocity: {
+            motd: document.getElementById('g-vel-motd')?.value || '',
+            show_max_players: Number(document.getElementById('g-vel-max-players')?.value || 500),
+            forwarding_mode: document.getElementById('g-vel-forwarding')?.value || 'modern',
+            compression_threshold: Number(document.getElementById('g-vel-compression')?.value || 256),
+            online_mode: Boolean(document.getElementById('g-vel-online-mode')?.checked)
+          }
+        };
+      } else {
+        payload = {
+          paper_global: {
+            velocity_enabled: Boolean(document.getElementById('g-paper-vel-enabled')?.checked),
+            velocity_online_mode: Boolean(document.getElementById('g-paper-vel-online')?.checked),
+            allow_piston_duplication: Boolean(document.getElementById('g-paper-piston-dup')?.checked),
+            allow_permanent_block_break: Boolean(document.getElementById('g-paper-bedrock-break')?.checked),
+            velocity_secret: document.getElementById('g-paper-vel-secret')?.value || ''
+          },
+          spigot: {
+            bungeecord: Boolean(document.getElementById('g-spigot-bungee')?.checked),
+            restart_on_crash: Boolean(document.getElementById('g-spigot-restart')?.checked),
+            timeout_time: Number(document.getElementById('g-spigot-timeout')?.value || 60),
+            mob_spawn_range: Number(document.getElementById('g-spigot-mob-range')?.value || 8),
+            merge_radius_item: Number(document.getElementById('g-spigot-merge-item')?.value || 2.5),
+            merge_radius_exp: Number(document.getElementById('g-spigot-merge-exp')?.value || 3.0),
+            activation_animals: Number(document.getElementById('g-spigot-act-animals')?.value || 32),
+            activation_monsters: Number(document.getElementById('g-spigot-act-monsters')?.value || 32)
+          }
+        };
+      }
+      const res = await fetch('/api/server/guided-config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      await window.readApiJson(res, 'Error guardando configuración guiada');
+      App.showToast(this._t('guided_cfg_saved_ok', 'Configuración guiada guardada. Reinicia el servidor para aplicar.'), 'success');
+      await this.loadGuidedConfig();
+    } catch (e) {
+      App.showToast(e.message || 'Error', 'danger');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async linkVelocityServers() {
+    const checked = Array.from(document.querySelectorAll('.vel-link-cb:checked'));
+    if (!checked.length) {
+      App.showToast(this._t('vel_wizard_select_one', 'Selecciona al menos un servidor para enlazar.'), 'warning');
+      return;
+    }
+    const backends = checked.map((cb) => {
+      const aliasEl = document.querySelector(`.vel-link-alias[data-inst-id="${CSS.escape(cb.value)}"]`);
+      return { instance_id: cb.value, alias: aliasEl ? aliasEl.value.trim() : '' };
+    });
+    const forwarding_mode = document.getElementById('vel-link-mode')?.value || 'modern';
+    const regenerate_secret = Boolean(document.getElementById('vel-link-regen-secret')?.checked);
+    const btn = document.getElementById('btn-vel-link-submit');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/server/velocity/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backends, forwarding_mode, regenerate_secret })
+      });
+      const data = await window.readApiJson(res, 'Error enlazando Velocity');
+      const count = Array.isArray(data.linked) ? data.linked.length : backends.length;
+      App.showToast(
+        this._tf('vel_wizard_linked_ok', [count], `Velocity enlazado con ${count} servidor(es). Reinicia Velocity y los backends.`),
+        'success'
+      );
+      const regenEl = document.getElementById('vel-link-regen-secret');
+      if (regenEl) regenEl.checked = false;
+      await this.loadGuidedConfig();
+    } catch (e) {
+      App.showToast(e.message || 'Error', 'danger');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 };

@@ -1522,10 +1522,10 @@ textarea.form-input:focus {
   border-radius: 6px;
 }
 
-/* Server Type Selector Grid (Symmetrical 4x2 layout for 8 server types) */
+/* Server Type Selector Grid (Symmetrical 3x3 layout for 9 server types) */
 .installer-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -1768,7 +1768,7 @@ textarea.form-input:focus {
 }
 .hub-servers-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 16px;
 }
 .hub-server-card {
@@ -1875,8 +1875,79 @@ textarea.form-input:focus {
   gap: 14px 16px;
   align-items: start;
 }
+.admin-form-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 14px;
+  align-items: start;
+}
+.admin-form-section {
+  padding: 14px 16px;
+  background: rgba(13, 17, 23, 0.45);
+  border: 1px solid rgba(48, 54, 61, 0.7);
+  border-radius: var(--radius-md, 8px);
+  margin-bottom: 14px;
+}
+.admin-form-section-title {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.server-net-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.server-net-grid.is-geyser {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.server-net-card {
+  padding: 12px 14px;
+  background: rgba(22, 27, 34, 0.55);
+  border: 1px solid rgba(48, 54, 61, 0.75);
+  border-radius: var(--radius-sm, 6px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+  align-items: start;
+}
+.server-net-grid.is-geyser .server-net-card {
+  grid-template-columns: 1fr;
+}
+.server-net-card-head {
+  grid-column: 1 / -1;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #c9d1d9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(48, 54, 61, 0.55);
+}
+@media (max-width: 900px) {
+  .admin-form-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .server-net-grid.is-geyser {
+    grid-template-columns: 1fr;
+  }
+}
 @media (max-width: 768px) {
-  .admin-form-grid {
+  .admin-form-grid,
+  .server-net-card {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .admin-form-grid-4 {
     grid-template-columns: 1fr;
   }
 }
@@ -2115,4 +2186,54 @@ textarea.form-input:focus {
   font-size: 0.81rem;
   line-height: 1.45;
   color: var(--text-muted);
+}
+
+/* Mobile polish for Hub, Notifications, Billing, Modals, Alerts & Toasts */
+@media (max-width: 640px) {
+  .hub-servers-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .admin-collapsible-summary {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .admin-collapsible-body {
+    padding: 12px 14px 14px;
+  }
+
+  #hub-server-search,
+  #billing-search-input,
+  #admin-smtp-preview-select,
+  #admin-smtp-test-to,
+  #tasks-search-input {
+    width: 100% !important;
+    max-width: 100%;
+  }
+
+  .toast-container {
+    left: 12px !important;
+    right: 12px !important;
+    bottom: 14px !important;
+    max-width: calc(100vw - 24px) !important;
+    align-items: stretch !important;
+  }
+
+  .modal-box {
+    max-width: calc(100vw - 20px) !important;
+  }
+}
+
+@media (max-width: 520px) {
+  .banner-resource-alert {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .installer-client-plan-grid,
+  .member-perms-grid {
+    grid-template-columns: 1fr !important;
+  }
 }

@@ -52,7 +52,13 @@
     t_tasks_toast_save_error: 'Error al guardar tarea',
     t_modal_task_backup_policy_label: 'Política de Respaldo a Ejecutar',
     t_modal_task_backup_policy_hint: 'Elige qué alcance y opciones de respaldo usará esta tarea. Puedes crear más políticas en la pestaña Respaldos.',
-    t_tasks_policy_prefix: 'Política: {0}'
+    t_tasks_policy_prefix: 'Política: {0}',
+    t_modal_task_pre_cmd_label: 'Comando previo (Opcional)',
+    t_modal_task_pre_cmd_ph: 'Ej: say El servidor se reiniciará en 1 minuto',
+    t_modal_task_pre_delay_label: 'Espera (seg)',
+    t_modal_task_pre_cmd_hint: 'Se envía a la consola y espera los segundos indicados antes de ejecutar la tarea.',
+    t_modal_task_post_cmd_label: 'Comando posterior (Opcional)',
+    t_modal_task_post_cmd_ph: 'Ej: say ¡Mantenimiento completado!'
   }, {
     t_tasks_title: 'Scheduled Tasks',
     t_tasks_btn_new: 'Create New Scheduled Task',
@@ -103,6 +109,12 @@
     t_tasks_toast_saved_created: "Task '{0}' created successfully",
     t_tasks_toast_saved_updated: "Task '{0}' updated successfully",
     t_tasks_toast_save_error: 'Error saving task',
+    t_modal_task_pre_cmd_label: 'Pre-command (Optional)',
+    t_modal_task_pre_cmd_ph: 'e.g., say Server will restart in 1 minute',
+    t_modal_task_pre_delay_label: 'Wait (sec)',
+    t_modal_task_pre_cmd_hint: 'Sent to console and waits the configured seconds before running the task.',
+    t_modal_task_post_cmd_label: 'Post-command (Optional)',
+    t_modal_task_post_cmd_ph: 'e.g., say Maintenance complete!',
     t_modal_task_backup_policy_label: 'Backup Policy to Execute',
     t_modal_task_backup_policy_hint: 'Choose which backup scope and options this task will use. You can create more policies in the Backups tab.',
     t_tasks_policy_prefix: 'Policy: {0}'

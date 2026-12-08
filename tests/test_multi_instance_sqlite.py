@@ -290,6 +290,11 @@ def test_default_multi_instance_without_multi_user(tmp_path: Path):
             # Multi-user endpoints remain gated when MULTI_USER=false
             assert client.get("/api/admin/users").status_code == 403
             assert client.post("/api/admin/users", json={"username": "bob", "password": "BobPass123!"}).status_code == 403
+            assert client.get("/api/admin/billing").status_code == 403
+            assert client.get("/api/admin/billing/payments").status_code == 403
+            assert client.get("/api/admin/billing/automation").status_code == 403
+            assert client.get("/api/admin/plans").status_code == 403
+            assert client.post("/api/admin/plans", json={"name": "Basic"}).status_code == 403
             # Admin can still create & manage multiple instances by default
             r_inst = client.post("/api/admin/instances", json={"name": "Survival 2", "mc_port": 25580})
             assert r_inst.status_code == 201
@@ -309,8 +314,14 @@ def test_hub_and_server_view_modes(tmp_path: Path):
     orig_db = db.db_path
     orig_multi_user = settings.multi_user
     orig_pwd = settings.admin_password
+    orig_data = settings._default_data_dir
+    orig_backups = settings._default_backups_dir
     try:
         db.rebind(tmp_path / "hub_views.db")
+        settings._default_data_dir = tmp_path / "data"
+        settings._default_backups_dir = tmp_path / "backups"
+        settings._default_data_dir.mkdir(parents=True, exist_ok=True)
+        (settings._default_data_dir / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
         settings.admin_password = "HubPassword123!"
         db.bootstrap_and_migrate(settings)
 
@@ -325,7 +336,19 @@ def test_hub_and_server_view_modes(tmp_path: Path):
             assert 'id="tab-hub-servers"' in r_hub.text
             assert 'id="tab-btn-hub-playit"' not in r_hub.text
             assert 'id="tab-btn-hub-users"' not in r_hub.text
+            assert 'id="tab-btn-hub-billing"' not in r_hub.text
+            assert 'id="tab-btn-hub-plans"' not in r_hub.text
+            assert 'id="tab-hub-billing"' not in r_hub.text
+            assert 'id="tab-hub-plans"' not in r_hub.text
+            assert 'id="admin-billing-auto-details"' not in r_hub.text
+            assert 'id="create-srv-plan"' not in r_hub.text
+            assert 'id="tab-btn-hub-create-server"' in r_hub.text
+            assert 'id="btn-open-account-modal"' in r_hub.text
             assert 'id="btn-back-to-hub"' in r_hub.text
+            # 2FA and Passkeys endpoints remain accessible for admin when MULTI_USER=false
+            assert client.get("/api/auth/me").status_code == 200
+            assert client.get("/api/auth/2fa/status").status_code == 200
+            assert client.get("/api/auth/passkeys").status_code == 200
             ids_hub = _re.findall(r'\bid="([^"]+)"', r_hub.text)
             assert {i for i in ids_hub if ids_hub.count(i) > 1} == set()
 
@@ -345,9 +368,17 @@ def test_hub_and_server_view_modes(tmp_path: Path):
             assert r_hub_mu.status_code == 200
             assert 'id="tab-btn-hub-users"' in r_hub_mu.text
             assert 'id="tab-hub-users"' in r_hub_mu.text
+            assert 'id="tab-btn-hub-billing"' in r_hub_mu.text
+            assert 'id="tab-btn-hub-plans"' in r_hub_mu.text
+            assert 'id="tab-hub-billing"' in r_hub_mu.text
+            assert 'id="tab-hub-plans"' in r_hub_mu.text
+            assert 'id="admin-billing-auto-details"' in r_hub_mu.text
+            assert 'id="create-srv-plan"' in r_hub_mu.text
     finally:
         settings.multi_user = orig_multi_user
         settings.admin_password = orig_pwd
+        settings._default_data_dir = orig_data
+        settings._default_backups_dir = orig_backups
         db.rebind(orig_db)
 
 
@@ -383,6 +414,14 @@ def test_bootstrap_handles_none_mc_port(tmp_path: Path):
             get_instance_label=lambda: "DockerFresh",
             get_configured_mc_port=lambda: None,
         )
+        db.bootstrap_and_migrate(fake)
+        # Fresh empty data_dir must NOT auto-create a default server
+        assert db.get_instance("default") is None
+        assert db.list_instances() == []
+
+        # Legacy upgrade (existing server.properties without server-port) migrates 'default' on port 25565
+        (data_dir / "server.properties").write_text("motd=Legacy\n", encoding="utf-8")
+        db.set_meta("legacy_json_migrated", "0")
         db.bootstrap_and_migrate(fake)
         inst = db.get_instance("default")
         assert inst is not None
@@ -1360,7 +1399,17 @@ def test_delete_default_instance_persists_and_unique_server_ids(multi_env):
             assert '"view_mode": "server"' in r_srv_page.text
             assert id1 in r_srv_page.text
 
-        # 2. Admin can delete the 'default' instance and it stays deleted across bootstrap/reload
+        # 2. Fresh install has no auto-created 'default'; if a legacy 'default' exists, deleting it persists across reload
+        assert db.get_instance("default") is None
+        admin_u = db.get_user_by_username("admin")
+        db.create_instance(
+            instance_id="default",
+            name="Legacy Default",
+            owner_id=admin_u["id"],
+            data_dir=str(multi_env / "legacy_def"),
+            backups_dir=str(multi_env / "legacy_bk"),
+            mc_port=25565,
+        )
         r_del_def = admin_client.delete("/api/admin/instances/default")
         assert r_del_def.status_code == 200
         assert db.get_instance("default") is None
@@ -1531,14 +1580,20 @@ async def test_billing_lifecycle_reminders_suspend_warn_and_delete(multi_env, mo
         assert not data_file.exists()
         assert len(sent_emails) == 5 and len(tg_calls) == 6
 
-        # Admin-owned 'default' server is never auto-suspended or auto-deleted
+        # Admin-owned server is never auto-suspended or auto-deleted
+        r_adm_srv = admin_client.post(
+            "/api/admin/instances",
+            json={"name": "Admin Own", "mc_port": 25595},
+        )
+        assert r_adm_srv.status_code == 201
+        adm_srv_id = r_adm_srv.json()["instance"]["id"]
         admin_client.put(
-            "/api/admin/instances/default",
+            f"/api/admin/instances/{adm_srv_id}",
             json={"billing_type": "recurring", "next_billing_date": "2020-01-01", "billing_status": "active"},
         )
         res_adm = await billing_lifecycle.run_check(today=date(2027, 1, 20))
         assert res_adm["suspended"] == 0 and res_adm["deleted"] == 0
-        assert db.get_instance("default") is not None
+        assert db.get_instance(adm_srv_id) is not None
 
 
 @pytest.mark.asyncio
@@ -1874,6 +1929,100 @@ def test_smtp_email_templates_jinja_preview_and_rbac(multi_env):
         with TestClient(app) as c_cli:
             assert c_cli.post("/api/auth/login", json={"username": "prevcli", "password": "ClientPass123!"}).status_code == 200
             assert c_cli.get("/api/admin/smtp/preview?template=welcome").status_code == 403
+
+
+def test_port_pool_spec_and_admin_availability(multi_env, monkeypatch):
+    """Verify MC_JAVA_PORTS / MC_BEDROCK_PORTS parsing, editions (java/bedrock/geyser), dual-port auto-assignment, and plan inheritance."""
+    from app.config import parse_port_spec, settings
+    from app.main import app
+
+    assert parse_port_spec("25565-25567,25580", step=1) == [25565, 25566, 25567, 25580]
+    assert parse_port_spec("19132-19137/udp", step=2) == [19132, 19134, 19136]
+
+    monkeypatch.setattr(settings, "mc_java_ports_spec", "25570-25572")
+    monkeypatch.setattr(settings, "mc_bedrock_ports_spec", "19132-19137")
+
+    with TestClient(app) as admin_client:
+        assert admin_client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+
+        # 1. Java server auto-picks free TCP port from MC_JAVA_PORTS
+        c_java = admin_client.post("/api/admin/instances", json={"name": "JavaPoolOne", "server_edition": "java", "max_ram_mb": 1024})
+        assert c_java.status_code == 201
+        java_inst = c_java.json()["instance"]
+        assert java_inst["server_edition"] == "java"
+        assert java_inst["mc_port"] == 25570
+        assert java_inst["bedrock_port"] is None
+
+        # 2. Bedrock server auto-picks free UDP port from MC_BEDROCK_PORTS
+        c_br = admin_client.post("/api/admin/instances", json={"name": "BedrockPoolOne", "server_edition": "bedrock", "max_ram_mb": 1024})
+        assert c_br.status_code == 201
+        br_inst = c_br.json()["instance"]
+        assert br_inst["server_edition"] == "bedrock"
+        assert br_inst["mc_port"] == 19132
+        assert br_inst["bedrock_port"] is None
+
+        # 3. Geyser plan -> server inherits edition='geyser' and auto-picks BOTH free TCP (25571) and free UDP (19134)
+        p_res = admin_client.post(
+            "/api/admin/plans",
+            json={"name": "Plan Geyser", "server_edition": "geyser", "max_ram_mb": 2048, "max_cpu_cores": 2, "max_disk_gb": 10.0},
+        )
+        assert p_res.status_code == 201
+        plan_id = p_res.json()["plan"]["id"]
+        assert p_res.json()["plan"]["server_edition"] == "geyser"
+
+        c_gey = admin_client.post(
+            "/api/admin/instances",
+            json={
+                "name": "GeyserCrossplay",
+                "plan_id": plan_id,
+                "max_ram_mb": 1024,
+                "display_address": "java.gl.joinmc.link:25571",
+                "bedrock_display_address": "bedrock.gl.at.ply.gg:19134",
+            },
+        )
+        assert c_gey.status_code == 201
+        gey_inst = c_gey.json()["instance"]
+        assert gey_inst["server_edition"] == "geyser"
+        assert gey_inst["mc_port"] == 25571
+        assert gey_inst["bedrock_port"] == 19134
+        assert gey_inst["display_address"] == "java.gl.joinmc.link:25571"
+        assert gey_inst["bedrock_display_address"] == "bedrock.gl.at.ply.gg:19134"
+
+        # 4. Another Bedrock server cannot steal Geyser's UDP port (19134 -> 409)
+        c_conflict = admin_client.post(
+            "/api/admin/instances",
+            json={"name": "BedrockConflict", "server_edition": "bedrock", "mc_port": 19134, "max_ram_mb": 1024},
+        )
+        assert c_conflict.status_code == 409
+
+        # 5. Verify port_pool reflects all occupied TCP + UDP ports (including Geyser's dual allocation)
+        inst_res = admin_client.get("/api/admin/instances")
+        assert inst_res.status_code == 200
+        pool = inst_res.json()["port_pool"]
+        java_map = {e["port"]: e for e in pool["java"]}
+        assert java_map[25570]["in_use"] is True
+        assert java_map[25571]["in_use"] is True
+        assert java_map[25571]["used_by_name"] == "GeyserCrossplay"
+        assert java_map[25572]["in_use"] is False
+
+        bedrock_map = {e["port"]: e for e in pool["bedrock"]}
+        assert bedrock_map[19132]["in_use"] is True
+        assert bedrock_map[19134]["in_use"] is True
+        assert bedrock_map[19134]["used_by_name"] == "GeyserCrossplay"
+        assert bedrock_map[19136]["in_use"] is False
+
+        # 6. Switching Geyser instance back to Java releases its bedrock_port and clears bedrock_display_address
+        upd = admin_client.put(f"/api/admin/instances/{gey_inst['id']}", json={"server_edition": "java"})
+        assert upd.status_code == 200
+        assert upd.json()["instance"]["bedrock_port"] is None
+        assert upd.json()["instance"]["bedrock_display_address"] == ""
+        pool_after = admin_client.get("/api/admin/instances").json()["port_pool"]
+        assert {e["port"]: e for e in pool_after["bedrock"]}[19134]["in_use"] is False
+
+        ov_res = admin_client.get("/api/admin/overview")
+        assert ov_res.status_code == 200
+        assert "port_pool" in ov_res.json()
+
 
 
 

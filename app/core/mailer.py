@@ -176,29 +176,34 @@ def _render_email_shell(
     cta_label: str = "Ir al Panel",
     support_contact: str = "",
     footer_note: str = "",
+    template_name: str = "base_email.html",
+    extra_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Renders the unified Jinja2 HTML email template for all Dockraft SMTP messages."""
-    tpl = _get_email_env().get_template("base_email.html")
+    tpl = _get_email_env().get_template(template_name)
     effective_logo = logo_src
     if logo_src == "cid:dockraft-logo" and not _get_logo_png_bytes():
         effective_logo = ""
-    return tpl.render(
-        title=title,
-        accent=accent,
-        status_label=status_label,
-        cta_bg=cta_bg or accent,
-        cta_color=cta_color,
-        logo_src=effective_logo,
-        preheader=preheader or intro_text or title,
-        greeting_name=greeting_name,
-        intro_text=intro_text,
-        detail_text=detail_text,
-        rows=rows or [],
-        panel_url=panel_url,
-        cta_label=cta_label,
-        support_contact=support_contact,
-        footer_note=footer_note,
-    )
+    ctx: Dict[str, Any] = {
+        "title": title,
+        "accent": accent,
+        "status_label": status_label,
+        "cta_bg": cta_bg or accent,
+        "cta_color": cta_color,
+        "logo_src": effective_logo,
+        "preheader": preheader or intro_text or title,
+        "greeting_name": greeting_name,
+        "intro_text": intro_text,
+        "detail_text": detail_text,
+        "rows": rows or [],
+        "panel_url": panel_url,
+        "cta_label": cta_label,
+        "support_contact": support_contact,
+        "footer_note": footer_note,
+    }
+    if extra_context:
+        ctx.update(extra_context)
+    return tpl.render(**ctx)
 
 
 async def send_test_email(smtp_cfg: Dict[str, Any], to_addr: str) -> None:
@@ -532,6 +537,170 @@ async def send_password_reset_email(
     await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
 
 
+_SECURITY_MFA_EVENTS: Dict[str, Tuple[str, str, str, str, str, str]] = {
+    "totp_enabled": (
+        "[Dockraft] Autenticación en dos pasos (2FA) activada",
+        "2FA Activado",
+        "#3ca374",
+        "Seguridad",
+        "se activó la autenticación en dos pasos (2FA / TOTP) en tu cuenta de Dockraft.",
+        "Guarda tus códigos de recuperación en un lugar seguro. Si no reconoces este cambio, revisa tu cuenta de inmediato.",
+    ),
+    "totp_disabled": (
+        "[Dockraft] Autenticación en dos pasos (2FA) desactivada",
+        "2FA Desactivado",
+        "#d99b38",
+        "Alerta de seguridad",
+        "se desactivó la autenticación en dos pasos (2FA / TOTP) en tu cuenta de Dockraft.",
+        "Si no realizaste esta acción, cambia tu contraseña y vuelve a activar 2FA inmediatamente.",
+    ),
+    "passkey_added": (
+        "[Dockraft] Nuevo Passkey registrado en tu cuenta",
+        "Passkey Registrado",
+        "#3ca374",
+        "Seguridad",
+        "se registró un nuevo Passkey (WebAuthn) para iniciar sesión sin contraseña en tu cuenta.",
+        "Si no reconoces este dispositivo, elimínalo desde Mi Cuenta y Seguridad de inmediato.",
+    ),
+    "passkey_deleted": (
+        "[Dockraft] Passkey eliminado de tu cuenta",
+        "Passkey Eliminado",
+        "#d99b38",
+        "Alerta de seguridad",
+        "se eliminó un Passkey de tu cuenta de Dockraft.",
+        "Si no realizaste este cambio, revisa la seguridad de tu cuenta inmediatamente.",
+    ),
+    "password_changed": (
+        "[Dockraft] Tu contraseña ha sido actualizada",
+        "Contraseña Actualizada",
+        "#3ca374",
+        "Seguridad",
+        "se actualizó la contraseña de tu cuenta de Dockraft y se cerraron tus sesiones anteriores.",
+        "Ya puedes iniciar sesión con tu nueva contraseña.",
+    ),
+}
+
+
+async def send_security_mfa_email(
+    smtp_cfg: Dict[str, Any],
+    to_addr: str,
+    username: str,
+    event_kind: str,
+    *,
+    full_name: str = "",
+    detail_label: str = "",
+    client_ip: str = "",
+) -> None:
+    """Sends a security notification email when 2FA or Passkeys are enabled, disabled, added, or removed."""
+    panel_url = str(smtp_cfg.get("panel_url") or "").strip()
+    support_contact = str(smtp_cfg.get("support_contact") or "").strip()
+    display_name = (full_name or username or "Usuario").strip()
+
+    subject, title, accent, status_label, intro_text, detail_text = _SECURITY_MFA_EVENTS.get(
+        event_kind,
+        (
+            "[Dockraft] Cambio de seguridad en tu cuenta",
+            "Cambio de Seguridad",
+            "#6ea8d8",
+            "Seguridad",
+            "se realizó un cambio en la configuración de seguridad de tu cuenta.",
+            "Si no reconoces esta actividad, revisa tu cuenta de inmediato.",
+        ),
+    )
+
+    rows: List[Tuple[str, str, bool]] = [("Usuario", username, True)]
+    if detail_label:
+        rows.append(("Detalle", detail_label, False))
+    if client_ip:
+        rows.append(("Dirección IP", client_ip, True))
+
+    lines = [
+        f"Hola {display_name},",
+        "",
+        f"{intro_text[0].upper()}{intro_text[1:]}",
+        f"- Usuario: {username}",
+    ]
+    if detail_label:
+        lines.append(f"- Detalle: {detail_label}")
+    if client_ip:
+        lines.append(f"- IP: {client_ip}")
+    if panel_url:
+        lines.append(f"- Panel: {panel_url}")
+    lines.extend(["", detail_text])
+    if support_contact:
+        lines.extend(["", f"Soporte: {support_contact}"])
+    text_body = "\n".join(lines)
+
+    html_body = _render_email_shell(
+        title=title,
+        accent=accent,
+        status_label=status_label,
+        cta_bg=accent,
+        cta_color="#101214",
+        greeting_name=display_name,
+        intro_text=intro_text,
+        detail_text=detail_text,
+        rows=rows,
+        panel_url=panel_url,
+        cta_label="Revisar Mi Cuenta",
+        support_contact=support_contact,
+        template_name="security_alert.html",
+    )
+    await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
+
+
+async def send_password_reset_code_email(
+    smtp_cfg: Dict[str, Any],
+    to_addr: str,
+    username: str,
+    code: str,
+    *,
+    expires_minutes: int = 15,
+    full_name: str = "",
+    client_ip: str = "",
+) -> None:
+    """Sends a 6-digit verification code email for self-service password reset."""
+    panel_url = str(smtp_cfg.get("panel_url") or "").strip()
+    support_contact = str(smtp_cfg.get("support_contact") or "").strip()
+    display_name = (full_name or username or "Usuario").strip()
+    subject = "[Dockraft] Código para restablecer tu contraseña"
+    rows: List[Tuple[str, str, bool]] = [("Usuario", username, True)]
+    if client_ip:
+        rows.append(("IP solicitante", client_ip, True))
+
+    lines = [
+        f"Hola {display_name},",
+        "",
+        "Recibimos una solicitud para restablecer la contraseña de tu cuenta en Dockraft.",
+        f"- Usuario: {username}",
+        f"- Código de verificación: {code}",
+        f"- Validez: {expires_minutes} minutos (un solo uso)",
+    ]
+    if client_ip:
+        lines.append(f"- IP solicitante: {client_ip}")
+    lines.extend(["", "Si no solicitaste este cambio, puedes ignorar este correo."])
+    if support_contact:
+        lines.extend(["", f"Soporte: {support_contact}"])
+    text_body = "\n".join(lines)
+
+    html_body = _render_email_shell(
+        title="Restablecer Contraseña",
+        accent="#3ca374",
+        status_label="Verificación",
+        cta_bg="#3ca374",
+        cta_color="#101214",
+        greeting_name=display_name,
+        intro_text="usa el siguiente código en la pantalla de inicio de sesión para establecer una nueva contraseña:",
+        rows=rows,
+        panel_url=panel_url,
+        cta_label="Ir al Panel",
+        support_contact=support_contact,
+        template_name="password_reset_code.html",
+        extra_context={"reset_code": code, "expires_minutes": int(expires_minutes)},
+    )
+    await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
+
+
 PREVIEW_TEMPLATES = (
     "welcome",
     "renewed",
@@ -541,6 +710,13 @@ PREVIEW_TEMPLATES = (
     "warn_delete",
     "deleted",
     "reset_password",
+    "password_reset_code",
+    "security_mfa",
+    "security_totp_enabled",
+    "security_totp_disabled",
+    "security_passkey_added",
+    "security_passkey_deleted",
+    "security_password_changed",
     "test",
 )
 
@@ -603,6 +779,62 @@ def render_email_preview(template_kind: str, smtp_cfg: Optional[Dict[str, Any]] 
             cta_label="Abrir Panel",
             support_contact=support_contact,
             footer_note="Si recibiste una contraseña temporal, te recomendamos cambiarla desde Mi Cuenta al iniciar sesión.",
+        )
+        return {"template": kind, "subject": subject, "html": html_body}
+
+    security_preview_map = {
+        "security_mfa": ("totp_enabled", "2FA (TOTP) / Passkey"),
+        "security_totp_enabled": ("totp_enabled", "TOTP (App autenticadora)"),
+        "security_totp_disabled": ("totp_disabled", "TOTP desactivado"),
+        "security_passkey_added": ("passkey_added", "Passkey: Windows Hello / Laptop"),
+        "security_passkey_deleted": ("passkey_deleted", "Passkey: Windows Hello / Laptop"),
+        "security_password_changed": ("password_changed", "Restablecimiento por correo"),
+    }
+    if kind in security_preview_map:
+        ev_key, sample_detail = security_preview_map[kind]
+        subject, title, accent, status_label, intro_text, detail_text = _SECURITY_MFA_EVENTS[ev_key]
+        html_body = _render_email_shell(
+            title=title,
+            accent=accent,
+            status_label=status_label,
+            cta_bg=accent,
+            cta_color="#101214",
+            logo_src=logo_uri,
+            greeting_name=display_name,
+            intro_text=intro_text,
+            detail_text=detail_text,
+            rows=[
+                ("Usuario", username, True),
+                ("Detalle", sample_detail, False),
+                ("Dirección IP", "127.0.0.1", True),
+            ],
+            panel_url=panel_url,
+            cta_label="Revisar Mi Cuenta",
+            support_contact=support_contact,
+            template_name="security_alert.html",
+        )
+        return {"template": kind, "subject": subject, "html": html_body}
+
+    if kind == "password_reset_code":
+        subject = "[Dockraft] Código para restablecer tu contraseña"
+        html_body = _render_email_shell(
+            title="Restablecer Contraseña",
+            accent="#3ca374",
+            status_label="Verificación",
+            cta_bg="#3ca374",
+            cta_color="#101214",
+            logo_src=logo_uri,
+            greeting_name=display_name,
+            intro_text="usa el siguiente código en la pantalla de inicio de sesión para establecer una nueva contraseña:",
+            rows=[
+                ("Usuario", username, True),
+                ("IP solicitante", "127.0.0.1", True),
+            ],
+            panel_url=panel_url,
+            cta_label="Ir al Panel",
+            support_contact=support_contact,
+            template_name="password_reset_code.html",
+            extra_context={"reset_code": "482916", "expires_minutes": 15},
         )
         return {"template": kind, "subject": subject, "html": html_body}
 

@@ -27,6 +27,7 @@ class BackupCreateRequest(BaseModel):
     compression: Optional[bool] = None
     stop_server: Optional[bool] = None
     pre_command: Optional[str] = None
+    pre_command_delay_seconds: Optional[int] = None
     post_command: Optional[str] = None
     background: bool = False
 
@@ -44,6 +45,7 @@ class BackupConfigRequest(BaseModel):
     backup_compression: Optional[bool] = True
     backup_stop_server: Optional[bool] = False
     backup_pre_command: Optional[str] = ""
+    backup_pre_command_delay_seconds: Optional[int] = 0
 
 
 class BackupPolicyRequest(BaseModel):
@@ -54,6 +56,7 @@ class BackupPolicyRequest(BaseModel):
     compression: Optional[bool] = True
     stop_server: Optional[bool] = False
     pre_command: Optional[str] = ""
+    pre_command_delay_seconds: Optional[int] = 0
     post_command: Optional[str] = ""
     backup_max_count: Optional[int] = None
 
@@ -94,6 +97,12 @@ async def _execute_backup_pipeline(req: BackupCreateRequest, job_id: str) -> Dic
     stop_server = req.stop_server if req.stop_server is not None else cfg.get("backup_stop_server", False)
     pre_cmd = req.pre_command if req.pre_command is not None else cfg.get("backup_pre_command", "")
     post_cmd = req.post_command if req.post_command is not None else cfg.get("backup_post_command", "")
+    raw_delay = req.pre_command_delay_seconds if req.pre_command_delay_seconds is not None else cfg.get("backup_pre_command_delay_seconds", 0)
+    try:
+        pre_delay = max(0, min(3600, int(raw_delay or 0)))
+    except (TypeError, ValueError):
+        pre_delay = 0
+    is_velocity = str(cfg.get("server_type") or "").strip().lower() == "velocity"
 
     was_running = process_manager.get_status() != "OFFLINE"
     result: Optional[Dict[str, Any]] = None
@@ -102,11 +111,14 @@ async def _execute_backup_pipeline(req: BackupCreateRequest, job_id: str) -> Dic
     try:
         if was_running:
             backup_manager.update_job(job_id, stage="saving")
-            await process_manager.send_command("save-all")
+            if not is_velocity:
+                await process_manager.send_command("save-all")
             extra_cmd = (pre_cmd or "").strip()
             if extra_cmd and extra_cmd.lower() != "save-all":
                 await process_manager.send_command(extra_cmd)
-            await asyncio.sleep(2)
+                await asyncio.sleep(max(2, pre_delay))
+            elif not is_velocity:
+                await asyncio.sleep(2)
 
         if was_running and stop_server:
             backup_manager.update_job(job_id, stage="stopping")
@@ -275,7 +287,8 @@ async def get_backup_config():
         "backup_targets": cfg.get("backup_targets", []),
         "backup_compression": cfg.get("backup_compression", True),
         "backup_stop_server": cfg.get("backup_stop_server", False),
-        "backup_pre_command": "" if (cfg.get("backup_pre_command") or "").strip().lower() == "save-all" else (cfg.get("backup_pre_command") or "")
+        "backup_pre_command": "" if (cfg.get("backup_pre_command") or "").strip().lower() == "save-all" else (cfg.get("backup_pre_command") or ""),
+        "backup_pre_command_delay_seconds": int(cfg.get("backup_pre_command_delay_seconds", 0) or 0),
     }
 
 
@@ -296,7 +309,8 @@ async def save_backup_config(req: BackupConfigRequest):
         "backup_targets": req.backup_targets if req.backup_targets is not None else [],
         "backup_compression": req.backup_compression if req.backup_compression is not None else True,
         "backup_stop_server": req.backup_stop_server if req.backup_stop_server is not None else False,
-        "backup_pre_command": req.backup_pre_command.strip() if req.backup_pre_command is not None else ""
+        "backup_pre_command": req.backup_pre_command.strip() if req.backup_pre_command is not None else "",
+        "backup_pre_command_delay_seconds": max(0, min(3600, int(req.backup_pre_command_delay_seconds or 0))),
     }
     if req.auto_backup is not None:
         update_data["auto_backup"] = req.auto_backup
@@ -336,6 +350,7 @@ async def save_backup_policy(req: BackupPolicyRequest):
         "compression": req.compression if req.compression is not None else True,
         "stop_server": req.stop_server if req.stop_server is not None else False,
         "pre_command": req.pre_command or "",
+        "pre_command_delay_seconds": max(0, min(3600, int(req.pre_command_delay_seconds or 0))),
         "post_command": req.post_command or "",
     })
     return {

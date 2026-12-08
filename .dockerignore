@@ -8,6 +8,10 @@ data-*/
 backups/
 backups-*/
 instancias/
+instances/
+*.db
+*.db-wal
+*.db-shm
 launcher_config.json
 .dockraft_root
 .dockraft_state/
@@ -46,12 +50,15 @@ launcher.py
 
 # Tests y cobertura
 tests/
+pytest.ini
+requirements-dev.txt
 .pytest_cache/
 .coverage
 htmlcov/
 
 # Control de versiones, compose y CI/CD
 .git/
+.gitattributes
 .gitignore
 .dockerignore
 .github/
@@ -60,10 +67,10 @@ docker-compose.yml
 # Variables de entorno y credenciales
 .env
 .env.*
-!.env.example
 
-# Documentación y archivos temporales de desarrollo
+# Documentación y archivos temporales de desarrollo (CHANGELOG.md se conserva porque Dockerfile lo copia)
 README.md
+TODO.md
 LICENSE
 scratch/
 docs/

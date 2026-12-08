@@ -510,11 +510,14 @@ class BackupManager:
                     pass
         return deleted
 
-    def prune_auto_backups(self, max_count: int = 5) -> int:
-        """Backward-compatible alias that enforces global backup retention."""
-        return self.prune_backups(max_count=max_count)
-
     # --- Backup Policies ---
+    @staticmethod
+    def _clamp_delay(val: Any) -> int:
+        try:
+            return max(0, min(3600, int(val or 0)))
+        except (TypeError, ValueError):
+            return 0
+
     def _default_policy_from_config(self) -> Dict[str, Any]:
         cfg = settings.runtime_config
         pre = (cfg.get("backup_pre_command") or "").strip()
@@ -531,6 +534,7 @@ class BackupManager:
             "compression": bool(cfg.get("backup_compression", True)),
             "stop_server": bool(cfg.get("backup_stop_server", False)),
             "pre_command": pre,
+            "pre_command_delay_seconds": self._clamp_delay(cfg.get("backup_pre_command_delay_seconds", 0)),
             "post_command": str(cfg.get("backup_post_command") or "").strip(),
         }
 
@@ -558,6 +562,7 @@ class BackupManager:
                     "compression": bool(p.get("compression", True)),
                     "stop_server": bool(p.get("stop_server", False)),
                     "pre_command": pre,
+                    "pre_command_delay_seconds": self._clamp_delay(p.get("pre_command_delay_seconds", 0)),
                     "post_command": str(p.get("post_command") or "").strip(),
                 })
             if cleaned:
@@ -592,6 +597,7 @@ class BackupManager:
             "compression": bool(policy_data.get("compression", True)),
             "stop_server": bool(policy_data.get("stop_server", False)),
             "pre_command": pre,
+            "pre_command_delay_seconds": self._clamp_delay(policy_data.get("pre_command_delay_seconds", 0)),
             "post_command": str(policy_data.get("post_command") or "").strip(),
         }
 
@@ -612,6 +618,7 @@ class BackupManager:
             "backup_compression": primary["compression"],
             "backup_stop_server": primary["stop_server"],
             "backup_pre_command": primary["pre_command"],
+            "backup_pre_command_delay_seconds": primary.get("pre_command_delay_seconds", 0),
             "backup_post_command": primary.get("post_command", ""),
         })
         settings.save_runtime_config(update_cfg)
@@ -633,6 +640,8 @@ class BackupManager:
             "backup_compression": primary["compression"],
             "backup_stop_server": primary["stop_server"],
             "backup_pre_command": primary["pre_command"],
+            "backup_pre_command_delay_seconds": primary.get("pre_command_delay_seconds", 0),
+            "backup_post_command": primary.get("post_command", ""),
         })
         return remaining
 

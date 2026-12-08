@@ -22,17 +22,32 @@
           </div>
 
           <!-- 2. Detección de crasheos del Servidor -->
-          <div class="form-group" style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div class="form-group" style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 10px;">
             <div>
               <label class="form-label" style="margin-bottom: 2px; cursor: pointer; color: #f0f6fc;" for="{{ prefix }}setting-crash-detection" data-i18n="settings_crash_label">
                 Detección de crasheos y auto-reinicio
               </label>
-              <div class="field-hint" data-i18n="settings_crash_hint">Detecta caídas inesperadas del servidor y lo reinicia automáticamente con protección anti-bucle (máx 3 reintentos en 2 min).</div>
+              <div class="field-hint" data-i18n="settings_crash_hint">Detecta caídas inesperadas del servidor y lo reinicia automáticamente con protección anti-bucle (crash-loop).</div>
             </div>
             <label class="toggle-switch-compact" style="flex-shrink: 0; margin-left: 14px;">
               <input type="checkbox" id="{{ prefix }}setting-crash-detection" checked>
               <span class="slider-compact"></span>
             </label>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;">
+            <div>
+              <label class="form-label" style="font-size: 0.76rem; margin-bottom: 3px;" for="{{ prefix }}setting-crash-max-retries" data-i18n="settings_crash_max_retries">Máx. reintentos</label>
+              <input type="number" class="form-input" id="{{ prefix }}setting-crash-max-retries" min="1" max="10" value="3" style="text-align: center; padding: 5px 8px;">
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 0.76rem; margin-bottom: 3px;" for="{{ prefix }}setting-crash-window-min" data-i18n="settings_crash_window_min">Ventana (min)</label>
+              <input type="number" class="form-input" id="{{ prefix }}setting-crash-window-min" min="1" max="60" value="15" style="text-align: center; padding: 5px 8px;">
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 0.76rem; margin-bottom: 3px;" for="{{ prefix }}setting-crash-restart-delay" data-i18n="settings_crash_restart_delay">Espera (seg)</label>
+              <input type="number" class="form-input" id="{{ prefix }}setting-crash-restart-delay" min="1" max="60" value="5" style="text-align: center; padding: 5px 8px;">
+            </div>
           </div>
 
           <!-- 3. Caducidad de Sesión por Inactividad -->
@@ -710,6 +725,213 @@
           <div id="settings-software-tip-text">
             Puedes editar archivos de configuración avanzados desde la pestaña <strong>Archivos</strong>.
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Velocity Proxy Link Wizard (shown only for Velocity instances) -->
+  <div class="card d-none" id="card-velocity-wizard" style="margin-top: 18px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div>
+        <div class="card-title" style="margin-bottom:2px;" data-i18n="vel_wizard_title">Asistente de enlace Velocity ↔ Servidores del Hub</div>
+        <div class="field-hint" data-i18n="vel_wizard_desc">Conecta este proxy Velocity con tus servidores Paper/Purpur/Spigot del Hub en 1 clic: sincroniza forwarding.secret, velocity.toml, server.properties (online-mode=false) y paper-global.yml / spigot.yml.</div>
+      </div>
+    </div>
+
+    <div class="admin-form-grid" style="margin-bottom: 12px;">
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label" for="vel-link-mode" data-i18n="vel_wizard_mode_label">Modo de forwarding</label>
+        <select class="form-select" id="vel-link-mode">
+          <option value="modern" data-i18n="vel_wizard_mode_modern">Modern (Recomendado — Paper / Purpur 1.13+)</option>
+          <option value="legacy" data-i18n="vel_wizard_mode_legacy">Legacy (BungeeCord — Spigot / versiones antiguas)</option>
+        </select>
+      </div>
+      <div class="form-group" style="margin-bottom:0; display:flex; align-items:flex-end;">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem; padding-bottom:8px;">
+          <input type="checkbox" id="vel-link-regen-secret">
+          <span data-i18n="vel_wizard_regen_secret">Regenerar forwarding.secret nuevo</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="form-label" style="margin-bottom:8px;" data-i18n="vel_wizard_targets_label">Servidores del Hub disponibles para enlazar</div>
+    <div id="vel-link-backends-list" style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;"></div>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <button type="button" class="btn btn-primary btn-sm" id="btn-vel-link-submit" onclick="Settings.linkVelocityServers()" data-i18n="vel_wizard_submit_btn">Enlazar servidores seleccionados</button>
+    </div>
+  </div>
+
+  <!-- Guided Config Editor (velocity.toml OR paper-global.yml + spigot.yml) -->
+  <div class="card d-none" id="card-guided-config" style="margin-top: 18px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div>
+        <div class="card-title" style="margin-bottom:2px;" data-i18n="guided_cfg_title">Editor Guiado de Configuración</div>
+        <div class="field-hint" id="guided-cfg-subtitle" data-i18n="guided_cfg_desc">Ajusta opciones clave de velocity.toml, paper-global.yml y spigot.yml sin editar archivos manualmente.</div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-guided-cfg-save" onclick="Settings.saveGuidedConfig()" data-i18n="guided_cfg_save_btn">Guardar configuración guiada</button>
+    </div>
+
+    <!-- Velocity Guided Form -->
+    <div id="guided-velocity-pane" style="display:none;">
+      <div class="admin-form-grid">
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-vel-motd">MOTD (velocity.toml)</label>
+          <input type="text" class="form-input" id="g-vel-motd" placeholder="&3A Velocity Server">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-vel-max-players" data-i18n="guided_vel_max_players">Máximo de jugadores</label>
+          <input type="number" class="form-input" id="g-vel-max-players" min="1" max="100000" value="500">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-vel-forwarding" data-i18n="guided_vel_forwarding">Modo de forwarding</label>
+          <select class="form-select" id="g-vel-forwarding">
+            <option value="modern">modern</option>
+            <option value="legacy">legacy</option>
+            <option value="bungeeguard">bungeeguard</option>
+            <option value="none">none</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-vel-compression" data-i18n="guided_vel_compression">Umbral de compresión (bytes)</label>
+          <input type="number" class="form-input" id="g-vel-compression" min="-1" max="65536" value="256">
+        </div>
+        <div class="form-group" style="margin-bottom:0; grid-column: 1 / -1;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.86rem;">
+            <input type="checkbox" id="g-vel-online-mode" checked>
+            <span data-i18n="guided_vel_online_mode">Online Mode (autenticación oficial Mojang / Microsoft)</span>
+          </label>
+        </div>
+      </div>
+      <div id="g-vel-servers-summary" class="field-hint" style="margin-top:10px;"></div>
+    </div>
+
+    <!-- Paper / Spigot Guided Form -->
+    <div id="guided-java-pane" style="display:none;">
+      <div style="font-weight:600; font-size:0.86rem; margin-bottom:8px; color:var(--text-main);">config/paper-global.yml</div>
+      <div class="admin-form-grid" style="margin-bottom:14px;">
+        <div class="form-group" style="margin-bottom:0; grid-column: 1 / -1; display:flex; gap:18px; flex-wrap:wrap;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="g-paper-vel-enabled">
+            <span data-i18n="guided_paper_vel_enabled">Velocity forwarding activo</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="g-paper-vel-online" checked>
+            <span data-i18n="guided_paper_vel_online">Velocity online-mode</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="g-paper-piston-dup">
+            <span data-i18n="guided_paper_piston_dup">Permitir duplicación de pistones (TNT)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="g-paper-bedrock-break">
+            <span data-i18n="guided_paper_bedrock_break">Permitir romper bloques permanentes</span>
+          </label>
+        </div>
+        <div class="form-group" style="margin-bottom:0; grid-column: 1 / -1;">
+          <label class="form-label" for="g-paper-vel-secret">Velocity forwarding secret (paper-global.yml)</label>
+          <input type="text" class="form-input" id="g-paper-vel-secret" placeholder="Se sincroniza automáticamente desde el asistente Velocity" autocomplete="off">
+        </div>
+      </div>
+
+      <div style="font-weight:600; font-size:0.86rem; margin-bottom:8px; padding-top:12px; border-top:1px solid var(--border-color); color:var(--text-main);">spigot.yml</div>
+      <div class="admin-form-grid">
+        <div class="form-group" style="margin-bottom:0; grid-column: 1 / -1; display:flex; gap:18px; flex-wrap:wrap;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="g-spigot-bungee">
+            <span data-i18n="guided_spigot_bungee">Habilitar BungeeCord (legacy proxy)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+            <input type="checkbox" id="g-spigot-restart">
+            <span data-i18n="guided_spigot_restart">restart-on-crash (Spigot)</span>
+          </label>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-spigot-timeout" data-i18n="guided_spigot_timeout">Timeout watchdog (seg)</label>
+          <input type="number" class="form-input" id="g-spigot-timeout" min="10" max="600" value="60">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-spigot-mob-range" data-i18n="guided_spigot_mob_range">Rango de spawn de mobs (chunks)</label>
+          <input type="number" class="form-input" id="g-spigot-mob-range" min="1" max="16" value="8">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-spigot-merge-item" data-i18n="guided_spigot_merge_item">Radio de fusión de ítems</label>
+          <input type="number" class="form-input" id="g-spigot-merge-item" min="0" max="16" step="0.5" value="2.5">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-spigot-merge-exp" data-i18n="guided_spigot_merge_exp">Radio de fusión de XP</label>
+          <input type="number" class="form-input" id="g-spigot-merge-exp" min="0" max="16" step="0.5" value="3.0">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-spigot-act-animals" data-i18n="guided_spigot_act_animals">Activación de animales (bloques)</label>
+          <input type="number" class="form-input" id="g-spigot-act-animals" min="4" max="128" value="32">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="g-spigot-act-monsters" data-i18n="guided_spigot_act_monsters">Activación de monstruos (bloques)</label>
+          <input type="number" class="form-input" id="g-spigot-act-monsters" min="4" max="128" value="32">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sub-users / Delegated Access Card (visible to owner/admin when MULTI_USER=true) -->
+  <div class="card {{ '' if (multi_user and can_manage_members) else 'd-none' }}" id="settings-members-card" style="margin-top: 18px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div>
+        <div class="card-title" style="margin-bottom:2px;" data-i18n="settings_members_title">Sub-usuarios y Permisos del Servidor</div>
+        <div class="field-hint" data-i18n="settings_members_desc">Invita colaboradores a este servidor con permisos específicos sin compartir acceso a facturación ni a otros servidores.</div>
+      </div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline btn-xs" onclick="Settings.applyMemberPreset('mod')" data-i18n="settings_members_preset_mod">Preset Moderador</button>
+        <button type="button" class="btn btn-outline btn-xs" onclick="Settings.applyMemberPreset('coadmin')" data-i18n="settings_members_preset_coadmin">Preset Co-Admin</button>
+      </div>
+    </div>
+
+    <div class="grid-2" style="gap: 16px; align-items: start;">
+      <div>
+        <input type="hidden" id="member-edit-user-id" value="">
+        <div class="form-group">
+          <label class="form-label" for="member-username-input" data-i18n="settings_members_username">Usuario</label>
+          <input type="text" class="form-input" id="member-username-input" placeholder="ej: moderador1" autocomplete="off">
+        </div>
+        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
+          <input type="checkbox" id="member-create-missing-cb" onchange="Settings.onToggleCreateMember()">
+          <label for="member-create-missing-cb" style="font-size:0.82rem; cursor:pointer;" data-i18n="settings_members_create_missing">Crear cuenta si el usuario no existe</label>
+        </div>
+        <div id="member-new-account-fields" style="display:none; margin-bottom:12px;">
+          <div class="form-group" style="margin-bottom:8px;">
+            <label class="form-label" for="member-password-input" data-i18n="settings_members_password">Contraseña temporal (mín. 6 caracteres)</label>
+            <input type="password" class="form-input" id="member-password-input" autocomplete="new-password">
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="member-fullname-input" data-i18n="settings_members_fullname">Nombre (Opcional)</label>
+            <input type="text" class="form-input" id="member-fullname-input">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="settings_members_perms_label">Permisos asignados</label>
+          <div class="member-perms-grid" style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap:6px 10px; font-size:0.82rem;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="console" checked> <span data-i18n="perm_console">Consola</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="power" checked> <span data-i18n="perm_power">Encender / Apagar</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="players"> <span data-i18n="perm_players">Jugadores</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="files"> <span data-i18n="perm_files">Archivos</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="backups"> <span data-i18n="perm_backups">Respaldos</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="tasks"> <span data-i18n="perm_tasks">Tareas</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="settings"> <span data-i18n="perm_settings">Configuración y Webhooks</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="installer"> <span data-i18n="perm_installer">Instalador y Mods</span></label>
+          </div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="Settings.saveMember()" data-i18n="settings_members_save_btn">Guardar Sub-usuario</button>
+          <button type="button" class="btn btn-outline btn-sm" id="member-cancel-edit-btn" onclick="Settings.resetMemberForm()" style="display:none;" data-i18n="t_modal_cancel">Cancelar</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="form-label" style="margin-bottom:8px;" data-i18n="settings_members_list_title">Sub-usuarios activos</div>
+        <div id="settings-members-list" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="font-size:0.82rem; color:var(--text-dim);" data-i18n="settings_members_empty">No hay sub-usuarios asignados a este servidor.</div>
         </div>
       </div>
     </div>

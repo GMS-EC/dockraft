@@ -7,6 +7,9 @@ ROOT = Path(SPECPATH).resolve().parent.parent
 hidden_imports = (
     collect_submodules("uvicorn")
     + collect_submodules("app")
+    + collect_submodules("webauthn")
+    + collect_submodules("cbor2")
+    + collect_submodules("segno")
     + [
         "pystray._appindicator",
         "pystray._gtk",
@@ -20,6 +23,10 @@ hidden_imports = (
         "PIL._tkinter_finder",
         "multipart",
         "tzdata",
+        "yaml",
+        "webauthn",
+        "cbor2",
+        "segno",
     ]
 )
 

@@ -7,46 +7,35 @@ services:
     ports:
       # Panel de Control Web
       - "${PANEL_PORT:-8000}:8000"
-      # Puertos Minecraft Java (5 servidores: 25565-25569; amplía el rango si necesitas más o usa Playit.gg en el host)
+      # Puertos Minecraft Java (5 servidores: 25565-25569)
       - "${MC_JAVA_PORTS:-25565-25569}:25565-25569"
-      # Puertos Minecraft Bedrock (5 servidores de 2 en 2 por IPv4+IPv6: 19132/19133, 19134/19135, 19136/19137, 19138/19139, 19140/19141)
+      # Puertos Minecraft Bedrock (5 pares UDP IPv4+IPv6: 19132/19133 ... 19140/19141)
       - "${MC_BEDROCK_PORTS:-19132-19141}:19132-19141/udp"
     environment:
+      # Rutas internas fijas dentro del contenedor (persistidas en los volúmenes)
       - DATA_DIR=/server_data
       - BACKUPS_DIR=/server_backups
-      - HOST=0.0.0.0
-      - PORT=8000
-      # UID/GID del propietario en el host para evitar errores de permisos en volúmenes/instancias
-      - PUID=${PUID:-1000}
-      - PGID=${PGID:-1000}
-      # Modo Multi-Usuario con SQLite (false = multi-instancia bajo tu usuario admin; true = habilita crear cuentas de clientes)
-      - MULTI_USER=${MULTI_USER:-false}
       - INSTANCES_DIR=/server_instances
-      # Si usas Playit.gg en el servidor base (host), asigna manualmente la IP/dominio de cada servidor desde el Hub.
-      # Zona horaria del servidor (ej. America/Guayaquil, Europe/Madrid, America/Mexico_City)
-      - TZ=${TZ:-America/Guayaquil}
-      # Usuario administrador para acceder al panel web
+      # Acceso y seguridad
       - ADMIN_USER=${ADMIN_USER:-admin}
-      # Contraseña OBLIGATORIA para acceder al panel (si se deja vacía, se generará una aleatoria en los logs de inicio)
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
-      # Clave secreta para firmas de sesión — CAMBIA ESTO en producción (usa: openssl rand -hex 32)
       - SECRET_KEY=${SECRET_KEY:-}
-      # Orígenes CORS permitidos (separados por coma)
-      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
-      # Seguridad de sesión y proxy inverso
-      - HTTPS_ENABLED=${HTTPS_ENABLED:-false}
-      - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-false}
-      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-127.0.0.1,::1}
-      # Rate limiting y expiración de sesión
-      - LOGIN_MAX_ATTEMPTS=${LOGIN_MAX_ATTEMPTS:-5}
-      - LOGIN_COOLDOWN_SECONDS=${LOGIN_COOLDOWN_SECONDS:-600}
+      # Modo multi-usuario y zona horaria
+      - MULTI_USER=${MULTI_USER:-false}
+      - TZ=${TZ:-America/Guayaquil}
+      # Rangos de puertos visibles en el selector al crear/editar servidores
+      - MC_JAVA_PORTS=${MC_JAVA_PORTS:-25565-25569}
+      - MC_BEDROCK_PORTS=${MC_BEDROCK_PORTS:-19132-19141}
+      # Presupuesto máximo de recursos dedicados a Dockraft (0 = capacidad del host)
+      - DOCKRAFT_MAX_RAM_GB=${DOCKRAFT_MAX_RAM_GB:-0}
+      - DOCKRAFT_MAX_CPU_CORES=${DOCKRAFT_MAX_CPU_CORES:-0}
+      - DOCKRAFT_MAX_DISK_GB=${DOCKRAFT_MAX_DISK_GB:-0}
+      # Proxy inverso HTTPS y sesión (en local/LAN por HTTP dejar en false; detrás de proxy HTTPS poner ambas en true)
+      - HTTPS_ENABLED=${HTTPS_ENABLED:-false}               # true solo bajo https:// (cookies Secure; en http:// bloquea el login)
+      - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-false}   # true detrás de Nginx/Caddy/Cloudflare para detectar la IP real del cliente
       - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-60}
     volumes:
-      # Persistencia de todos los mundos, plugins, mods y configuraciones del servidor
       - ${DATA_DIR:-./data}:/server_data
-      # Directorio independiente para almacenar copias de seguridad
       - ${BACKUPS_DIR:-./backups}:/server_backups
-      # Directorio para instancias adicionales de servidores
       - ${INSTANCES_DIR:-./instances}:/server_instances
-      # Estado interno del panel (incluye dockraft.db en SQLite WAL)
       - ${DOCKRAFT_STATE_DIR:-./.dockraft_state}:/app/.dockraft_state

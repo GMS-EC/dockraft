@@ -2,6 +2,7 @@
 const LoginApp = {
   countdownInterval: null,
   remainingSeconds: 0,
+  pendingMfaToken: '',
 
   init() {
     const loginCard = document.getElementById('login-card');
@@ -70,6 +71,11 @@ const LoginApp = {
         passInput.focus();
       }
     }, 600);
+
+    const pkBox = document.getElementById('login-passkey-box');
+    if (pkBox && window.PublicKeyCredential) {
+      pkBox.style.display = 'block';
+    }
   },
 
   async submitLogin(event) {
@@ -110,6 +116,19 @@ const LoginApp = {
       });
 
       const data = await res.json().catch(() => ({}));
+
+      if (res.status === 200 && data.status === 'mfa_required' && data.mfa_token) {
+        this.pendingMfaToken = data.mfa_token;
+        const form = document.getElementById('login-form');
+        const mfaStep = document.getElementById('login-2fa-step');
+        const pkBox = document.getElementById('login-passkey-box');
+        const codeIn = document.getElementById('login-totp-code');
+        if (form) form.style.display = 'none';
+        if (pkBox) pkBox.style.display = 'none';
+        if (mfaStep) mfaStep.style.display = 'block';
+        if (codeIn) { codeIn.value = ''; codeIn.focus(); }
+        return;
+      }
 
       if (res.status === 200 && data.status === 'success') {
         if (btnIcon) btnIcon.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
@@ -256,6 +275,256 @@ const LoginApp = {
 
   escapeHtml(str) {
     return window.escapeHtml ? window.escapeHtml(str) : String(str || '');
+  },
+
+  showSuccess(message) {
+    const okAlert = document.getElementById('login-success-msg');
+    const errAlert = document.getElementById('login-error-msg');
+    if (errAlert) errAlert.style.display = 'none';
+    if (okAlert) {
+      okAlert.textContent = message;
+      okAlert.style.display = 'block';
+    }
+  },
+
+  openForgotPassword() {
+    const form = document.getElementById('login-form');
+    const mfaStep = document.getElementById('login-2fa-step');
+    const pkBox = document.getElementById('login-passkey-box');
+    const resetStep = document.getElementById('login-reset-step');
+    const reqPane = document.getElementById('login-reset-request-pane');
+    const confPane = document.getElementById('login-reset-confirm-pane');
+    const errAlert = document.getElementById('login-error-msg');
+    const okAlert = document.getElementById('login-success-msg');
+    if (errAlert) errAlert.style.display = 'none';
+    if (okAlert) okAlert.style.display = 'none';
+    if (form) form.style.display = 'none';
+    if (mfaStep) mfaStep.style.display = 'none';
+    if (pkBox) pkBox.style.display = 'none';
+    if (reqPane) reqPane.style.display = 'block';
+    if (confPane) confPane.style.display = 'none';
+    if (resetStep) resetStep.style.display = 'block';
+    const emailEl = document.getElementById('login-reset-email');
+    if (emailEl) emailEl.focus();
+  },
+
+  cancelForgotPassword() {
+    const form = document.getElementById('login-form');
+    const pkBox = document.getElementById('login-passkey-box');
+    const resetStep = document.getElementById('login-reset-step');
+    const errAlert = document.getElementById('login-error-msg');
+    if (errAlert) errAlert.style.display = 'none';
+    if (resetStep) resetStep.style.display = 'none';
+    if (form) form.style.display = 'block';
+    if (pkBox && window.PublicKeyCredential) pkBox.style.display = 'block';
+  },
+
+  async requestPasswordReset() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const email = (document.getElementById('login-reset-email')?.value || '').trim();
+    if (!email || !email.includes('@')) {
+      this.showError(_t('login_reset_err_email', 'Ingresa un correo electrónico válido.'));
+      return;
+    }
+    const btn = document.getElementById('btn-reset-send-code');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429) {
+          const retryAfter = parseInt(res.headers.get('Retry-After') || '600', 10);
+          this.cancelForgotPassword();
+          this.startLockoutCountdown(retryAfter);
+          return;
+        }
+        throw new Error(data.detail || _t('login_reset_err_send', 'No se pudo enviar el código.'));
+      }
+      const reqPane = document.getElementById('login-reset-request-pane');
+      const confPane = document.getElementById('login-reset-confirm-pane');
+      if (reqPane) reqPane.style.display = 'none';
+      if (confPane) confPane.style.display = 'block';
+      this.showSuccess(data.message || _t('login_reset_sent_ok', 'Si el correo está registrado, recibirás un código de verificación.'));
+      const codeEl = document.getElementById('login-reset-code');
+      if (codeEl) codeEl.focus();
+    } catch (e) {
+      this.showError(e.message || _t('login_reset_err_send', 'No se pudo enviar el código.'));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async submitPasswordReset() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const email = (document.getElementById('login-reset-email')?.value || '').trim();
+    const code = (document.getElementById('login-reset-code')?.value || '').trim();
+    const newPassword = document.getElementById('login-reset-new-pwd')?.value || '';
+    const confirmPassword = document.getElementById('login-reset-confirm-pwd')?.value || '';
+    if (!code || code.replace(/\D/g, '').length !== 6) {
+      this.showError(_t('login_reset_err_code', 'Ingresa el código de 6 dígitos recibido por correo.'));
+      return;
+    }
+    if (newPassword.length < 6) {
+      this.showError(_t('login_reset_err_short', 'La nueva contraseña debe tener al menos 6 caracteres.'));
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      this.showError(_t('login_reset_err_mismatch', 'Las contraseñas no coinciden.'));
+      return;
+    }
+    const btn = document.getElementById('btn-reset-confirm');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, code, new_password: newPassword })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 429) {
+          const retryAfter = parseInt(res.headers.get('Retry-After') || '600', 10);
+          this.cancelForgotPassword();
+          this.startLockoutCountdown(retryAfter);
+          return;
+        }
+        throw new Error(data.detail || _t('login_reset_err_invalid', 'Código inválido o expirado.'));
+      }
+      ['login-reset-code', 'login-reset-new-pwd', 'login-reset-confirm-pwd'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      this.cancelForgotPassword();
+      this.showSuccess(data.message || _t('login_reset_done_ok', 'Contraseña restablecida correctamente. Ya puedes iniciar sesión.'));
+    } catch (e) {
+      this.showError(e.message || _t('login_reset_err_invalid', 'Código inválido o expirado.'));
+      this.shakeCard();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  cancel2FA() {
+    this.pendingMfaToken = '';
+    const form = document.getElementById('login-form');
+    const mfaStep = document.getElementById('login-2fa-step');
+    const pkBox = document.getElementById('login-passkey-box');
+    if (mfaStep) mfaStep.style.display = 'none';
+    if (form) form.style.display = 'block';
+    if (pkBox && window.PublicKeyCredential) pkBox.style.display = 'block';
+  },
+
+  async submit2FA() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const codeIn = document.getElementById('login-totp-code');
+    const code = codeIn ? codeIn.value.trim() : '';
+    if (!code || !this.pendingMfaToken) {
+      this.showError(_t('login_2fa_err_empty', 'Ingresa el código 2FA o un código de recuperación.'));
+      return;
+    }
+    const btn = document.getElementById('btn-login-2fa-submit');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/auth/login/2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mfa_token: this.pendingMfaToken, code })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === 'success') {
+        window.location.href = '/';
+        return;
+      }
+      if (res.status === 429) {
+        const retryAfter = parseInt(res.headers.get('Retry-After') || '600', 10);
+        this.cancel2FA();
+        this.startLockoutCountdown(retryAfter);
+        return;
+      }
+      this.showError(data.detail || _t('login_2fa_err_invalid', 'Código 2FA inválido.'));
+      this.shakeCard();
+    } catch (e) {
+      this.showError(_t('login_err_connection', 'Error de conexión') + ': ' + e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  _b64uToBuf(b64u) {
+    const pad = '='.repeat((4 - (b64u.length % 4)) % 4);
+    const bin = atob((b64u + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  },
+
+  _bufToB64u(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+
+  async loginWithPasskey() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      this.showError(_t('login_passkey_unsupported', 'Tu navegador no soporta Passkeys / WebAuthn.'));
+      return;
+    }
+    const username = document.getElementById('login-username')?.value.trim() || '';
+    const btn = document.getElementById('btn-login-passkey');
+    if (btn) btn.disabled = true;
+    try {
+      const optRes = await fetch('/api/auth/passkeys/login/options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username || null })
+      });
+      const optData = await optRes.json().catch(() => ({}));
+      if (!optRes.ok) throw new Error(optData.detail || _t('login_passkey_err_init', 'Error iniciando Passkey'));
+
+      const pubOpts = optData.options;
+      pubOpts.challenge = this._b64uToBuf(pubOpts.challenge);
+      if (Array.isArray(pubOpts.allowCredentials)) {
+        pubOpts.allowCredentials = pubOpts.allowCredentials.map(c => ({ ...c, id: this._b64uToBuf(c.id) }));
+      }
+      const assertion = await navigator.credentials.get({ publicKey: pubOpts });
+      if (!assertion) throw new Error(_t('login_passkey_err_cancelled', 'Autenticación cancelada.'));
+
+      const payload = {
+        id: assertion.id,
+        rawId: this._bufToB64u(assertion.rawId),
+        type: assertion.type,
+        response: {
+          authenticatorData: this._bufToB64u(assertion.response.authenticatorData),
+          clientDataJSON: this._bufToB64u(assertion.response.clientDataJSON),
+          signature: this._bufToB64u(assertion.response.signature),
+          userHandle: assertion.response.userHandle ? this._bufToB64u(assertion.response.userHandle) : null
+        }
+      };
+
+      const verRes = await fetch('/api/auth/passkeys/login/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge_id: optData.challenge_id, credential: payload })
+      });
+      const verData = await verRes.json().catch(() => ({}));
+      if (verRes.ok && verData.status === 'success') {
+        window.location.href = '/';
+        return;
+      }
+      throw new Error(verData.detail || _t('login_passkey_err_invalid', 'Passkey inválido.'));
+    } catch (e) {
+      if (e && e.name !== 'AbortError' && e.name !== 'NotAllowedError') {
+        this.showError(e.message || _t('login_passkey_err_generic', 'Error al iniciar sesión con Passkey.'));
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 };
 
@@ -268,6 +537,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleBtn = document.getElementById('login-password-toggle');
   if (toggleBtn) {
     toggleBtn.addEventListener('click', () => LoginApp.togglePasswordVisibility());
+  }
+  const totpInput = document.getElementById('login-totp-code');
+  if (totpInput) {
+    totpInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        LoginApp.submit2FA();
+      }
+    });
   }
   const langToggleBtn = document.getElementById('login-lang-toggle');
   if (langToggleBtn && typeof I18n !== 'undefined') {

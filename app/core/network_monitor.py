@@ -4,6 +4,7 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import psutil
@@ -49,6 +50,36 @@ class NetworkMonitor:
 
         self._peak_rx_kbps: float = 0.0
         self._peak_tx_kbps: float = 0.0
+        # App-scoped network tracking (used on bare-metal hosts so unrelated host traffic is excluded)
+        self._app_net_last_mono: Optional[float] = None
+        self._app_net_proc_prev: Dict[int, Tuple[int, int, int, int, int]] = {}
+        self._app_net_window: Deque[Tuple[float, float]] = deque(maxlen=30)
+        self._app_net_peak_rx: float = 0.0
+        self._app_net_peak_tx: float = 0.0
+        self._app_net_total_rx_bytes: float = 0.0
+        self._app_net_total_tx_bytes: float = 0.0
+        self._app_net_cached: Dict[str, Any] = {
+            "rx_kbps": 0.0,
+            "tx_kbps": 0.0,
+            "rx_mbps": 0.0,
+            "tx_mbps": 0.0,
+            "avg_rx_kbps": 0.0,
+            "avg_tx_kbps": 0.0,
+            "peak_rx_kbps": 0.0,
+            "peak_tx_kbps": 0.0,
+            "rx_total_mb": 0.0,
+            "tx_total_mb": 0.0,
+            "session_rx_mb": 0.0,
+            "session_tx_mb": 0.0,
+            "packets_rx_ps": 0.0,
+            "packets_tx_ps": 0.0,
+            "dropin": 0,
+            "dropout": 0,
+            "errin": 0,
+            "errout": 0,
+            "interfaces": ["dockraft-app"],
+            "scope": "app",
+        }
         self._cached_stats: Dict[str, Any] = {
             "rx_kbps": 0.0,
             "tx_kbps": 0.0,
@@ -250,6 +281,148 @@ class NetworkMonitor:
         except Exception:
             pass
         return active_connections
+
+    @staticmethod
+    def _is_isolated_container() -> bool:
+        """Returns True when running inside a Linux container whose eth0 belongs solely to Dockraft."""
+        try:
+            return Path("/.dockerenv").exists()
+        except Exception:
+            return False
+
+    def _collect_app_processes(self) -> List[Any]:
+        """Collects Dockraft's own process plus all running Minecraft server processes (and children)."""
+        procs: Dict[int, Any] = {}
+        try:
+            me = psutil.Process()
+            procs[me.pid] = me
+        except Exception:
+            pass
+        try:
+            from app.core.database import db
+            from app.core.instance_registry import instance_registry
+
+            for row in db.list_instances():
+                try:
+                    rt = instance_registry.get(row["id"])
+                    p = getattr(rt.process_manager, "_psutil_proc", None)
+                    if p is not None and p.is_running():
+                        procs[int(p.pid)] = p
+                        for ch in p.children(recursive=True):
+                            if ch.is_running():
+                                procs[int(ch.pid)] = ch
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return list(procs.values())
+
+    def sample_app_network(self, force: bool = False) -> Dict[str, Any]:
+        """Measures network traffic scoped to Dockraft (container NIC in Docker; Dockraft+MC process I/O on bare-metal)."""
+        if self._is_isolated_container():
+            snap = self.sample_once(force=force)
+            snap["scope"] = "container"
+            return snap
+
+        now = time.monotonic()
+        with self._lock:
+            if not force and self._app_net_last_mono is not None and (now - self._app_net_last_mono) < self._MIN_SAMPLE_DT:
+                return dict(self._app_net_cached)
+
+            procs = self._collect_app_processes()
+            active_pids = set()
+            d_rx = 0.0
+            d_tx = 0.0
+            first_sample = self._app_net_last_mono is None
+
+            for proc in procs:
+                try:
+                    pid = int(proc.pid)
+                    active_pids.add(pid)
+                    io = proc.io_counters()
+                    rb = int(getattr(io, "read_bytes", 0) or 0)
+                    wb = int(getattr(io, "write_bytes", 0) or 0)
+                    rc = int(getattr(io, "rchar", rb) or 0)
+                    wc = int(getattr(io, "wchar", wb) or 0)
+                    ob = int(getattr(io, "other_bytes", 0) or 0)
+
+                    prev = self._app_net_proc_prev.get(pid)
+                    self._app_net_proc_prev[pid] = (rc, wc, rb, wb, ob)
+                    if prev is None or first_sample:
+                        continue
+                    p_rc, p_wc, p_rb, p_wb, p_ob = prev
+                    if hasattr(io, "rchar") and hasattr(io, "wchar"):
+                        # Non-disk read/write bytes approximate socket/pipe RX & TX for this process
+                        d_rx += max(0, (rc - p_rc) - max(0, rb - p_rb))
+                        d_tx += max(0, (wc - p_wc) - max(0, wb - p_wb))
+                    else:
+                        d_other = max(0, ob - p_ob)
+                        d_rx += d_other * 0.5
+                        d_tx += d_other * 0.5
+                except Exception:
+                    continue
+
+            # Prune exited PIDs
+            for stale_pid in list(self._app_net_proc_prev.keys()):
+                if stale_pid not in active_pids:
+                    self._app_net_proc_prev.pop(stale_pid, None)
+
+            if first_sample:
+                self._app_net_last_mono = now
+                return dict(self._app_net_cached)
+
+            dt = max(0.1, now - self._app_net_last_mono)
+            self._app_net_last_mono = now
+
+            rx_bps = d_rx / dt
+            tx_bps = d_tx / dt
+            rx_kbps = round(rx_bps / 1024.0, 1)
+            tx_kbps = round(tx_bps / 1024.0, 1)
+            rx_mbps = round((rx_bps * 8.0) / 1_000_000.0, 2)
+            tx_mbps = round((tx_bps * 8.0) / 1_000_000.0, 2)
+
+            self._app_net_window.append((rx_kbps, tx_kbps))
+            avg_rx = round(sum(x[0] for x in self._app_net_window) / len(self._app_net_window), 1)
+            avg_tx = round(sum(x[1] for x in self._app_net_window) / len(self._app_net_window), 1)
+            if rx_kbps > self._app_net_peak_rx:
+                self._app_net_peak_rx = rx_kbps
+            if tx_kbps > self._app_net_peak_tx:
+                self._app_net_peak_tx = tx_kbps
+
+            self._app_net_total_rx_bytes += d_rx
+            self._app_net_total_tx_bytes += d_tx
+            sess_rx_mb = round(self._app_net_total_rx_bytes / (1024.0 * 1024.0), 2)
+            sess_tx_mb = round(self._app_net_total_tx_bytes / (1024.0 * 1024.0), 2)
+
+            self._app_net_cached = {
+                "rx_kbps": rx_kbps,
+                "tx_kbps": tx_kbps,
+                "rx_mbps": rx_mbps,
+                "tx_mbps": tx_mbps,
+                "avg_rx_kbps": avg_rx,
+                "avg_tx_kbps": avg_tx,
+                "peak_rx_kbps": round(self._app_net_peak_rx, 1),
+                "peak_tx_kbps": round(self._app_net_peak_tx, 1),
+                "rx_total_mb": sess_rx_mb,
+                "tx_total_mb": sess_tx_mb,
+                "session_rx_mb": sess_rx_mb,
+                "session_tx_mb": sess_tx_mb,
+                "packets_rx_ps": 0.0,
+                "packets_tx_ps": 0.0,
+                "dropin": 0,
+                "dropout": 0,
+                "errin": 0,
+                "errout": 0,
+                "interfaces": ["dockraft-app"],
+                "scope": "app",
+            }
+            return dict(self._app_net_cached)
+
+    def get_app_snapshot(self, mc_port: Optional[int] = None) -> Dict[str, Any]:
+        """Returns Dockraft-scoped network telemetry snapshot plus active TCP connections on mc_port."""
+        snap = self.sample_app_network(force=False)
+        snap["active_connections"] = self.count_port_connections(mc_port)
+        return snap
 
     def get_snapshot(self, mc_port: Optional[int] = None) -> Dict[str, Any]:
         """Returns the latest network telemetry snapshot plus active TCP connections on mc_port."""
@@ -457,13 +630,59 @@ class NetworkMonitor:
 
         return servers_list, servers_map, total_conns
 
+    def _read_app_resources(self, servers_list: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Computes Dockraft-scoped CPU and RAM usage against Dockraft's effective resource budget."""
+        from app.config import settings
+
+        raw_host_ram_mb = 0.0
+        raw_host_cores = 1
+        try:
+            vm = psutil.virtual_memory()
+            raw_host_ram_mb = float(vm.total or 0.0) / (1024.0 * 1024.0)
+        except Exception:
+            pass
+        try:
+            raw_host_cores = max(1, int(psutil.cpu_count(logical=True) or 1))
+        except Exception:
+            pass
+
+        budget_ram_mb = settings.get_panel_ram_limit_mb(raw_host_ram_mb)
+        budget_cores = settings.get_panel_cpu_limit_cores(raw_host_cores)
+
+        panel_rss_mb = 0.0
+        try:
+            panel_rss_mb = float(psutil.Process().memory_info().rss) / (1024.0 * 1024.0)
+        except Exception:
+            pass
+        servers_ram_mb = sum(float(s.get("ram_mb", 0.0) or 0.0) for s in servers_list)
+        app_ram_used_mb = round(panel_rss_mb + servers_ram_mb, 1)
+        app_ram_pct = round(min(100.0, (app_ram_used_mb / budget_ram_mb) * 100.0), 1) if budget_ram_mb > 0 else 0.0
+
+        weighted_cpu_cores = 0.0
+        for s in servers_list:
+            scpu = float(s.get("cpu_pct", 0.0) or 0.0)
+            scores = max(1, int(s.get("max_cpu_cores", 1) or 1))
+            weighted_cpu_cores += (scpu / 100.0) * scores
+        app_cpu_pct = round(min(100.0, (weighted_cpu_cores / max(1, budget_cores)) * 100.0), 1)
+
+        return {
+            "host_cpu_pct": app_cpu_pct,
+            "host_ram_pct": app_ram_pct,
+            "host_ram_used_mb": app_ram_used_mb,
+            "host_ram_total_mb": budget_ram_mb,
+            "host_cpu_cores": budget_cores,
+            "panel_budget_active": settings.has_panel_resource_budget(),
+            "panel_max_ram_gb": settings.panel_max_ram_gb,
+            "panel_max_cpu_cores": settings.panel_max_cpu_cores,
+            "panel_max_disk_gb": settings.panel_max_disk_gb,
+        }
+
     def record_history_sample(self) -> Dict[str, Any]:
-        """Captures a unified host + per-server network and resource sample into the in-memory ring buffer."""
+        """Captures a unified Dockraft app + per-server network and resource sample into the in-memory ring buffer."""
         now_wall = time.time()
         now_mono = time.monotonic()
         with self._lock:
-            snap = self.sample_once(force=False)
-            host_res = self._read_host_resources()
+            snap = self.sample_app_network(force=False)
             dt = (now_mono - self._last_history_mono) if self._last_history_mono is not None else 0.0
             self._last_history_mono = now_mono
             servers_list, servers_map, total_conns = self._collect_servers_breakdown(
@@ -471,6 +690,7 @@ class NetworkMonitor:
                 snap["tx_kbps"],
                 dt_seconds=max(0.0, dt),
             )
+            app_res = self._read_app_resources(servers_list)
             total_players = sum(int(s.get("players", 0) or 0) for s in servers_list)
             sample = {
                 "timestamp": int(now_wall),
@@ -479,10 +699,10 @@ class NetworkMonitor:
                 "tx_kbps": snap["tx_kbps"],
                 "rx_mbps": snap["rx_mbps"],
                 "tx_mbps": snap["tx_mbps"],
-                "host_cpu_pct": host_res["host_cpu_pct"],
-                "host_ram_pct": host_res["host_ram_pct"],
-                "host_ram_used_mb": host_res["host_ram_used_mb"],
-                "host_ram_total_mb": host_res["host_ram_total_mb"],
+                "host_cpu_pct": app_res["host_cpu_pct"],
+                "host_ram_pct": app_res["host_ram_pct"],
+                "host_ram_used_mb": app_res["host_ram_used_mb"],
+                "host_ram_total_mb": app_res["host_ram_total_mb"],
                 "total_players": total_players,
                 "total_connections": total_conns,
                 "servers": servers_map,
@@ -491,24 +711,24 @@ class NetworkMonitor:
             return sample
 
     def get_admin_history_payload(self) -> Dict[str, Any]:
-        """Returns unified general + network history, host summary, and live per-server breakdown for Admin."""
+        """Returns unified general + network history, app-scoped summary, and live per-server breakdown for Admin."""
         with self._lock:
             if not self.history:
                 self.record_history_sample()
-            snap = self.sample_once(force=False)
-            host_res = self._read_host_resources()
+            snap = self.sample_app_network(force=False)
             servers_list, _, total_conns = self._collect_servers_breakdown(
                 snap["rx_kbps"],
                 snap["tx_kbps"],
                 dt_seconds=0.0,
             )
+            app_res = self._read_app_resources(servers_list)
             running_count = sum(1 for s in servers_list if s["status"] in ("RUNNING", "ONLINE", "STARTING"))
             total_players = sum(int(s.get("players", 0) or 0) for s in servers_list)
             return {
                 "history": list(self.history),
                 "summary": {
                     **snap,
-                    **host_res,
+                    **app_res,
                     "total_players": total_players,
                     "total_connections": total_conns,
                     "total_samples": len(self.history),
@@ -526,6 +746,13 @@ class NetworkMonitor:
             self._server_peaks.clear()
             self._server_totals_mb.clear()
             self._last_history_mono = None
+            self._app_net_last_mono = None
+            self._app_net_proc_prev.clear()
+            self._app_net_window.clear()
+            self._app_net_peak_rx = 0.0
+            self._app_net_peak_tx = 0.0
+            self._app_net_total_rx_bytes = 0.0
+            self._app_net_total_tx_bytes = 0.0
             self.reset_session()
 
     async def _sampler_loop(self) -> None:

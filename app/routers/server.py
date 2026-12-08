@@ -6,14 +6,14 @@ import shutil
 import zipfile
 import asyncio
 from pathlib import Path
-from typing import Dict, Optional, List, Union
+from typing import Any, Dict, Optional, List, Union, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 from app.config import settings
-from app.core.database import db
+from app.core.database import db, VALID_INSTANCE_PERMISSIONS
 from app.core.instance_context import get_current_instance_id, get_current_user_ctx
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_current_user_info
 from app.core.process_manager import process_manager
 from app.core.downloader import downloader
 from app.core.file_manager import file_manager
@@ -69,6 +69,9 @@ class RuntimeConfigUpdate(BaseModel):
     backup_pre_command: Optional[str] = None
     autostart_server: Optional[bool] = None
     crash_detection: Optional[bool] = None
+    crash_max_retries: Optional[int] = Field(default=None, ge=1, le=10)
+    crash_window_seconds: Optional[int] = Field(default=None, ge=60, le=3600)
+    crash_restart_delay_seconds: Optional[int] = Field(default=None, ge=1, le=60)
     session_timeout_minutes: Optional[int] = Field(default=None, ge=0, le=43200)
 
     @field_validator("min_ram", "max_ram")
@@ -303,6 +306,12 @@ async def update_config(config: RuntimeConfigUpdate, request: Request, response:
                     )
             data.pop("session_timeout_minutes", None)
 
+    if "crash_max_retries" in data and data["crash_max_retries"] is not None:
+        data["crash_max_retries"] = max(1, min(10, int(data["crash_max_retries"])))
+    if "crash_window_seconds" in data and data["crash_window_seconds"] is not None:
+        data["crash_window_seconds"] = max(60, min(3600, int(data["crash_window_seconds"])))
+    if "crash_restart_delay_seconds" in data and data["crash_restart_delay_seconds"] is not None:
+        data["crash_restart_delay_seconds"] = max(1, min(60, int(data["crash_restart_delay_seconds"])))
     if "session_timeout_minutes" in data:
         data["_last_env_session_timeout_minutes"] = settings.session_timeout_minutes
     settings.save_runtime_config(data)
@@ -590,4 +599,280 @@ async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(T
                 temp_zip.unlink()
             except Exception:
                 pass
+
+
+# --- Per-Instance Sub-Users / RBAC Members ---
+class MemberUpsertRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    permissions: List[str] = Field(default_factory=list)
+    password: Optional[str] = Field(default=None, max_length=128)
+    full_name: str = Field(default="", max_length=100)
+    create_if_missing: bool = False
+
+
+class MemberPermissionsUpdateRequest(BaseModel):
+    permissions: List[str] = Field(default_factory=list)
+
+
+def _require_instance_owner_or_admin(user: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    inst_id = get_current_instance_id()
+    inst = db.get_instance(inst_id)
+    if not inst:
+        raise HTTPException(status_code=404, detail="Instancia no encontrada.")
+    if user.get("role") != "admin" and int(inst["owner_id"]) != int(user["id"]):
+        raise HTTPException(status_code=403, detail="Solo el propietario o el administrador puede gestionar sub-usuarios.")
+    return inst_id, inst
+
+
+@router.get("/api/server/members")
+async def list_server_members(user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Lists sub-users with delegated permissions for the active instance."""
+    inst_id, _ = _require_instance_owner_or_admin(user)
+    return {
+        "members": db.list_instance_members(inst_id),
+        "available_permissions": list(VALID_INSTANCE_PERMISSIONS),
+    }
+
+
+@router.post("/api/server/members")
+async def add_or_update_server_member(req: MemberUpsertRequest, user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Grants or updates granular permissions for a sub-user on the active instance."""
+    inst_id, inst = _require_instance_owner_or_admin(user)
+    clean_perms = db._sanitize_permissions(req.permissions)
+    if not clean_perms:
+        raise HTTPException(status_code=400, detail="Selecciona al menos un permiso válido.")
+
+    clean_username = req.username.strip()
+    if not clean_username:
+        raise HTTPException(status_code=400, detail="El nombre de usuario es obligatorio.")
+
+    target = db.get_user_by_username(clean_username)
+    if not target:
+        if req.create_if_missing:
+            pwd = str(req.password or "")
+            if len(pwd) < 6:
+                raise HTTPException(status_code=400, detail="La contraseña del nuevo sub-usuario debe tener al menos 6 caracteres.")
+            try:
+                target = db.create_user(
+                    username=clean_username,
+                    password=pwd,
+                    role="client",
+                    full_name=req.full_name.strip(),
+                    notes=f"Sub-usuario invitado a instancia {inst_id}",
+                )
+            except Exception as e:
+                raise HTTPException(status_code=400, detail=f"No se pudo crear el sub-usuario: {e}")
+        else:
+            raise HTTPException(status_code=404, detail=f"Usuario '{clean_username}' no encontrado.")
+
+    if int(target["id"]) == int(inst["owner_id"]):
+        raise HTTPException(status_code=400, detail="El propietario del servidor ya tiene control total.")
+    if target.get("role") == "admin":
+        raise HTTPException(status_code=400, detail="Los administradores globales ya tienen acceso completo.")
+
+    member = db.upsert_instance_member(inst_id, int(target["id"]), clean_perms)
+    try:
+        from app.core.activity_manager import activity_manager
+        activity_manager.log(
+            category="security",
+            action="Sub-usuario actualizado",
+            details=f"{target['username']}: {', '.join(clean_perms)}",
+            user=str(user.get("username", "admin")),
+            status="info",
+        )
+    except Exception:
+        pass
+    return {"status": "saved", "member": member}
+
+
+@router.put("/api/server/members/{target_user_id}")
+async def update_server_member_permissions(
+    target_user_id: int,
+    req: MemberPermissionsUpdateRequest,
+    user: Dict[str, Any] = Depends(get_current_user_info),
+):
+    """Updates permissions for an existing sub-user on the active instance."""
+    inst_id, inst = _require_instance_owner_or_admin(user)
+    if int(target_user_id) == int(inst["owner_id"]):
+        raise HTTPException(status_code=400, detail="No se pueden restringir los permisos del propietario.")
+    clean_perms = db._sanitize_permissions(req.permissions)
+    if not clean_perms:
+        raise HTTPException(status_code=400, detail="Selecciona al menos un permiso válido.")
+    existing = db.get_instance_membership(inst_id, int(target_user_id))
+    if not existing or existing.get("role") != "member":
+        raise HTTPException(status_code=404, detail="Sub-usuario no encontrado en esta instancia.")
+    member = db.upsert_instance_member(inst_id, int(target_user_id), clean_perms)
+    return {"status": "saved", "member": member}
+
+
+@router.delete("/api/server/members/{target_user_id}")
+async def remove_server_member(target_user_id: int, user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Revokes a sub-user's access to the active instance."""
+    inst_id, _ = _require_instance_owner_or_admin(user)
+    removed = db.remove_instance_member(inst_id, int(target_user_id))
+    if not removed:
+        raise HTTPException(status_code=404, detail="Sub-usuario no encontrado en esta instancia.")
+    return {"status": "deleted", "user_id": int(target_user_id)}
+
+
+# --- Guided Config Editor (velocity.toml / paper-global.yml / spigot.yml) & Velocity Link Wizard ---
+class GuidedConfigUpdateRequest(BaseModel):
+    velocity: Optional[Dict[str, Any]] = None
+    paper_global: Optional[Dict[str, Any]] = None
+    spigot: Optional[Dict[str, Any]] = None
+
+
+class VelocityBackendTarget(BaseModel):
+    instance_id: str = Field(min_length=1, max_length=64)
+    alias: str = Field(default="", max_length=32)
+
+
+class VelocityLinkRequest(BaseModel):
+    backends: List[VelocityBackendTarget] = Field(default_factory=list)
+    forwarding_mode: str = Field(default="modern", max_length=16)
+    regenerate_secret: bool = False
+
+
+@router.get("/api/server/guided-config")
+async def get_guided_config(user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Returns guided config state (velocity.toml, paper-global.yml, spigot.yml) and linkable Hub backends."""
+    from app.core.proxy_config import (
+        read_paper_global_config,
+        read_spigot_config,
+        read_velocity_config,
+        sanitize_server_alias,
+    )
+
+    inst_id = get_current_instance_id()
+    cfg = settings.runtime_config
+    server_type = str(cfg.get("server_type") or "").strip().lower()
+    data_dir = Path(settings.data_dir)
+
+    is_velocity = server_type == "velocity" or (data_dir / "velocity.toml").is_file()
+    payload: Dict[str, Any] = {
+        "instance_id": inst_id,
+        "server_type": server_type,
+        "is_velocity": is_velocity,
+        "velocity": read_velocity_config(data_dir) if is_velocity else None,
+        "paper_global": None if is_velocity else read_paper_global_config(data_dir),
+        "spigot": None if is_velocity else read_spigot_config(data_dir),
+        "linkable_instances": [],
+    }
+
+    if is_velocity:
+        accessible = (
+            db.list_instances()
+            if user.get("role") == "admin"
+            else db.list_instances_for_user(int(user["id"]))
+        )
+        linkable: List[Dict[str, Any]] = []
+        for row in accessible:
+            if row["id"] == inst_id:
+                continue
+            # Only include instances where user is admin/owner or has settings permission
+            if user.get("role") != "admin" and row.get("access_role") == "member":
+                if "settings" not in (row.get("permissions") or []):
+                    continue
+            rcfg = row.get("runtime_config") or {}
+            stype = str(rcfg.get("server_type") or "").strip().lower()
+            if stype in ("velocity", "bedrock"):
+                continue
+            linkable.append(
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "alias": sanitize_server_alias(row["name"], row["id"]),
+                    "mc_port": int(row.get("mc_port") or 25565),
+                    "server_type": stype or "java",
+                }
+            )
+        payload["linkable_instances"] = linkable
+
+    return payload
+
+
+@router.put("/api/server/guided-config")
+async def save_guided_config(req: GuidedConfigUpdateRequest, user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Saves guided config changes to velocity.toml, config/paper-global.yml, or spigot.yml."""
+    from app.core.proxy_config import (
+        save_paper_global_config,
+        save_spigot_config,
+        save_velocity_config,
+    )
+
+    data_dir = Path(settings.data_dir)
+    mc_port = int(settings.get_configured_mc_port() or 25577)
+    result: Dict[str, Any] = {"status": "saved"}
+    try:
+        if req.velocity is not None:
+            result["velocity"] = save_velocity_config(data_dir, req.velocity, mc_port=mc_port)
+        if req.paper_global is not None:
+            result["paper_global"] = save_paper_global_config(data_dir, req.paper_global)
+        if req.spigot is not None:
+            result["spigot"] = save_spigot_config(data_dir, req.spigot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result
+
+
+@router.post("/api/server/velocity/link")
+async def link_velocity_servers(req: VelocityLinkRequest, user: Dict[str, Any] = Depends(get_current_user_info)):
+    """Links the active Velocity proxy to selected Hub backend servers in one click."""
+    from app.core.proxy_config import link_velocity_to_backends
+
+    inst_id = get_current_instance_id()
+    cfg = settings.runtime_config
+    server_type = str(cfg.get("server_type") or "").strip().lower()
+    vdir = Path(settings.data_dir)
+    if server_type != "velocity" and not (vdir / "velocity.toml").is_file():
+        raise HTTPException(status_code=400, detail="Esta instancia no es un proxy Velocity.")
+    if not req.backends:
+        raise HTTPException(status_code=400, detail="Selecciona al menos un servidor destino para enlazar.")
+
+    resolved_backends: List[Dict[str, Any]] = []
+    for target in req.backends:
+        if target.instance_id == inst_id:
+            raise HTTPException(status_code=400, detail="No puedes enlazar Velocity consigo mismo.")
+        row = db.get_instance(target.instance_id)
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Instancia '{target.instance_id}' no encontrada.")
+        if user.get("role") != "admin":
+            mem = db.get_instance_membership(target.instance_id, int(user["id"]))
+            if not mem or (mem.get("role") == "member" and "settings" not in (mem.get("permissions") or [])):
+                raise HTTPException(status_code=403, detail=f"Sin permisos de configuración sobre '{row['name']}'.")
+        resolved_backends.append(
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "alias": target.alias.strip() or row["name"],
+                "mc_port": int(row.get("mc_port") or 25565),
+                "data_dir": row["data_dir"],
+            }
+        )
+
+    try:
+        summary = link_velocity_to_backends(
+            vdir,
+            resolved_backends,
+            velocity_port=int(settings.get_configured_mc_port() or 25577),
+            forwarding_mode=req.forwarding_mode,
+            regenerate_secret=req.regenerate_secret,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
+        from app.core.activity_manager import activity_manager
+        aliases = ", ".join(item["alias"] for item in summary["linked"])
+        activity_manager.log(
+            category="config",
+            action="Velocity enlazado",
+            details=f"Modo {summary['forwarding_mode']}: {aliases}",
+            user=str(user.get("username", "admin")),
+            status="success",
+        )
+    except Exception:
+        pass
+    return {"status": "linked", **summary}
+
 

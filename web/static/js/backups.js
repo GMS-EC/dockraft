@@ -218,6 +218,7 @@ const Backups = {
     const compToggle = document.getElementById('backup-config-compression');
     const stopToggle = document.getElementById('backup-config-stop');
     const preCmdInput = document.getElementById('backup-config-pre-cmd');
+    const preDelayInput = document.getElementById('backup-config-pre-delay');
     const postCmdInput = document.getElementById('backup-config-post-cmd');
     const delBtn = document.getElementById('btn-delete-policy-modal');
 
@@ -228,6 +229,7 @@ const Backups = {
       if (compToggle) compToggle.checked = policy.compression !== false;
       if (stopToggle) stopToggle.checked = !!policy.stop_server;
       if (preCmdInput) preCmdInput.value = policy.pre_command || '';
+      if (preDelayInput) preDelayInput.value = String(policy.pre_command_delay_seconds ?? 0);
       if (postCmdInput) postCmdInput.value = policy.post_command || '';
       if (delBtn) delBtn.style.display = this.policiesList.length > 1 ? 'inline-flex' : 'none';
       this.configTargets = Array.isArray(policy.targets) ? policy.targets : [];
@@ -239,6 +241,7 @@ const Backups = {
       if (compToggle) compToggle.checked = true;
       if (stopToggle) stopToggle.checked = false;
       if (preCmdInput) preCmdInput.value = '';
+      if (preDelayInput) preDelayInput.value = '0';
       if (postCmdInput) postCmdInput.value = '';
       if (delBtn) delBtn.style.display = 'none';
       this.configTargets = [];
@@ -328,7 +331,10 @@ const Backups = {
         ? this._t('t_backup_flag_zip_compressed', 'ZIP comprimido')
         : this._t('t_backup_flag_zip_fast', 'ZIP rápido (STORE)'));
       if (p.stop_server) flags.push(this._t('t_backup_flag_stop_server', 'Apaga servidor'));
-      if (p.pre_command) flags.push(`Pre: ${p.pre_command}`);
+      if (p.pre_command) {
+        const d = parseInt(p.pre_command_delay_seconds || 0, 10) || 0;
+        flags.push(`Pre${d > 0 ? ` (${d}s)` : ''}: ${p.pre_command}`);
+      }
       if (p.post_command) flags.push(`Post: ${p.post_command}`);
 
       card.innerHTML = `
@@ -835,6 +841,7 @@ const Backups = {
     const compToggle = document.getElementById('backup-config-compression');
     const stopToggle = document.getElementById('backup-config-stop');
     const preCmdInput = document.getElementById('backup-config-pre-cmd');
+    const preDelayInput = document.getElementById('backup-config-pre-delay');
     const postCmdInput = document.getElementById('backup-config-post-cmd');
 
     const policyName = (nameInput ? nameInput.value.trim() : '') || '';
@@ -863,6 +870,7 @@ const Backups = {
       compression: compToggle ? compToggle.checked : true,
       stop_server: stopToggle ? stopToggle.checked : false,
       pre_command: preCmdInput ? preCmdInput.value.trim() : '',
+      pre_command_delay_seconds: Math.max(0, Math.min(3600, parseInt(preDelayInput ? preDelayInput.value : '0', 10) || 0)),
       post_command: postCmdInput ? postCmdInput.value.trim() : ''
     };
 
@@ -885,10 +893,6 @@ const Backups = {
     } catch (err) {
       App.showToast(err.message, 'danger');
     }
-  },
-
-  saveRetentionConfig() {
-    return this.saveBackupConfig();
   },
 
   formatBytes(bytes) {

@@ -39,7 +39,8 @@
     t_backup_cfg_stop_label: 'Apagar el servidor durante el backup',
     t_backup_cfg_stop_hint: 'Detiene el servidor para liberar session.lock e integridad total, y lo reinicia automáticamente al finalizar.',
     t_backup_cfg_precmd_label: 'Ejecutar comando antes del respaldo',
-    t_backup_cfg_precmd_hint: "Comando enviado a la consola antes de iniciar la copia (ej: 'save-all' para forzar volcado de bloques a disco o 'say').",
+    t_backup_cfg_predelay_title: 'Segundos de espera antes del respaldo',
+    t_backup_cfg_precmd_hint: "Comando enviado a la consola antes de iniciar la copia (ej: 'save-all' para forzar volcado de bloques a disco o 'say') y espera opcional en segundos.",
     t_backup_btn_save_cfg: 'Guardar Configuración de Respaldo',
 
     // --- Best practices ---
@@ -197,7 +198,8 @@
     t_backup_cfg_stop_label: 'Stop the server during the backup',
     t_backup_cfg_stop_hint: 'Stops the server to release session.lock for full integrity, and restarts it automatically when finished.',
     t_backup_cfg_precmd_label: 'Run a command before the backup',
-    t_backup_cfg_precmd_hint: "Command sent to the console before starting the backup (e.g., 'save-all' to force chunk data to disk or 'say').",
+    t_backup_cfg_predelay_title: 'Wait seconds before backup',
+    t_backup_cfg_precmd_hint: "Command sent to the console before starting the backup (e.g., 'save-all' to force chunk data to disk or 'say') with optional wait in seconds.",
     t_backup_btn_save_cfg: 'Save Backup Configuration',
 
     // --- Best practices ---

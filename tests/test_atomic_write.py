@@ -80,9 +80,28 @@ def test_task_scheduler_save_atomic():
 
 def test_webhook_manager_save_atomic():
     """Verify webhook_manager.save_config performs safe atomic replacement."""
-    webhook_manager.save_config({"discord": {"webhook_url": "https://discord.com/api/webhooks/safe_test"}})
-    
-    assert webhook_manager.config_file.exists()
-    with open(webhook_manager.config_file, "r", encoding="utf-8") as f:
-        saved = json.load(f)
-    assert saved.get("discord", {}).get("webhook_url") == "https://discord.com/api/webhooks/safe_test"
+    from app.core.database import db
+
+    created_default = False
+    if not db.get_instance(webhook_manager.instance_id):
+        admin_user = db.get_user_by_username(settings.admin_user) or (db.list_users()[0] if db.list_users() else None)
+        if admin_user:
+            db.create_instance(
+                instance_id=webhook_manager.instance_id,
+                name="Default Server",
+                owner_id=int(admin_user["id"]),
+                data_dir=str(settings.data_dir),
+                backups_dir=str(settings.backups_dir),
+                mc_port=25565,
+            )
+            created_default = True
+    try:
+        webhook_manager.save_config({"discord": {"webhook_url": "https://discord.com/api/webhooks/safe_test"}})
+
+        assert webhook_manager.config_file.exists()
+        with open(webhook_manager.config_file, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        assert saved.get("discord", {}).get("webhook_url") == "https://discord.com/api/webhooks/safe_test"
+    finally:
+        if created_default and db.get_instance(webhook_manager.instance_id):
+            db.delete_instance(webhook_manager.instance_id)

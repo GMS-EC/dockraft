@@ -81,7 +81,8 @@ def test_auth_status_includes_timeout(client):
     try:
         settings.admin_password = "SecretPassword2026!"
         token = create_session_token()
-        res = client.get("/api/auth/status", cookies={"dockraft_token": token})
+        client.cookies.set("dockraft_token", token)
+        res = client.get("/api/auth/status")
         assert res.status_code == 200
         data = res.json()
         assert "session_timeout_minutes" in data
@@ -101,7 +102,8 @@ def test_auth_refresh_endpoint(client):
         
         # Authenticated refresh succeeds
         token = create_session_token()
-        res = client.post("/api/auth/refresh", cookies={"dockraft_token": token})
+        client.cookies.set("dockraft_token", token)
+        res = client.post("/api/auth/refresh")
         assert res.status_code == 200
         data = res.json()
         assert data["status"] == "success"
@@ -121,8 +123,8 @@ def test_expired_token_rejected_on_api(client):
         past_time = str(int(time.time()) - 999999)
         sig = hmac.new(settings.secret_key.encode(), past_time.encode(), hashlib.sha256).hexdigest()
         expired_token = f"{past_time}:{sig}"
-        
-        res = client.get("/api/server/status", cookies={"dockraft_token": expired_token})
+        client.cookies.set("dockraft_token", expired_token)
+        res = client.get("/api/server/status")
         assert res.status_code == 401
     finally:
         settings.admin_password = orig_pass
@@ -169,7 +171,8 @@ def test_env_session_timeout_overrides_legacy_and_supports_zero(tmp_path, monkey
 
         settings.admin_password = "SecretPassword2026!"
         tok = create_session_token()
-        st = client.get("/api/auth/status", cookies={"dockraft_token": tok})
+        client.cookies.set("dockraft_token", tok)
+        st = client.get("/api/auth/status")
         assert st.status_code == 200
         assert st.json()["session_timeout_minutes"] == 0
 
@@ -185,7 +188,8 @@ def test_env_session_timeout_overrides_legacy_and_supports_zero(tmp_path, monkey
                 assert ws.receive_json()["type"] == "stats"
 
                 # Rotate via /api/auth/refresh
-                r_ref = client.post("/api/auth/refresh", cookies={"dockraft_token": t_initial})
+                client.cookies.set("dockraft_token", t_initial)
+                r_ref = client.post("/api/auth/refresh")
                 assert r_ref.status_code == 200
                 t_rotated = r_ref.json()["token"]
                 assert verify_session_token(t_initial) is False
@@ -196,7 +200,8 @@ def test_env_session_timeout_overrides_legacy_and_supports_zero(tmp_path, monkey
                 assert ws.receive_json()["type"] == "pong"
 
                 # Explicit logout kills the entire chain immediately
-                r_out = client.post("/api/auth/logout", cookies={"dockraft_token": t_rotated})
+                client.cookies.set("dockraft_token", t_rotated)
+                r_out = client.post("/api/auth/logout")
                 assert r_out.status_code == 200
                 assert resolve_active_ws_token(t_initial) is None
     finally:

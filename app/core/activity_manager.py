@@ -205,9 +205,10 @@ class ActivityManager:
                 self._entries = self._entries[-limit:]
             if self._custom_log_file is None:
                 try:
-                    db_id = db.add_activity_log(self.instance_id, entry, max_entries=limit)
-                    entry["id"] = db_id
-                    self._next_id = max(self._next_id, db_id + 1)
+                    if db.get_instance(self.instance_id) is not None:
+                        db_id = db.add_activity_log(self.instance_id, entry, max_entries=limit)
+                        entry["id"] = db_id
+                        self._next_id = max(self._next_id, db_id + 1)
                 except Exception as e:
                     logger.error("[Dockraft] Error saving activity log to SQLite: %s", e)
             else:
