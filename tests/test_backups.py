@@ -274,3 +274,110 @@ def test_backup_background_error_releases_lock_and_reports_status(monkeypatch):
         if dummy_file.exists():
             dummy_file.unlink()
 
+
+def test_chunked_file_upload_and_cancel(tmp_path, monkeypatch):
+    """Verify multi-chunk file upload reassembles atomically, hides .part files, and supports cancel cleanup."""
+    from app.core.file_manager import file_manager
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    file_manager.invalidate_quota_cache()
+
+    payload = b"0123456789ABCDEF" * 1024  # 16 KB split into 3 chunks
+    c1, c2, c3 = payload[:6000], payload[6000:12000], payload[12000:]
+    upload_id = "up_test_chunk_001"
+
+    r1 = client.post(
+        "/api/files/upload/chunk",
+        data={"path": "", "upload_id": upload_id, "filename": "big_modpack.zip", "chunk_index": "0", "total_chunks": "3", "total_size": str(len(payload))},
+        files={"file": ("big_modpack.zip", c1, "application/octet-stream")},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["status"] == "chunk_ok"
+
+    # Temporary .part file is hidden from directory listings
+    listing = client.get("/api/files/list").json()
+    assert not any(".dockraft_upload_" in item["name"] for item in listing["items"])
+
+    r2 = client.post(
+        "/api/files/upload/chunk",
+        data={"path": "", "upload_id": upload_id, "filename": "big_modpack.zip", "chunk_index": "1", "total_chunks": "3", "total_size": str(len(payload))},
+        files={"file": ("big_modpack.zip", c2, "application/octet-stream")},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "chunk_ok"
+
+    r3 = client.post(
+        "/api/files/upload/chunk",
+        data={"path": "", "upload_id": upload_id, "filename": "big_modpack.zip", "chunk_index": "2", "total_chunks": "3", "total_size": str(len(payload))},
+        files={"file": ("big_modpack.zip", c3, "application/octet-stream")},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["status"] == "uploaded"
+    assert r3.json()["size"] == len(payload)
+    assert (data_dir / "big_modpack.zip").read_bytes() == payload
+    assert not (data_dir / f".dockraft_upload_{upload_id}.part").exists()
+
+    # Cancel cleans up partial file
+    cancel_id = "up_test_cancel_002"
+    rc1 = client.post(
+        "/api/files/upload/chunk",
+        data={"path": "", "upload_id": cancel_id, "filename": "aborted.zip", "chunk_index": "0", "total_chunks": "2", "total_size": "2000"},
+        files={"file": ("aborted.zip", b"partial-bytes", "application/octet-stream")},
+    )
+    assert rc1.status_code == 200
+    assert (data_dir / f".dockraft_upload_{cancel_id}.part").exists()
+    r_del = client.delete(f"/api/files/upload/chunk?path=&upload_id={cancel_id}")
+    assert r_del.status_code == 200
+    assert not (data_dir / f".dockraft_upload_{cancel_id}.part").exists()
+
+
+def test_chunked_server_import_with_wrapper_folder(tmp_path, monkeypatch):
+    """Verify chunked /api/server/import/chunk + /finalize extracts, flattens single wrapper folder, and detects engine."""
+    import io
+    import zipfile
+    from app.core.file_manager import file_manager
+    from app.core.process_manager import process_manager
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    file_manager.invalidate_quota_cache()
+    monkeypatch.setattr(process_manager._get_target(), "get_status", lambda: "OFFLINE")
+
+    # Build a zip whose files are wrapped inside a single subfolder (e.g. cobbleverse_backup/)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("cobbleverse_backup/fabric-server-launch.jar", b"fake-fabric-jar")
+        zf.writestr("cobbleverse_backup/server.properties", "motd=Cobbleverse\nserver-port=25565\n")
+        zf.writestr("cobbleverse_backup/mods/cobblemon.jar", b"fake-mod")
+    zip_bytes = buf.getvalue()
+    mid = len(zip_bytes) // 2
+    upload_id = "imp_test_cobble_01"
+
+    r1 = client.post(
+        "/api/server/import/chunk",
+        data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "0", "total_chunks": "2", "total_size": str(len(zip_bytes))},
+        files={"file": ("cobbleverse.zip", zip_bytes[:mid], "application/zip")},
+    )
+    assert r1.status_code == 200
+    r2 = client.post(
+        "/api/server/import/chunk",
+        data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "1", "total_chunks": "2", "total_size": str(len(zip_bytes))},
+        files={"file": ("cobbleverse.zip", zip_bytes[mid:], "application/zip")},
+    )
+    assert r2.status_code == 200
+
+    fin = client.post("/api/server/import/finalize", json={"upload_id": upload_id, "accept_eula": True})
+    assert fin.status_code == 200
+    res_data = fin.json()
+    assert res_data["status"] == "success"
+    assert res_data["server_type"] == "fabric"
+    assert res_data["server_file"] == "fabric-server-launch.jar"
+    assert (data_dir / "fabric-server-launch.jar").exists()
+    assert (data_dir / "mods" / "cobblemon.jar").exists()
+    assert (data_dir / "eula.txt").exists()
+    assert not (data_dir / f".dockraft_import_{upload_id}.part").exists()
+
+

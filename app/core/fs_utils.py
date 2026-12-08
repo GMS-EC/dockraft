@@ -104,8 +104,8 @@ def safe_extract_zip(
     zip_path: Union[str, Path],
     dest_dir: Union[str, Path],
     skip_member_fn: Optional[Callable[[zipfile.ZipInfo], bool]] = None,
-    max_entries: int = 20000,
-    max_total_bytes: int = 2 * 1024 * 1024 * 1024,
+    max_entries: int = 100000,
+    max_total_bytes: int = 20 * 1024 * 1024 * 1024,
     max_ratio: float = 100.0,
 ) -> int:
     """

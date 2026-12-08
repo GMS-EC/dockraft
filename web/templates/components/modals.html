@@ -399,26 +399,34 @@
 
 <!-- Modal: Import Existing Server -->
 <div class="modal-backdrop" id="import-server-modal">
-  <div class="modal-box" style="max-width: 520px;">
+  <div class="modal-box" style="max-width: 540px;">
     <div class="modal-header">
       <h3 style="display: flex; align-items: center; gap: 8px;">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">        <polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
         <span data-i18n="t_modal_import_title">Importar Servidor Existente (.zip)</span>
       </h3>
       <button class="action-icon-btn" onclick="Installer.closeImportModal()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
     <div class="modal-body">
-      <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
-        <span data-i18n="t_modal_import_desc_a">Sube un archivo comprimido </span><code>.zip</code><span data-i18n="t_modal_import_desc_b"> con la raíz de tu servidor (Forge, Paper, Fabric, Vanilla o Bedrock).
-        Dockraft detectará automáticamente el tipo de servidor y configurará el arranque.</span>
+      <p id="import-modal-desc" style="font-size: 0.86rem; color: var(--text-muted); margin-bottom: 12px; line-height: 1.5;">
+        <span data-i18n="t_modal_import_desc_a">Sube un archivo comprimido </span><code>.zip</code><span data-i18n="t_modal_import_desc_b"> con tu servidor (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla, Velocity o Bedrock). Dockraft sube archivos grandes por fragmentos de 8 MB, detecta el motor automáticamente y conserva el puerto y los recursos asignados a esta instancia.</span>
       </p>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px;">
+        <span class="badge" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: #7dd3fc; font-size: 0.72rem; padding: 2px 8px;" data-i18n="t_modal_import_chip_chunked">Subida fragmentada (8 MB · apto para GB)</span>
+        <span class="badge" style="background: rgba(46, 160, 67, 0.12); border: 1px solid rgba(46, 160, 67, 0.3); color: #3fb950; font-size: 0.72rem; padding: 2px 8px;" data-i18n="t_modal_import_chip_auto">Detección de motor y subcarpeta automática</span>
+      </div>
 
       <div class="form-group">
         <label class="form-label" for="import-server-file" data-i18n="t_modal_import_file_label">Archivo del Servidor (.zip)</label>
-        <input type="file" id="import-server-file" accept=".zip" class="form-input" style="padding: 8px;">
+        <input type="file" id="import-server-file" accept=".zip" class="form-input" style="padding: 8px;" onchange="Installer.onImportFileSelected()">
+        <div id="import-file-summary" style="display: none; margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: rgba(22, 27, 34, 0.7); border: 1px solid #232b42; font-size: 0.8rem; color: #c9d1d9; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span id="import-file-name" style="font-family: var(--font-mono); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 65%;"></span>
+          <span id="import-file-size" style="color: #7dd3fc; font-family: var(--font-mono); font-size: 0.76rem;"></span>
+        </div>
       </div>
 
-      <div class="toggle-wrapper" style="margin-top: 14px;">
+      <div class="toggle-wrapper" id="import-eula-wrapper" style="margin-top: 14px;">
         <div>
           <div style="font-weight: 600; font-size: 0.88rem;" data-i18n="t_modal_import_eula_label">Aceptar EULA Automáticamente</div>
           <div style="font-size: 0.75rem; color: var(--text-dim);" data-i18n="t_modal_import_eula_hint">Establece eula=true para servidores Java.</div>
@@ -429,17 +437,22 @@
         </label>
       </div>
 
-      <div id="import-progress-box" style="display: none; margin-top: 14px;">
-        <div style="display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--text-dim); margin-bottom: 4px;">
-          <span id="import-progress-text">Subiendo...</span>
+      <div id="import-progress-box" style="display: none; margin-top: 14px; padding: 12px 14px; border-radius: 8px; background: rgba(13, 17, 23, 0.85); border: 1px solid #30363d;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.82rem; margin-bottom: 6px;">
+          <span id="import-progress-text" style="color: #f0f6fc; font-weight: 600;">Subiendo...</span>
+          <strong id="import-progress-pct" style="color: #38bdf8; font-family: var(--font-mono); font-size: 0.84rem;">0%</strong>
         </div>
-        <div class="progress-bar-bg" style="height: 8px;">
-          <div class="progress-bar-fill" id="import-progress-bar" style="width: 0%;"></div>
+        <div class="progress-bar-bg" style="height: 10px; border-radius: 999px; overflow: hidden;">
+          <div class="progress-bar-fill" id="import-progress-bar" style="width: 0%; background: linear-gradient(90deg, #38bdf8, #2ea043); transition: width 0.2s ease;"></div>
+        </div>
+        <div id="import-progress-meta" style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 7px; font-size: 0.75rem; color: var(--text-dim); font-family: var(--font-mono);">
+          <span id="import-progress-bytes">0 MB / 0 MB</span>
+          <span id="import-progress-speed">--</span>
         </div>
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn btn-outline" onclick="Installer.closeImportModal()" data-i18n="t_modal_cancel">Cancelar</button>
+      <button class="btn btn-outline" id="btn-cancel-import" onclick="Installer.closeImportModal()" data-i18n="t_modal_cancel">Cancelar</button>
       <button class="btn btn-primary" id="btn-start-import" onclick="Installer.uploadServerZip()" style="display: inline-flex; align-items: center; gap: 6px;">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
         <span data-i18n="t_modal_import_submit">Subir e Importar</span>

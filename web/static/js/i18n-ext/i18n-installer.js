@@ -252,8 +252,15 @@
 
     // Import
     t_install_import_uploading: 'Subiendo archivo del servidor...',
-    t_install_import_extracting: 'Extrayendo y configurando servidor...',
+    t_install_import_step_upload: 'Subiendo servidor (bloque {0}/{1})...',
+    t_install_import_chunks_unit: 'bloques',
+    t_install_import_extracting: 'Extrayendo y detectando servidor...',
+    t_install_import_extracting_meta: 'Descomprimiendo en el servidor...',
+    t_install_import_cancelled: 'Importación cancelada.',
     t_install_import_done: '¡Importación completada!',
+    t_install_import_desc_java: 'Sube un archivo .zip con tu servidor Java (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla o Velocity). Dockraft detectará el motor automáticamente y configurará el arranque.',
+    t_install_import_desc_bedrock: 'Sube únicamente un archivo .zip de Minecraft Bedrock Dedicated Server (bedrock_server, mundos y server.properties). Dockraft configurará el arranque automáticamente.',
+    t_install_import_desc_geyser: 'Sube un archivo .zip de un servidor preparado para Geyser / Crossplay (recomendado: Paper, Purpur, Velocity o Fabric con Geyser/Floodgate; también admite Bedrock). Dockraft detectará el motor automáticamente y configurará el arranque.',
     t_install_err_import_zip: 'Por favor selecciona un archivo .zip para importar',
     t_install_err_import_ext: 'El archivo debe tener extensión .zip',
     t_install_err_import_failed: 'Error al importar el servidor',
@@ -559,8 +566,15 @@
 
     // Import
     t_install_import_uploading: 'Uploading server file...',
-    t_install_import_extracting: 'Extracting and configuring server...',
+    t_install_import_step_upload: 'Uploading server (chunk {0}/{1})...',
+    t_install_import_chunks_unit: 'chunks',
+    t_install_import_extracting: 'Extracting and detecting server...',
+    t_install_import_extracting_meta: 'Unpacking on server...',
+    t_install_import_cancelled: 'Import cancelled.',
     t_install_import_done: 'Import completed!',
+    t_install_import_desc_java: 'Upload a .zip archive with your Java server (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla, or Velocity). Dockraft will automatically detect the engine and configure startup.',
+    t_install_import_desc_bedrock: 'Upload only a Minecraft Bedrock Dedicated Server .zip archive (bedrock_server, worlds, and server.properties). Dockraft will configure startup automatically.',
+    t_install_import_desc_geyser: 'Upload a .zip archive of a server prepared for Geyser / Crossplay (recommended: Paper, Purpur, Velocity, or Fabric with Geyser/Floodgate; Bedrock is also supported). Dockraft will automatically detect the engine and configure startup.',
     t_install_err_import_zip: 'Please select a .zip file to import',
     t_install_err_import_ext: 'The file must have the .zip extension',
     t_install_err_import_failed: 'Error importing the server',

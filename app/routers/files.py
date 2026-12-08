@@ -86,6 +86,26 @@ async def file_upload(path: str = Form(""), file: UploadFile = File(...)):
     return await file_manager.save_upload(path, file)
 
 
+@router.post("/api/files/upload/chunk", dependencies=[Depends(get_current_user)])
+async def file_upload_chunk(
+    path: str = Form(""),
+    upload_id: str = Form(...),
+    filename: str = Form(...),
+    chunk_index: int = Form(...),
+    total_chunks: int = Form(...),
+    total_size: int = Form(0),
+    file: UploadFile = File(...),
+):
+    return await file_manager.save_upload_chunk(
+        path, upload_id, filename, chunk_index, total_chunks, total_size, file
+    )
+
+
+@router.delete("/api/files/upload/chunk", dependencies=[Depends(get_current_user)])
+async def file_upload_chunk_cancel(path: str = Query(""), upload_id: str = Query(...)):
+    return await asyncio.to_thread(file_manager.cancel_upload_chunk, path, upload_id)
+
+
 @router.post("/api/files/unzip", dependencies=[Depends(get_current_user)])
 async def file_unzip(req: UnzipRequest):
     return await asyncio.to_thread(file_manager.extract_zip, req.path, req.target_dir)
