@@ -225,6 +225,7 @@ const App = {
   init() {
     this.hydrateConnectAddress();
     this.setupTabs();
+    this.applyInstancePermissions();
     this.checkAuth();
     if (this.viewMode === 'hub' && typeof Admin !== 'undefined' && Admin.loadHub) {
       Admin.loadHub();
@@ -255,6 +256,68 @@ const App = {
       }).catch((err) => {
         console.debug('[Dockraft PWA] Service Worker registration skipped:', err);
       });
+    }
+  },
+
+  hasPermission(perm) {
+    const ctx = window.__DOCKRAFT_CTX__;
+    if (!ctx || !ctx.multi_user) return true;
+    if (ctx.user && ctx.user.role === 'admin') return true;
+    const inst = ctx.active_instance;
+    if (!inst || inst.access_role !== 'member') return true;
+    const perms = Array.isArray(inst.permissions) ? inst.permissions : [];
+    return perms.includes(perm);
+  },
+
+  applyInstancePermissions() {
+    if (this.viewMode !== 'server') return;
+    const ctx = window.__DOCKRAFT_CTX__;
+    if (!ctx || !ctx.active_instance || ctx.active_instance.access_role !== 'member') return;
+
+    const tabPerms = {
+      players: 'players',
+      tasks: 'tasks',
+      backups: 'backups',
+      webhooks: 'settings',
+      files: 'files',
+      settings: 'settings',
+      installer: 'installer'
+    };
+    Object.entries(tabPerms).forEach(([tab, perm]) => {
+      const btn = document.getElementById(`tab-btn-${tab}`);
+      if (btn && !this.hasPermission(perm)) {
+        btn.style.display = 'none';
+      }
+    });
+
+    if (!this.hasPermission('power')) {
+      ['btn-start', 'btn-stop', 'btn-restart', 'btn-kill', 'banner-btn-start', 'banner-btn-stop', 'banner-btn-restart'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.disabled = true;
+          el.style.opacity = '0.45';
+          el.style.pointerEvents = 'none';
+        }
+      });
+    }
+
+    if (!this.hasPermission('console')) {
+      const cmdIn = document.getElementById('console-command-input');
+      const cmdBtn = document.getElementById('btn-send-command');
+      if (cmdIn) cmdIn.disabled = true;
+      if (cmdBtn) cmdBtn.disabled = true;
+    }
+
+    const activeBtn = document.getElementById(`tab-btn-${this.activeTab}`);
+    if (activeBtn && activeBtn.style.display === 'none') {
+      const fallback = ['console', 'metrics', 'players', 'files', 'backups', 'tasks', 'settings', 'installer']
+        .find(t => {
+          const b = document.getElementById(`tab-btn-${t}`);
+          return b && b.style.display !== 'none';
+        });
+      if (fallback && typeof this.switchTab === 'function') {
+        this.switchTab(fallback);
+      }
     }
   },
 
@@ -1084,6 +1147,12 @@ const App = {
     if (curEl) curEl.value = '';
     if (newEl) newEl.value = '';
     if (confEl) confEl.value = '';
+    const bakBox = document.getElementById('account-2fa-backup-box');
+    const confirmCodeEl = document.getElementById('account-2fa-confirm-code');
+    const disablePwdEl = document.getElementById('account-2fa-disable-pwd');
+    if (bakBox) bakBox.style.display = 'none';
+    if (confirmCodeEl) confirmCodeEl.value = '';
+    if (disablePwdEl) disablePwdEl.value = '';
     modal.classList.add('open');
 
     const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
@@ -1144,6 +1213,7 @@ const App = {
           `<div class="account-info-item"><span class="account-info-label">${_esc(lbl)}</span><strong class="account-info-val">${_esc(val)}</strong></div>`
         ).join('');
       }
+      await this.loadAccountSecurity();
     } catch (e) {
       if (errBox) {
         errBox.textContent = e.message || 'Error';
@@ -1252,6 +1322,183 @@ const App = {
       const el = document.querySelector(`#banner-resource-alerts [data-alert-id="${Number(alertId)}"]`);
       if (el) el.remove();
     } catch (_) {}
+  },
+
+  async loadAccountSecurity() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    try {
+      const [stRes, pkRes] = await Promise.all([fetch('/api/auth/2fa/status'), fetch('/api/auth/passkeys')]);
+      if (stRes.ok) {
+        const st = await stRes.json();
+        const badge = document.getElementById('account-2fa-badge');
+        const enArea = document.getElementById('account-2fa-enable-area');
+        const disArea = document.getElementById('account-2fa-disable-area');
+        const setupBox = document.getElementById('account-2fa-setup-box');
+        if (setupBox) setupBox.style.display = 'none';
+        if (st.totp_enabled) {
+          if (badge) { badge.textContent = _t('account_2fa_status_active', 'Activo'); badge.style.color = '#7ee787'; }
+          if (enArea) enArea.style.display = 'none';
+          if (disArea) disArea.style.display = 'block';
+        } else {
+          if (badge) { badge.textContent = _t('account_2fa_status_disabled', 'Desactivado'); badge.style.color = ''; }
+          if (enArea) enArea.style.display = 'block';
+          if (disArea) disArea.style.display = 'none';
+        }
+      }
+      if (pkRes.ok) {
+        const pkData = await pkRes.json();
+        const listEl = document.getElementById('account-passkeys-list');
+        if (listEl) {
+          const items = Array.isArray(pkData.passkeys) ? pkData.passkeys : [];
+          if (!items.length) {
+            listEl.innerHTML = `<div style="font-size:0.8rem; color:var(--text-dim);">${_t('account_passkey_empty', 'No hay Passkeys registrados.')}</div>`;
+          } else {
+            const delLabel = _t('account_passkey_delete', 'Eliminar');
+            listEl.innerHTML = items.map(pk => `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; background:rgba(22,27,34,0.65); border:1px solid var(--border-color); border-radius:6px; font-size:0.82rem;">
+              <span><strong>${window.escapeHtml ? window.escapeHtml(pk.name) : pk.name}</strong> <span style="color:var(--text-dim); font-size:0.74rem;">${pk.last_used_at ? '· ' + pk.last_used_at.slice(0, 10) : ''}</span></span>
+              <button type="button" class="btn btn-danger btn-xs" onclick="App.deletePasskey(${Number(pk.id)})">${delLabel}</button>
+            </div>`).join('');
+          }
+        }
+      }
+    } catch (_) {}
+  },
+
+  async start2FASetup() {
+    try {
+      const res = await fetch('/api/auth/2fa/setup', { method: 'POST' });
+      const data = await window.readApiJson(res, 'Error iniciando 2FA');
+      const box = document.getElementById('account-2fa-setup-box');
+      const qr = document.getElementById('account-2fa-qr-img');
+      const sec = document.getElementById('account-2fa-secret');
+      const bakBox = document.getElementById('account-2fa-backup-box');
+      if (bakBox) bakBox.style.display = 'none';
+      if (qr && data.qr_data_uri) qr.src = data.qr_data_uri;
+      if (sec) sec.textContent = data.secret || '';
+      if (box) box.style.display = 'block';
+    } catch (e) {
+      this.showToast(e.message, 'danger');
+    }
+  },
+
+  async confirm2FASetup() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const code = document.getElementById('account-2fa-confirm-code')?.value.trim() || '';
+    try {
+      const res = await fetch('/api/auth/2fa/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code })
+      });
+      const data = await window.readApiJson(res, 'Código 2FA inválido');
+      const bakBox = document.getElementById('account-2fa-backup-box');
+      const bakList = document.getElementById('account-2fa-backup-codes');
+      if (bakList && Array.isArray(data.backup_codes)) {
+        bakList.innerHTML = data.backup_codes.map(c => `<code>${c}</code>`).join('');
+      }
+      if (bakBox) bakBox.style.display = 'block';
+      this.showToast(_t('account_2fa_activated_ok', '2FA activado correctamente. Guarda tus códigos de recuperación.'), 'success');
+      await this.loadAccountSecurity();
+    } catch (e) {
+      this.showToast(e.message, 'danger');
+    }
+  },
+
+  async disable2FA() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    const pwdEl = document.getElementById('account-2fa-disable-pwd');
+    const val = pwdEl?.value.trim() || '';
+    if (!val) {
+      this.showToast(_t('account_2fa_disable_need_input', 'Ingresa tu contraseña o un código 2FA para desactivar.'), 'warning');
+      return;
+    }
+    try {
+      const res = await fetch('/api/auth/2fa/disable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: val, code: val })
+      });
+      await window.readApiJson(res, 'No se pudo desactivar 2FA');
+      if (pwdEl) pwdEl.value = '';
+      const bakBox = document.getElementById('account-2fa-backup-box');
+      if (bakBox) bakBox.style.display = 'none';
+      this.showToast(_t('account_2fa_disabled_ok', '2FA desactivado.'), 'success');
+      await this.loadAccountSecurity();
+    } catch (e) {
+      this.showToast(e.message, 'danger');
+    }
+  },
+
+  _b64uToBuf(b64u) {
+    const pad = '='.repeat((4 - (b64u.length % 4)) % 4);
+    const bin = atob((b64u + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  },
+
+  _bufToB64u(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+
+  async registerPasskey() {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      this.showToast(_t('account_passkey_unsupported', 'Tu navegador no soporta WebAuthn / Passkeys.'), 'danger');
+      return;
+    }
+    const name = document.getElementById('account-passkey-name')?.value.trim() || 'Passkey';
+    try {
+      const optRes = await fetch('/api/auth/passkeys/register/options', { method: 'POST' });
+      const optData = await window.readApiJson(optRes, 'Error preparando Passkey');
+      const pubOpts = optData.options;
+      pubOpts.challenge = this._b64uToBuf(pubOpts.challenge);
+      pubOpts.user.id = this._b64uToBuf(pubOpts.user.id);
+      if (Array.isArray(pubOpts.excludeCredentials)) {
+        pubOpts.excludeCredentials = pubOpts.excludeCredentials.map(c => ({ ...c, id: this._b64uToBuf(c.id) }));
+      }
+      const cred = await navigator.credentials.create({ publicKey: pubOpts });
+      if (!cred) return;
+      const payload = {
+        id: cred.id,
+        rawId: this._bufToB64u(cred.rawId),
+        type: cred.type,
+        response: {
+          attestationObject: this._bufToB64u(cred.response.attestationObject),
+          clientDataJSON: this._bufToB64u(cred.response.clientDataJSON),
+          transports: typeof cred.response.getTransports === 'function' ? cred.response.getTransports() : []
+        }
+      };
+      const verRes = await fetch('/api/auth/passkeys/register/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge_id: optData.challenge_id, credential: payload, name })
+      });
+      await window.readApiJson(verRes, 'Error verificando Passkey');
+      const nameEl = document.getElementById('account-passkey-name');
+      if (nameEl) nameEl.value = '';
+      this.showToast(_t('account_passkey_registered_ok', 'Passkey registrado correctamente.'), 'success');
+      await this.loadAccountSecurity();
+    } catch (e) {
+      if (e && e.name !== 'AbortError' && e.name !== 'NotAllowedError') {
+        this.showToast(e.message || 'Error registrando Passkey', 'danger');
+      }
+    }
+  },
+
+  async deletePasskey(id) {
+    const _t = (k, fb) => (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(k, fb) : fb;
+    try {
+      const res = await fetch(`/api/auth/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await window.readApiJson(res, 'Error eliminando Passkey');
+      this.showToast(_t('account_passkey_deleted_ok', 'Passkey eliminado.'), 'success');
+      await this.loadAccountSecurity();
+    } catch (e) {
+      this.showToast(e.message, 'danger');
+    }
   }
 };
 

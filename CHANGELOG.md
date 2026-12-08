@@ -5,6 +5,27 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.2.0] - 2026-12-07
+
+### Añadido (Added)
+- **Espera Configurable en Tareas y Políticas de Respaldo (`app/core/task_scheduler.py`, `app/core/backup_manager.py`, `app/routers/tasks.py`, `app/routers/backups.py`, `web/templates/components/modals.html`):**
+  - Nuevo campo `pre_command_delay_seconds` (`0–3600s`) junto al comando previo y comando posterior opcional (`post_command`) en Tareas Programadas y Políticas de Respaldo, con persistencia SQLite completa (`tasks`) y ejecución asíncrona no bloqueante en `scheduler_loop()`.
+- **Auto-Reinicio Inteligente y Protección Crash-Loop (`app/core/process_manager.py`, `app/config.py`, `app/routers/server.py`, `web/templates/tabs/settings.html`, `web/static/js/settings.js`):**
+  - Parámetros configurables en Ajustes (`crash_max_retries`, `crash_window_seconds`, `crash_restart_delay_seconds`), omisión de reinicio si la instancia está suspendida o excede disco (`105%`), y pausa automática al detectar bucle de caídas creando una alerta persistente (`crash_loop_stopped`) y notificación Telegram crítica.
+- **Soporte Nativo de Velocity Proxy (`app/core/server_properties.py`, `app/core/java_manager.py`, `app/core/process_manager.py`, `app/core/downloader.py`, `web/templates/tabs/installer.html`, `web/static/css/redesign.css`):**
+  - Tarjeta **Velocity Proxy** en cuadrícula `3 × 3`, recomendación automática de Java 21, generación/sincronización de puerto en `velocity.toml` (sin `server.properties` ni `eula.txt`), arranque sin `nogui` con flags G1GC para proxy, apagado limpio con `shutdown` y exclusión de `/tps` y `save-all`.
+- **Sub-usuarios con Permisos Granulares por Servidor (`app/core/database.py`, `app/main.py`, `app/routers/server.py`, `app/routers/admin.py`, `web/templates/tabs/settings.html`, `web/static/js/app.js`, `web/static/js/settings.js`):**
+  - Tabla `instance_members` en SQLite con 8 permisos granulares (`console`, `power`, `players`, `files`, `backups`, `tasks`, `settings`, `installer`), enforcement central en middleware HTTP y WebSocket `/ws/console`, creación inline de cuentas `client`, presets (*Moderador*, *Co-Admin*) y ocultamiento completo de facturación para colaboradores.
+- **Seguridad Avanzada: 2FA (TOTP) y Passkeys (WebAuthn) (`app/core/mfa.py`, `app/routers/auth.py`, `app/routers/admin.py`, `web/templates/login.html`, `web/static/js/login.js`, `web/templates/components/modals.html`, `web/static/js/app.js`):**
+  - Verificación en dos pasos **TOTP (RFC 6238)** con QR SVG offline (`segno`), protección anti-replay de pasos y 8 códigos de recuperación de un solo uso.
+  - Autenticación sin contraseña con **Passkeys (WebAuthn / FIDO2)** (`webauthn` importado de forma diferida), protección `login_limiter`, ocultamiento de `public_key_b64`/secretos MFA en listados y recuperación administrativa (`POST /api/admin/users/{id}/reset-mfa`).
+
+### Notas de actualización desde v2.1.0
+- **Migración SQLite automática y no destructiva:** Al iniciar `v2.2.0`, `dockraft.db` agrega columnas nuevas en `tasks` y `users`, y crea las tablas `instance_members` y `user_passkeys` sin pérdida de datos.
+- **Dependencias ligeras y caché PWA:** Se añaden `webauthn>=2.2.0` y `segno>=1.6.1` en `requirements.txt`, y se actualiza el Service Worker a `dockraft-v19`.
+
+---
+
 ## [2.1.0] - 2026-12-07
 
 ### Añadido (Added)

@@ -37,6 +37,8 @@ class TaskScheduler:
         self.tasks: List[Dict[str, Any]] = []
         self._running: bool = False
         self._loop_task: Optional[asyncio.Task] = None
+        self._running_task_ids: set = set()
+        self._bg_tasks: set = set()
         self.load_tasks()
 
     def get_tz(self) -> ZoneInfo:
@@ -142,11 +144,19 @@ class TaskScheduler:
 
     def create_task(self, data: Dict[str, Any]) -> Dict[str, Any]:
         task_id = str(uuid.uuid4())[:8]
+        try:
+            pre_delay = max(0, min(3600, int(data.get("pre_command_delay_seconds") or 0)))
+        except (TypeError, ValueError):
+            pre_delay = 0
         new_task = {
             "id": task_id,
             "name": str(data.get("name", "Nueva Tarea")).strip(),
             "action": str(data.get("action", "restart")).strip(), # start, stop, restart, backup, command, check_updates
             "command": str(data.get("command", "")).strip(),
+            "pre_command": str(data.get("pre_command") or "").strip(),
+            "pre_command_delay_seconds": pre_delay,
+            "post_command": str(data.get("post_command") or "").strip(),
+            "backup_policy_id": data.get("backup_policy_id") or None,
             "schedule_type": str(data.get("schedule_type", "interval")).strip(), # interval, cron
             "interval_value": max(1, int(data.get("interval_value", 1) or 1)),
             "interval_unit": str(data.get("interval_unit", "days")).strip(), # minutes, hours, days
@@ -166,6 +176,17 @@ class TaskScheduler:
                 t["name"] = str(data.get("name", t.get("name"))).strip()
                 t["action"] = str(data.get("action", t.get("action"))).strip()
                 t["command"] = str(data.get("command", t.get("command", ""))).strip()
+                if "pre_command" in data:
+                    t["pre_command"] = str(data.get("pre_command") or "").strip()
+                if "pre_command_delay_seconds" in data:
+                    try:
+                        t["pre_command_delay_seconds"] = max(0, min(3600, int(data.get("pre_command_delay_seconds") or 0)))
+                    except (TypeError, ValueError):
+                        t["pre_command_delay_seconds"] = 0
+                if "post_command" in data:
+                    t["post_command"] = str(data.get("post_command") or "").strip()
+                if "backup_policy_id" in data:
+                    t["backup_policy_id"] = data.get("backup_policy_id") or None
                 t["schedule_type"] = str(data.get("schedule_type", t.get("schedule_type"))).strip()
                 t["interval_value"] = max(1, int(data.get("interval_value", t.get("interval_value", 1)) or 1))
                 t["interval_unit"] = str(data.get("interval_unit", t.get("interval_unit", "days"))).strip()
@@ -250,6 +271,18 @@ class TaskScheduler:
         logger.info("[Dockraft] Ejecutando tarea programada: '%s' (Acción: %s)...", task_name, action)
 
         try:
+            if action in ("restart", "stop", "backup", "command"):
+                task_pre_cmd = str(task.get("pre_command") or "").strip()
+                try:
+                    task_pre_delay = max(0, min(3600, int(task.get("pre_command_delay_seconds") or 0)))
+                except (TypeError, ValueError):
+                    task_pre_delay = 0
+                if task_pre_cmd and process_manager.get_status() != "OFFLINE":
+                    await process_manager.send_command(task_pre_cmd)
+                    if task_pre_delay > 0:
+                        logger.info("[Dockraft] Esperando %ds tras comando previo de tarea '%s'...", task_pre_delay, task_name)
+                        await asyncio.sleep(task_pre_delay)
+
             if action == "start":
                 if process_manager.get_status() == "OFFLINE":
                     await process_manager.start_server()
@@ -282,14 +315,22 @@ class TaskScheduler:
                 stop_server = policy.get("stop_server", False)
                 pre_cmd = (policy.get("pre_command") or "").strip()
                 post_cmd = (policy.get("post_command") or "").strip()
+                try:
+                    policy_delay = max(0, min(3600, int(policy.get("pre_command_delay_seconds") or 0)))
+                except (TypeError, ValueError):
+                    policy_delay = 0
+                is_velocity = str(cfg.get("server_type") or "").strip().lower() == "velocity"
 
                 was_running = process_manager.get_status() != "OFFLINE"
 
                 if was_running:
-                    await process_manager.send_command("save-all")
+                    if not is_velocity:
+                        await process_manager.send_command("save-all")
                     if pre_cmd and pre_cmd.lower() != "save-all":
                         await process_manager.send_command(pre_cmd)
-                    await asyncio.sleep(2)
+                        await asyncio.sleep(max(2, policy_delay))
+                    elif not is_velocity:
+                        await asyncio.sleep(2)
 
                 if was_running and stop_server:
                     await process_manager.stop_server()
@@ -358,6 +399,14 @@ class TaskScheduler:
         except Exception as e:
             result["status"] = "error"
             result["message"] = f"Error ejecutando tarea '{task_name}': {str(e)}"
+        else:
+            if action in ("restart", "backup", "command", "start") and result.get("status") == "success":
+                task_post_cmd = str(task.get("post_command") or "").strip()
+                if task_post_cmd and process_manager.get_status() != "OFFLINE":
+                    try:
+                        await process_manager.send_command(task_post_cmd)
+                    except Exception:
+                        pass
         # Record execution time and calculate next run
         now_str = self.now().strftime("%Y-%m-%d %H:%M:%S")
         for t in self.tasks:
@@ -425,9 +474,25 @@ class TaskScheduler:
 
                         if next_run_str:
                             try:
+                                tid = str(t.get("id") or "")
+                                if tid and tid in self._running_task_ids:
+                                    continue
                                 next_dt = datetime.strptime(next_run_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
                                 if now_dt >= next_dt:
-                                    await self.execute_task_action(t)
+                                    if tid:
+                                        self._running_task_ids.add(tid)
+
+                                    async def _run_bg(task_obj=t, task_id_str=tid):
+                                        try:
+                                            with instance_scope(self.instance_id):
+                                                await self.execute_task_action(task_obj)
+                                        finally:
+                                            if task_id_str:
+                                                self._running_task_ids.discard(task_id_str)
+
+                                    bg = asyncio.create_task(_run_bg())
+                                    self._bg_tasks.add(bg)
+                                    bg.add_done_callback(self._bg_tasks.discard)
                             except Exception as ex:
                                 logger.error("[Dockraft] Error al evaluar tarea %s: %s", t.get("id"), ex)
 
@@ -445,5 +510,10 @@ class TaskScheduler:
         self._running = False
         if self._loop_task and not self._loop_task.done():
             self._loop_task.cancel()
+        for bg in list(self._bg_tasks):
+            if not bg.done():
+                bg.cancel()
+        self._bg_tasks.clear()
+        self._running_task_ids.clear()
 
 task_scheduler = ScopedManagerProxy("task_scheduler")

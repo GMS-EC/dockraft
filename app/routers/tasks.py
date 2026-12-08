@@ -10,8 +10,11 @@ router = APIRouter(tags=["tasks"])
 
 class TaskCreateRequest(BaseModel):
     name: str
-    action: Literal["start", "stop", "restart", "command", "backup"]
+    action: Literal["start", "stop", "restart", "command", "backup", "check_updates"]
     command: Optional[str] = ""
+    pre_command: Optional[str] = ""
+    pre_command_delay_seconds: Optional[int] = 0
+    post_command: Optional[str] = ""
     backup_policy_id: Optional[str] = None
     schedule_type: Literal["interval", "cron", "once"] = "interval"
     interval_value: Optional[int] = 1
@@ -22,8 +25,11 @@ class TaskCreateRequest(BaseModel):
 
 class TaskUpdateRequest(BaseModel):
     name: Optional[str] = None
-    action: Optional[Literal["start", "stop", "restart", "command", "backup"]] = None
+    action: Optional[Literal["start", "stop", "restart", "command", "backup", "check_updates"]] = None
     command: Optional[str] = None
+    pre_command: Optional[str] = None
+    pre_command_delay_seconds: Optional[int] = None
+    post_command: Optional[str] = None
     backup_policy_id: Optional[str] = None
     schedule_type: Optional[Literal["interval", "cron", "once"]] = None
     interval_value: Optional[int] = None

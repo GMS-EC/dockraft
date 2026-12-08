@@ -184,9 +184,14 @@ const Admin = {
       const statusBadge = inst.suspended
         ? `<span class="role-badge role-suspended">${this._esc(this._t('admin_status_suspended', 'Suspendida'))}</span>`
         : `<span class="role-badge ${isRunning ? 'role-online' : ''}">${this._esc(rawStatus)}</span>`;
-      const ownerTag = isMultiUser && inst.owner_username
-        ? `<span class="hub-owner-chip">@${this._esc(inst.owner_username)}</span>`
-        : '';
+      const isMember = inst.access_role === 'member';
+      const perms = Array.isArray(inst.permissions) ? inst.permissions : [];
+      const canPower = !isMember || perms.includes('power');
+      const ownerTag = isMember
+        ? `<span class="hub-owner-chip">${this._esc(this._t('hub_shared_badge', 'Compartido'))}</span>`
+        : (isMultiUser && inst.owner_username
+            ? `<span class="hub-owner-chip">@${this._esc(inst.owner_username)}</span>`
+            : '');
       const swLabel = [inst.server_type, inst.server_version].filter(Boolean).join(' ') || 'Minecraft';
       const addrBox = inst.display_address
         ? `<div class="hub-card-addr">
@@ -196,7 +201,7 @@ const Admin = {
         : `<div class="hub-card-addr"><span>${this._esc(this._t('admin_field_mc_port', 'Puerto Minecraft'))}: <code>:${this._esc(inst.mc_port)}</code></span></div>`;
       const ramGb = Math.round((inst.max_ram_mb || 2048) / 1024 * 10) / 10;
       const lockTip = this._t('disk_quota_power_locked', 'Bloqueado: cuota de disco superada. Libera espacio primero.');
-      const powerBtn = !inst.suspended
+      const powerBtn = (!inst.suspended && canPower)
         ? (isRunning
             ? `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.quickPower('${this._esc(inst.id)}', 'stop')">${this._esc(this._t('hub_btn_stop', 'Detener'))}</button>`
             : (inst.disk_quota_exceeded
@@ -312,6 +317,7 @@ const Admin = {
       const extraActions = isAdminRow
         ? ''
         : `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.openResetPasswordModal(${u.id})">${this._esc(this._t('admin_btn_reset_pwd', 'Restablecer clave'))}</button>
+           <button type="button" class="btn btn-outline btn-xs" onclick="Admin.resetUserMfa(${u.id}, '${this._esc(u.username)}')">${this._esc(this._t('admin_btn_reset_mfa', 'Reset MFA'))}</button>
            <button type="button" class="btn btn-outline btn-xs" onclick="Admin.toggleUserActive(${u.id}, ${!u.is_active})">${this._esc(toggleTxt)}</button>
            <button type="button" class="btn btn-danger btn-xs" onclick="Admin.deleteUser(${u.id})">${this._esc(this._t('admin_btn_delete', 'Eliminar'))}</button>`;
 
@@ -486,6 +492,26 @@ const Admin = {
       });
       await window.readApiJson(res);
       await this.loadHub();
+    } catch (e) {
+      this._toast(e.message, 'danger');
+    }
+  },
+
+  async resetUserMfa(userId, username) {
+    const ok = await (typeof App !== 'undefined' && App.confirm
+      ? App.confirm({
+          title: this._t('admin_reset_mfa_title', 'Restablecer MFA (2FA / Passkeys)'),
+          message: this._tf('admin_reset_mfa_msg', [username], `¿Desactivar 2FA y eliminar todas las Passkeys de '${username}'?`),
+          confirmText: this._t('admin_btn_reset_mfa', 'Reset MFA'),
+          warning: true
+        })
+      : Promise.resolve(window.confirm(`¿Restablecer 2FA y Passkeys de '${username}'?`)));
+    if (!ok) return;
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/reset-mfa`, { method: 'POST' });
+      await window.readApiJson(res, 'Error restableciendo MFA');
+      this._toast(this._tf('admin_reset_mfa_ok', [username], `MFA restablecido para '${username}'.`), 'success');
+      await this.loadUsers();
     } catch (e) {
       this._toast(e.message, 'danger');
     }

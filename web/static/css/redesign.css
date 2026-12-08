@@ -1522,10 +1522,10 @@ textarea.form-input:focus {
   border-radius: 6px;
 }
 
-/* Server Type Selector Grid (Symmetrical 4x2 layout for 8 server types) */
+/* Server Type Selector Grid (Symmetrical 3x3 layout for 9 server types) */
 .installer-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }

@@ -101,6 +101,26 @@
       </button>
     </form>
 
+    <!-- 2FA TOTP Step (shown when backend returns status='mfa_required') -->
+    <div id="login-2fa-step" style="display: none; text-align: left; margin-top: 8px;">
+      <div class="form-group" style="margin-bottom: 14px;">
+        <label class="form-label" for="login-totp-code" style="font-size: 0.84rem; color: #cbd5e1;" data-i18n="login_2fa_label">Código de verificación 2FA o código de recuperación</label>
+        <input type="text" class="form-input login-field" id="login-totp-code" autocomplete="one-time-code" inputmode="numeric" placeholder="000000" maxlength="16" style="padding-left: 14px; letter-spacing: 0.14em; font-family: var(--font-mono); text-align: center;">
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" class="btn btn-outline" id="btn-login-2fa-back" onclick="LoginApp.cancel2FA()" style="flex: 0 0 auto;" data-i18n="login_2fa_back">← Volver</button>
+        <button type="button" class="btn-login-solid" id="btn-login-2fa-submit" onclick="LoginApp.submit2FA()" style="flex: 1;" data-i18n="login_2fa_verify">Verificar código</button>
+      </div>
+    </div>
+
+    <!-- Passkey Sign-In Button (auto-shown if browser supports WebAuthn) -->
+    <div id="login-passkey-box" style="display: none; margin-top: 12px;">
+      <button type="button" class="btn btn-outline" id="btn-login-passkey" onclick="LoginApp.loginWithPasskey()" style="width: 100%; justify-content: center; gap: 8px; padding: 10px 14px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        <span data-i18n="login_passkey_btn">Entrar con Passkey</span>
+      </button>
+    </div>
+
     {% if multi_user %}
     <div class="login-footer-text" data-i18n="login_footer_note_multi">
       Inicia sesión con tu cuenta de Dockraft para gestionar tus servidores.

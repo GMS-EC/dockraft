@@ -595,7 +595,9 @@ const Installer = {
 
     const ver = selectVer.value;
     let rec = 25;
-    if (ver.startsWith('26.') || ver.startsWith('25.') || ver.includes('1.25') || ver.includes('1.26')) {
+    if (this.selectedType === 'velocity') {
+      rec = 21;
+    } else if (ver.startsWith('26.') || ver.startsWith('25.') || ver.includes('1.25') || ver.includes('1.26')) {
       rec = 25;
     } else if (ver.includes('1.16') || ver.includes('1.12') || ver.includes('1.8')) {
       rec = 8;

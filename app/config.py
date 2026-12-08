@@ -118,6 +118,9 @@ def build_default_runtime_config(session_timeout_minutes: int = 60) -> Dict[str,
         "backup_pre_command": "save-all",
         "autostart_server": False,
         "crash_detection": True,
+        "crash_max_retries": 3,
+        "crash_window_seconds": 900,
+        "crash_restart_delay_seconds": 5,
         "session_timeout_minutes": session_timeout_minutes,
     }
 

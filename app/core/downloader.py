@@ -135,12 +135,14 @@ class DownloadManager:
                     latest_stable = pv
                     break
 
-            # If no stable version found yet, fall back to first non-pre version
+            # If no stable version found yet, fall back to first non-pre version (or first item for Velocity snapshots)
             if not latest_stable:
                 for pv in all_versions:
                     if "-pre" not in pv and "-rc" not in pv:
                         latest_stable = pv
                         break
+            if not latest_stable and project == "velocity" and all_versions:
+                latest_stable = all_versions[0]
 
             # Build full version items list with accurate channel and labels
             version_items = []
@@ -942,8 +944,10 @@ class DownloadManager:
                         pass
                 temp_download_path.replace(dest_path)
 
-            # Auto accept EULA and guarantee server.properties is configured before signaling completion
-            self.accept_eula()
+            # Auto accept EULA (not used by Velocity) and guarantee initial config before signaling completion
+            s_type = str(settings.runtime_config.get("server_type") or "").strip().lower()
+            if s_type != "velocity":
+                self.accept_eula()
             self.ensure_initial_config(sync_initial_defaults=not preserve_existing_configs)
 
             self.active_download["percent"] = 100

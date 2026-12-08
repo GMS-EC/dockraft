@@ -168,6 +168,10 @@ def _parse_ram_mb(ram_str: str, default_mb: int = 2048) -> int:
 def _sanitize_user(row: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(row)
     out.pop("password_hash", None)
+    out.pop("totp_secret_enc", None)
+    out.pop("totp_backup_codes_json", None)
+    out.pop("totp_last_step", None)
+    out["totp_enabled"] = bool(out.get("totp_enabled", 0))
     out["is_active"] = bool(out.get("is_active", 1))
     return out
 
@@ -383,11 +387,30 @@ class SuspendRequest(BaseModel):
 @router.get("/api/instances")
 async def list_accessible_instances(user: Dict[str, Any] = Depends(get_current_user_info)):
     """Returns instances the authenticated user can access."""
-    if user.get("role") == "admin":
+    from app.core.database import VALID_INSTANCE_PERMISSIONS
+    is_admin = user.get("role") == "admin"
+    if is_admin:
         rows = db.list_instances()
     else:
-        rows = db.list_instances(owner_id=int(user["id"]))
-    return {"instances": [_format_instance_summary(r) for r in rows]}
+        rows = db.list_instances_for_user(int(user["id"]))
+
+    result = []
+    for r in rows:
+        item = _format_instance_summary(r)
+        acc_role = "admin" if is_admin else (r.get("access_role") or "owner")
+        item["access_role"] = acc_role
+        item["permissions"] = (
+            list(VALID_INSTANCE_PERMISSIONS)
+            if acc_role in ("admin", "owner")
+            else list(r.get("permissions") or [])
+        )
+        if acc_role == "member":
+            item["billing_amount"] = 0.0
+            item["billing_status"] = ""
+            item["next_billing_date"] = ""
+            item["plan_name"] = ""
+        result.append(item)
+    return {"instances": result}
 
 
 # --- Admin Overview ---
@@ -546,6 +569,27 @@ async def admin_update_user(user_id: int, req: UpdateUserRequest, admin: Dict[st
         billing_status=req.billing_status,
     )
     return {"status": "updated", "user": _sanitize_user(updated)}  # type: ignore
+
+
+@router.post("/api/admin/users/{user_id}/reset-mfa")
+async def admin_reset_user_mfa(user_id: int, admin: Dict[str, Any] = Depends(require_admin)):
+    """Disables 2FA and removes all Passkeys for a locked-out user."""
+    target = db.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+    db.reset_user_mfa(user_id)
+    try:
+        from app.core.activity_manager import activity_manager
+        activity_manager.log(
+            category="security",
+            action="MFA restablecido por admin",
+            details=f"2FA y Passkeys eliminados para '{target.get('username')}'",
+            user=str(admin.get("username", "admin")),
+            status="warning",
+        )
+    except Exception:
+        pass
+    return {"status": "reset", "user_id": user_id}
 
 
 @router.post("/api/admin/users/{user_id}/reset-password")

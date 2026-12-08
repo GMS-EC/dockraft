@@ -22,17 +22,32 @@
           </div>
 
           <!-- 2. Detección de crasheos del Servidor -->
-          <div class="form-group" style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div class="form-group" style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 10px;">
             <div>
               <label class="form-label" style="margin-bottom: 2px; cursor: pointer; color: #f0f6fc;" for="{{ prefix }}setting-crash-detection" data-i18n="settings_crash_label">
                 Detección de crasheos y auto-reinicio
               </label>
-              <div class="field-hint" data-i18n="settings_crash_hint">Detecta caídas inesperadas del servidor y lo reinicia automáticamente con protección anti-bucle (máx 3 reintentos en 2 min).</div>
+              <div class="field-hint" data-i18n="settings_crash_hint">Detecta caídas inesperadas del servidor y lo reinicia automáticamente con protección anti-bucle (crash-loop).</div>
             </div>
             <label class="toggle-switch-compact" style="flex-shrink: 0; margin-left: 14px;">
               <input type="checkbox" id="{{ prefix }}setting-crash-detection" checked>
               <span class="slider-compact"></span>
             </label>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px;">
+            <div>
+              <label class="form-label" style="font-size: 0.76rem; margin-bottom: 3px;" for="{{ prefix }}setting-crash-max-retries" data-i18n="settings_crash_max_retries">Máx. reintentos</label>
+              <input type="number" class="form-input" id="{{ prefix }}setting-crash-max-retries" min="1" max="10" value="3" style="text-align: center; padding: 5px 8px;">
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 0.76rem; margin-bottom: 3px;" for="{{ prefix }}setting-crash-window-min" data-i18n="settings_crash_window_min">Ventana (min)</label>
+              <input type="number" class="form-input" id="{{ prefix }}setting-crash-window-min" min="1" max="60" value="15" style="text-align: center; padding: 5px 8px;">
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 0.76rem; margin-bottom: 3px;" for="{{ prefix }}setting-crash-restart-delay" data-i18n="settings_crash_restart_delay">Espera (seg)</label>
+              <input type="number" class="form-input" id="{{ prefix }}setting-crash-restart-delay" min="1" max="60" value="5" style="text-align: center; padding: 5px 8px;">
+            </div>
           </div>
 
           <!-- 3. Caducidad de Sesión por Inactividad -->
@@ -710,6 +725,68 @@
           <div id="settings-software-tip-text">
             Puedes editar archivos de configuración avanzados desde la pestaña <strong>Archivos</strong>.
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sub-users / Delegated Access Card (visible to owner/admin when MULTI_USER=true) -->
+  <div class="card {{ '' if (multi_user and can_manage_members) else 'd-none' }}" id="settings-members-card" style="margin-top: 18px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+      <div>
+        <div class="card-title" style="margin-bottom:2px;" data-i18n="settings_members_title">Sub-usuarios y Permisos del Servidor</div>
+        <div class="field-hint" data-i18n="settings_members_desc">Invita colaboradores a este servidor con permisos específicos sin compartir acceso a facturación ni a otros servidores.</div>
+      </div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline btn-xs" onclick="Settings.applyMemberPreset('mod')" data-i18n="settings_members_preset_mod">Preset Moderador</button>
+        <button type="button" class="btn btn-outline btn-xs" onclick="Settings.applyMemberPreset('coadmin')" data-i18n="settings_members_preset_coadmin">Preset Co-Admin</button>
+      </div>
+    </div>
+
+    <div class="grid-2" style="gap: 16px; align-items: start;">
+      <div>
+        <input type="hidden" id="member-edit-user-id" value="">
+        <div class="form-group">
+          <label class="form-label" for="member-username-input" data-i18n="settings_members_username">Usuario</label>
+          <input type="text" class="form-input" id="member-username-input" placeholder="ej: moderador1" autocomplete="off">
+        </div>
+        <div class="form-group" style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
+          <input type="checkbox" id="member-create-missing-cb" onchange="Settings.onToggleCreateMember()">
+          <label for="member-create-missing-cb" style="font-size:0.82rem; cursor:pointer;" data-i18n="settings_members_create_missing">Crear cuenta si el usuario no existe</label>
+        </div>
+        <div id="member-new-account-fields" style="display:none; margin-bottom:12px;">
+          <div class="form-group" style="margin-bottom:8px;">
+            <label class="form-label" for="member-password-input" data-i18n="settings_members_password">Contraseña temporal (mín. 6 caracteres)</label>
+            <input type="password" class="form-input" id="member-password-input" autocomplete="new-password">
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="member-fullname-input" data-i18n="settings_members_fullname">Nombre (Opcional)</label>
+            <input type="text" class="form-input" id="member-fullname-input">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="settings_members_perms_label">Permisos asignados</label>
+          <div style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap:6px 10px; font-size:0.82rem;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="console" checked> <span data-i18n="perm_console">Consola</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="power" checked> <span data-i18n="perm_power">Encender / Apagar</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="players"> <span data-i18n="perm_players">Jugadores</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="files"> <span data-i18n="perm_files">Archivos</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="backups"> <span data-i18n="perm_backups">Respaldos</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="tasks"> <span data-i18n="perm_tasks">Tareas</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="settings"> <span data-i18n="perm_settings">Configuración y Webhooks</span></label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" class="member-perm-cb" value="installer"> <span data-i18n="perm_installer">Instalador y Mods</span></label>
+          </div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="Settings.saveMember()" data-i18n="settings_members_save_btn">Guardar Sub-usuario</button>
+          <button type="button" class="btn btn-outline btn-sm" id="member-cancel-edit-btn" onclick="Settings.resetMemberForm()" style="display:none;" data-i18n="t_modal_cancel">Cancelar</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="form-label" style="margin-bottom:8px;" data-i18n="settings_members_list_title">Sub-usuarios activos</div>
+        <div id="settings-members-list" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="font-size:0.82rem; color:var(--text-dim);" data-i18n="settings_members_empty">No hay sub-usuarios asignados a este servidor.</div>
         </div>
       </div>
     </div>

@@ -212,7 +212,7 @@ class ProcessManager:
                         is_mc = True
                 elif is_java:
                     if in_data_dir:
-                        if any(k in cmd_str for k in ["server.jar", "paper", "purpur", "fabric", "forge", "neoforge", "quilt", "quilt-server-launch", "paperclip", "nogui", "spigot", "server"]):
+                        if any(k in cmd_str for k in ["server.jar", "paper", "purpur", "fabric", "forge", "neoforge", "quilt", "quilt-server-launch", "paperclip", "velocity", "nogui", "spigot", "server"]):
                             is_mc = True
                         elif env_match:
                             is_mc = True
@@ -890,29 +890,92 @@ class ProcessManager:
 
         # Crash Detection and Auto-restart with crash-loop backoff protection (only on non-intentional unexpected crashes)
         if not is_intentional and exit_code != 0:
-            crash_detection_enabled = settings.runtime_config.get("crash_detection", True)
+            cfg = settings.runtime_config
+            crash_detection_enabled = cfg.get("crash_detection", True)
             if crash_detection_enabled:
-                now = time.time()
-                # Prune crashes older than 120 seconds
-                self._recent_crashes = [t for t in self._recent_crashes if now - t < 120.0]
-
-                if len(self._recent_crashes) >= 3:
-                    loop_msg = "[Dockraft] ¡Alerta! Se detectaron 3 caídas en menos de 2 minutos. Auto-reinicio pausado para evitar saturación del sistema."
-                    self._append_log(loop_msg)
-                    await self.broadcast_message({"type": "log", "data": loop_msg})
+                inst_row = db.get_instance(self.instance_id) if settings.multi_instance else None
+                if inst_row and inst_row.get("suspended"):
+                    logger.info("[Dockraft] Auto-reinicio omitido (%s): instancia suspendida.", self.instance_id)
+                elif self.is_disk_quota_exceeded():
+                    logger.warning("[Dockraft] Auto-reinicio omitido (%s): cuota de disco superada.", self.instance_id)
                 else:
-                    self._recent_crashes.append(now)
-                    restart_msg = f"[Dockraft] Caída inesperada detectada (código {exit_code}). Reiniciando servidor automáticamente en 3 segundos (intento {len(self._recent_crashes)}/3)..."
-                    self._append_log(restart_msg)
-                    await self.broadcast_message({"type": "log", "data": restart_msg})
-                    self._restart_task = asyncio.create_task(self._delayed_restart(3))
+                    try:
+                        max_retries = max(1, min(10, int(cfg.get("crash_max_retries", 3) or 3)))
+                    except (TypeError, ValueError):
+                        max_retries = 3
+                    try:
+                        window_sec = max(60, min(3600, int(cfg.get("crash_window_seconds", 900) or 900)))
+                    except (TypeError, ValueError):
+                        window_sec = 900
+                    try:
+                        restart_delay = max(1, min(60, int(cfg.get("crash_restart_delay_seconds", 5) or 5)))
+                    except (TypeError, ValueError):
+                        restart_delay = 5
 
-    async def _delayed_restart(self, delay: int = 3) -> None:
+                    now = time.time()
+                    self._recent_crashes = [t for t in self._recent_crashes if now - t < window_sec]
+                    win_min = max(1, round(window_sec / 60))
+
+                    if len(self._recent_crashes) >= max_retries:
+                        loop_msg = (
+                            f"[Dockraft] ¡Alerta! Se detectaron {max_retries} caídas en menos de {win_min} min. "
+                            "Auto-reinicio pausado para evitar bucles de crash."
+                        )
+                        self._append_log(loop_msg)
+                        await self.broadcast_message({"type": "log", "data": loop_msg})
+                        try:
+                            db.create_instance_alert(
+                                self.instance_id,
+                                "crash_loop_stopped",
+                                "critical",
+                                "Auto-reinicio pausado (Crash-Loop)",
+                                (
+                                    f"El servidor cayó {max_retries} veces en menos de {win_min} minutos "
+                                    f"(último código de salida: {exit_code}). Revisa los registros/mods antes de volver a iniciarlo."
+                                ),
+                            )
+                        except Exception:
+                            pass
+                        try:
+                            from app.core.admin_notifications import dispatch_admin_telegram_bg
+                            dispatch_admin_telegram_bg(
+                                "failures",
+                                f"🛑 Crash-Loop detenido ({self.instance_id})",
+                                f"Se detectaron {max_retries} caídas en menos de {win_min} min (exit={exit_code}). Auto-reinicio pausado.",
+                                fields=[
+                                    {"name": "Instancia", "value": self.instance_id},
+                                    {"name": "Caídas / Ventana", "value": f"{max_retries} en {win_min} min"},
+                                    {"name": "Código de salida", "value": str(exit_code)},
+                                ],
+                                severity="critical",
+                                action_hint="Revisa logs/mods/plugins antes de volver a iniciar el servidor.",
+                            )
+                        except Exception:
+                            pass
+                    else:
+                        self._recent_crashes.append(now)
+                        restart_msg = (
+                            f"[Dockraft] Caída inesperada detectada (código {exit_code}). "
+                            f"Reiniciando servidor automáticamente en {restart_delay} segundos "
+                            f"(intento {len(self._recent_crashes)}/{max_retries})..."
+                        )
+                        self._append_log(restart_msg)
+                        await self.broadcast_message({"type": "log", "data": restart_msg})
+                        self._restart_task = asyncio.create_task(self._delayed_restart(restart_delay))
+
+    async def _delayed_restart(self, delay: int = 5) -> None:
         """Safely restarts the server after a short delay and cleans stale locks."""
         await asyncio.sleep(delay)
-        if self.get_status() == "OFFLINE" and self.is_installed():
-            self.clean_stale_session_locks()
-            await self.start_server()
+        from app.core.instance_context import instance_scope
+        with instance_scope(self.instance_id):
+            inst_row = db.get_instance(self.instance_id) if settings.multi_instance else None
+            if inst_row and inst_row.get("suspended"):
+                return
+            if self.is_disk_quota_exceeded():
+                return
+            if self.get_status() == "OFFLINE" and self.is_installed():
+                self.clean_stale_session_locks()
+                await self.start_server()
 
     @staticmethod
     def _filter_safe_jvm_flags(custom_flags: str) -> List[str]:
@@ -1177,13 +1240,26 @@ class ProcessManager:
                 cmd.append(f"-XX:ActiveProcessorCount={cpu_cores}")
 
             if cfg.get("aikar_flags", True):
-                cmd.extend(AIKAR_FLAGS)
+                if server_type == "velocity":
+                    cmd.extend([
+                        "-XX:+UseG1GC",
+                        "-XX:G1HeapRegionSize=4M",
+                        "-XX:+UnlockExperimentalVMOptions",
+                        "-XX:+ParallelRefProcEnabled",
+                        "-XX:+AlwaysPreTouch",
+                        "-XX:MaxInlineLevel=15",
+                    ])
+                else:
+                    cmd.extend(AIKAR_FLAGS)
 
             custom_flags = cfg.get("custom_jvm_flags", "").strip()
             if custom_flags:
                 cmd.extend(self._filter_safe_jvm_flags(custom_flags))
 
-            cmd.extend(["-jar", str(server_path), "nogui"])
+            if server_type == "velocity":
+                cmd.extend(["-jar", str(server_path)])
+            else:
+                cmd.extend(["-jar", str(server_path), "nogui"])
 
         if self._stop_task and not self._stop_task.done():
             self._stop_task.cancel()
@@ -1560,7 +1636,8 @@ class ProcessManager:
         await self.broadcast_message({"type": "status", "status": self.status})
 
         if self.process and self.process.returncode is None and self.process.stdin:
-            await self.send_command("stop")
+            stop_cmd = "shutdown" if str(settings.runtime_config.get("server_type") or "").strip().lower() == "velocity" else "stop"
+            await self.send_command(stop_cmd)
             # The attached process supervisor (_process_supervisor) will reset the state
             # when the process exits; a watchdog force-kills it if it hangs.
             if self._stop_task and not self._stop_task.done():
@@ -1736,12 +1813,12 @@ class ProcessManager:
         Fabric would log an 'unknown command' error every cycle)."""
         await asyncio.sleep(15)
         poll_tick = 0
-        tps_supported = ("paper", "purpur", "folia", "velocity", "spigot")
+        tps_supported = ("paper", "purpur", "folia", "spigot")
         while self.get_status() == "RUNNING":
             try:
                 cfg = settings.runtime_config
                 server_type = str(cfg.get("server_type", "paper")).lower()
-                if server_type != "bedrock":
+                if server_type not in ("bedrock", "velocity"):
                     if server_type in tps_supported:
                         await self.send_command("tps", echo=False)
                     poll_tick += 1
