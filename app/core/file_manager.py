@@ -368,6 +368,7 @@ class FileManager:
         total_chunks: int,
         total_size: int,
         file: UploadFile,
+        chunk_offset: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Receives a chunk of a large file upload and atomically finalizes on the last chunk."""
         clean_id = self._validate_upload_id(upload_id)
@@ -407,9 +408,19 @@ class FileManager:
         cur_used_now = await asyncio.to_thread(self._get_used_bytes) if limit_bytes > 0 else 0
         base_used = max(0, cur_used_now - old_dest_size - (old_part_size if chunk_index == 0 else 0))
         chunk_written = 0
-        mode = "wb" if chunk_index == 0 else "ab"
+        if chunk_index == 0:
+            mode = "wb"
+            seek_pos = None
+        elif chunk_offset is not None and chunk_offset >= 0:
+            mode = "r+b"
+            seek_pos = int(chunk_offset)
+        else:
+            mode = "ab"
+            seek_pos = None
         try:
             with open(part_file, mode) as f:
+                if seek_pos is not None:
+                    f.seek(seek_pos)
                 while True:
                     data = await file.read(256 * 1024)
                     if not data:

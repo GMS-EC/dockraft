@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import secrets
 import tempfile
@@ -17,6 +18,7 @@ from app.core.security import get_current_user
 from app.core.file_manager import file_manager
 
 router = APIRouter(tags=["files"])
+logger = logging.getLogger("dockraft.files")
 
 _FILE_JOBS_LOCK = threading.Lock()
 _FILE_ARCHIVE_JOBS: Dict[str, Dict[str, Any]] = {}
@@ -89,42 +91,42 @@ def _start_file_archive_job(op: str, target_label: str, worker_fn: Callable[[Cal
             total_bytes=total_bytes,
         )
 
-    async def _runner() -> None:
-        def _scoped() -> None:
-            with instance_scope(inst_id):
-                try:
-                    res = worker_fn(_on_progress)
-                    _set_file_job(
-                        inst_id,
-                        is_running=False,
-                        job_id=job_id,
-                        stage="completed",
-                        percent=100,
-                        archive_name=str(res.get("archive_name") or target_label),
-                        message="ok",
-                        error=None,
-                    )
-                except HTTPException as he:
-                    _set_file_job(
-                        inst_id,
-                        is_running=False,
-                        job_id=job_id,
-                        stage="error",
-                        error=str(he.detail),
-                        message=str(he.detail),
-                    )
-                except Exception as exc:
-                    _set_file_job(
-                        inst_id,
-                        is_running=False,
-                        job_id=job_id,
-                        stage="error",
-                        error=str(exc),
-                        message=str(exc),
-                    )
-        await asyncio.to_thread(_scoped)
+    def _scoped() -> None:
+        with instance_scope(inst_id):
+            try:
+                res = worker_fn(_on_progress)
+                _set_file_job(
+                    inst_id,
+                    is_running=False,
+                    job_id=job_id,
+                    stage="completed",
+                    percent=100,
+                    archive_name=str(res.get("archive_name") or target_label),
+                    message="ok",
+                    error=None,
+                )
+            except HTTPException as he:
+                logger.warning("[FileJob:%s] %s failed: %s", inst_id, op, he.detail)
+                _set_file_job(
+                    inst_id,
+                    is_running=False,
+                    job_id=job_id,
+                    stage="error",
+                    error=str(he.detail),
+                    message=str(he.detail),
+                )
+            except Exception as exc:
+                logger.exception("[FileJob:%s] %s crashed unexpectedly", inst_id, op)
+                _set_file_job(
+                    inst_id,
+                    is_running=False,
+                    job_id=job_id,
+                    stage="error",
+                    error=str(exc),
+                    message=str(exc),
+                )
 
-    asyncio.create_task(_runner())
+    threading.Thread(target=_scoped, name=f"dockraft-filejob-{inst_id}", daemon=True).start()
     return {"status": "started", "job_id": job_id, "op": op}
 
 
@@ -210,10 +212,11 @@ async def file_upload_chunk(
     chunk_index: int = Form(...),
     total_chunks: int = Form(...),
     total_size: int = Form(0),
+    chunk_offset: Optional[int] = Form(None),
     file: UploadFile = File(...),
 ):
     return await file_manager.save_upload_chunk(
-        path, upload_id, filename, chunk_index, total_chunks, total_size, file
+        path, upload_id, filename, chunk_index, total_chunks, total_size, file, chunk_offset=chunk_offset
     )
 
 

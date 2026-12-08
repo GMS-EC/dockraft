@@ -117,6 +117,38 @@
     return res;
   };
 
+  // Global XMLHttpRequest interceptor so chunked / file uploads ALWAYS carry X-Dockraft-Instance
+  if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype && !XMLHttpRequest.prototype._dockraftPatched) {
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype._dockraftPatched = true;
+    XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+      this._dockraftUrl = typeof url === 'string' ? url : String(url || '');
+      this._dockraftHasInstHeader = false;
+      return origOpen.call(this, method, url, ...rest);
+    };
+    XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+      if (String(name || '').toLowerCase() === 'x-dockraft-instance') {
+        this._dockraftHasInstHeader = true;
+      }
+      return origSetHeader.call(this, name, value);
+    };
+    XMLHttpRequest.prototype.send = function(body) {
+      try {
+        if (this._dockraftUrl && this._dockraftUrl.includes('/api/') && !this._dockraftHasInstHeader) {
+          const activeInstId = (typeof App !== 'undefined' && App.activeInstanceId)
+            ? App.activeInstanceId
+            : (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.active_instance ? window.__DOCKRAFT_CTX__.active_instance.id : '');
+          if (activeInstId) {
+            origSetHeader.call(this, 'X-Dockraft-Instance', activeInstId);
+          }
+        }
+      } catch (_) {}
+      return origSend.call(this, body);
+    };
+  }
+
   window.readApiJson = async function(res, fallbackMsg = 'Error en la petición') {
     if (res && res.redirected && res.url && res.url.includes('/login')) {
       if (typeof App !== 'undefined' && App.handleSessionExpired) {
