@@ -70,21 +70,22 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
   - **Mojang Vanilla**: Servidor oficial clásico sin modificaciones.
   - **Fabric**, **Minecraft Forge**, **NeoForge** y **Quilt**: Soporte completo de mods modernos e instalador de modpacks **`.mrpack`** / **Modrinth**.
   - **Bedrock Dedicated**: Para móviles, consolas (Xbox, PlayStation, Switch) y Windows.
+  - **Velocity Proxy**: Proxy oficial de PaperMC con Java 21 recomendado, configuración automática de `velocity.toml`, flags G1GC para proxy y apagado limpio con `shutdown`.
   - **Importar Servidor (`.zip`)**: Migra servidores existentes subiendo un archivo comprimido.
 - 🏢 **Hub de Administración Centralizado**:
   - **Servidores & Monitor**: Control rápido (*Iniciar / Detener / Suspender / Reactivar*), buscador y gráfica global de CPU, RAM, jugadores y red (`RX/TX`).
   - **Planes y Facturación**: Plantillas reutilizables de recursos/precios, control de vencimientos, renovación en 1 clic, historial de pagos (`billing_payments`) y automatización de ciclo de vida (aviso 3 días antes, aviso el día del vencimiento, suspensión al día siguiente, aviso final 1 día antes de borrar y eliminación automática tras los días de gracia).
-  - **Usuarios (`MULTI_USER=true`)**: Cuentas con cuotas, restablecimiento de contraseña y reenvío de credenciales de bienvenida por correo.
+  - **Usuarios (`MULTI_USER=true`) y Sub-usuarios (RBAC)**: Cuentas con cuotas, restablecimiento de contraseña, `Reset MFA`, reenvío de bienvenida por correo y **colaboradores por servidor** con 8 permisos granulares (`console`, `power`, `players`, `files`, `backups`, `tasks`, `settings`, `installer`), presets (*Moderador*, *Co-Admin*) y aislamiento total de facturación.
   - **Respaldo de BD**: Descarga consistente de `dockraft.db` desde el Hub Admin.
 - 🔔 **Notificaciones Separadas por Rol**:
   - **Por servidor**: **Discord** en 1 clic (con validación HTTPS y protección SSRF).
   - **Clientes (SMTP HTML)**: Correos estilizados con plantillas Jinja2 (bienvenida, renovación, recordatorios, suspensión, aviso final y restablecimiento de clave) con **vista previa en vivo** desde el panel.
-  - **Administrador (Telegram)**: Alertas operativas con severidad (`🔴`, `🟡`, `🟢`, `ℹ️`) para caídas, fallas de respaldos/tareas, creación de servidores, suspensiones, renovaciones y vencimientos, más registro visible de envíos recientes.
+  - **Administrador (Telegram)**: Alertas operativas con severidad (`🔴`, `🟡`, `🟢`, `ℹ️`) para caídas, bucles de crasheo, fallas de respaldos/tareas, creación de servidores, suspensiones, renovaciones y vencimientos, más registro visible de envíos recientes.
 - 📟 **Consola en Vivo, Tareas Cron, Respaldos Selectivos y Gestor de Archivos**:
-  - Transmisión en tiempo real por WebSocket, editor de archivos integrado, descompresión `.zip` y **descarga de carpetas completas en `.zip`** (disponible incluso si un servidor está suspendido para que el cliente rescate sus mundos).
-- 🔒 **Seguridad y Resource Guard por Instancia**:
-  - Contraseñas con `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` revocables, bloqueo temporal tras 5 intentos fallidos de login y **cifrado en reposo (`enc1$`)** para credenciales SMTP y Bot Token de Telegram en SQLite.
-  - **Límites activos en ejecución**: afinidad real de CPU (`cpu_affinity` repartida por instancia), límite de memoria off-heap Java (`-XX:MaxDirectMemorySize`), watchdog RSS en vivo para Bedrock/Java y vigilante de cuota de disco (pre-arranque y en vivo) con alerta por Telegram y apagado automático si excede el tope.
+  - Transmisión en tiempo real por WebSocket, comandos previos/posteriores con **espera configurable en segundos (`0–3600 s`)** en tareas y políticas de respaldo, editor de archivos integrado, descompresión `.zip` y **descarga de carpetas completas en `.zip`** (disponible incluso si un servidor está suspendido para que el cliente rescate sus mundos).
+- 🔒 **Seguridad Avanzada, 2FA/Passkeys y Resource Guard por Instancia**:
+  - Contraseñas con `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` revocables, bloqueo temporal tras 5 intentos fallidos de login, **cifrado en reposo (`enc1$`)** para secretos en SQLite, **2FA (TOTP RFC 6238)** con QR SVG offline + 8 códigos de recuperación y **Passkeys (WebAuthn / FIDO2)** sin contraseña.
+  - **Límites activos y protección Crash-Loop**: afinidad real de CPU (`cpu_affinity` repartida por instancia), límite de memoria off-heap Java (`-XX:MaxDirectMemorySize`), watchdog RSS en vivo para Bedrock/Java, vigilante de cuota de disco (pre-arranque y en vivo) y **auto-reinicio inteligente anti-Crash-Loop** configurable con pausa automática, alerta persistente y aviso crítico por Telegram.
 
 ---
 
@@ -245,14 +246,14 @@ docker run -d \
 
 ---
 
-### 📂 Volúmenes Persistentes y Actualización (`v1.8.x / v2.0.0 → v2.1.0`)
+### 📂 Volúmenes Persistentes y Actualización (`v1.8.x – v2.1.0 → v2.2.0`)
 
 - **`/server_data`**: Servidor principal (`default`).
 - **`/server_backups`**: Respaldos `.zip` del servidor principal.
 - **`/server_instances`**: Datos y respaldos de las instancias adicionales creadas desde el Hub.
 - **`/app/.dockraft_state`**: Base de datos SQLite WAL (`dockraft.db`) y `.secret_key`.
 
-> **Notas de actualización**: Al actualizar desde `v1.8.x` o `v2.0.0` a `v2.1.0`, `dockraft.db` aplica las migraciones de esquema automáticamente sin perder datos, conserva configuraciones y secretos existentes, e ignora variables antiguas de Playit en `.env`. Antes de recrear tu contenedor, verifica que tu `docker-compose.yml` monte los 4 volúmenes (especialmente `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`) y tenga `INSTANCES_DIR=/server_instances`.
+> **Notas de actualización**: Al actualizar desde `v1.8.x`, `v2.0.0` o `v2.1.0` a `v2.2.0`, `dockraft.db` aplica las migraciones de esquema automáticamente sin perder datos (añadiendo soporte para tareas con espera previa, `instance_members` RBAC y `user_passkeys` / 2FA), conserva configuraciones y secretos existentes, e ignora variables antiguas de Playit en `.env`. Antes de recrear tu contenedor, verifica que tu `docker-compose.yml` monte los 4 volúmenes (especialmente `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`) y tenga `INSTANCES_DIR=/server_instances`.
 
 ---
 
@@ -296,21 +297,21 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
 
 ### ✨ Key Features
 
-- 🕹️ **1-Click Installer + Modrinth Modpacks**: Official downloads, automatic EULA, automatic Java runtime selection (17, 21 & 25) for **PaperMC, Purpur, Mojang Vanilla, Fabric, Forge, NeoForge, Quilt, Bedrock Dedicated**, `.mrpack` modpacks, and `.zip` server imports.
+- 🕹️ **1-Click Installer + Modrinth Modpacks & Velocity Proxy**: Official downloads, automatic EULA, automatic Java runtime selection (17, 21 & 25) for **PaperMC, Purpur, Mojang Vanilla, Fabric, Forge, NeoForge, Quilt, Bedrock Dedicated, Velocity Proxy** (with automatic `velocity.toml` setup, proxy G1GC flags, and clean `shutdown`), `.mrpack` modpacks, and `.zip` server imports.
 - 🏢 **Centralized Admin Hub**:
   - **Servers & Monitor**: Quick power/suspend actions, search, and unified CPU/RAM/player/network charts.
   - **Plans & Billing**: Reusable resource/price templates, due-date tracking, 1-click renewals, payment history (`billing_payments`), and automated lifecycle (3-day warning, due-today notice, next-day auto-suspend, 1-day pre-deletion warning, and auto-cleanup).
-  - **Users (`MULTI_USER=true`)**: Client accounts with quotas, password reset via email, and welcome-email resend.
+  - **Users (`MULTI_USER=true`) & Per-Server Sub-Users (RBAC)**: Client accounts with quotas, email password reset, `Reset MFA`, welcome-email resend, and **per-server collaborators** with 8 granular permissions (`console`, `power`, `players`, `files`, `backups`, `tasks`, `settings`, `installer`), *Moderator* / *Co-Admin* presets, and full billing isolation.
   - **SQLite DB Backup**: Consistent 1-click download of `dockraft.db` from the Hub.
 - 🔔 **Role-Separated Notifications**:
   - **Per-server**: **Discord-only** 1-click webhooks with HTTPS & SSRF validation.
   - **Clients (SMTP HTML)**: Jinja2 HTML emails (welcome, renewal, billing reminders, suspension, final download warning, password reset) with **live in-panel preview**.
-  - **Admin (Telegram)**: Severity-tagged operational alerts (`🔴`, `🟡`, `🟢`, `ℹ️`) for crashes, task/backup failures, server creation, manual suspend/resume, renewals, and expirations, plus a recent delivery log.
+  - **Admin (Telegram)**: Severity-tagged operational alerts (`🔴`, `🟡`, `🟢`, `ℹ️`) for crashes, crash-loops, task/backup failures, server creation, manual suspend/resume, renewals, and expirations, plus a recent delivery log.
 - 📟 **Live Console, Cron Tasks, Selective Backups & File Manager**:
-  - WebSocket console, built-in file editor, `.zip` extraction, and **on-the-fly folder `.zip` downloads** (accessible even when a server is suspended so clients can rescue worlds).
-- 🔒 **Security & Per-Instance Resource Guard**:
-  - `PBKDF2-HMAC-SHA256` password hashing, revocable `v2` HMAC tokens, login rate-limiting, and **at-rest encryption (`enc1$`)** for SMTP passwords and Telegram Bot Tokens in SQLite.
-  - **Active runtime limits**: real OS-level CPU affinity (`cpu_affinity` distributed per instance), Java off-heap cap (`-XX:MaxDirectMemorySize`), live RSS memory watchdog for Bedrock/Java, and pre-start + live disk quota enforcement with Telegram alerts and auto-shutdown on overage.
+  - WebSocket console, pre/post commands with **configurable pre-command delay (`0–3600s`)** in scheduled tasks and backup policies, built-in file editor, `.zip` extraction, and **on-the-fly folder `.zip` downloads** (accessible even when a server is suspended so clients can rescue worlds).
+- 🔒 **Advanced Security, 2FA/Passkeys & Per-Instance Resource Guard**:
+  - `PBKDF2-HMAC-SHA256` password hashing, revocable `v2` HMAC tokens, login rate-limiting, **at-rest encryption (`enc1$`)** for secrets in SQLite, **2FA (TOTP RFC 6238)** with offline SVG QR + 8 one-time recovery codes, and passwordless **Passkeys (WebAuthn / FIDO2)**.
+  - **Active runtime limits & Crash-Loop Guard**: real OS-level CPU affinity (`cpu_affinity` distributed per instance), Java off-heap cap (`-XX:MaxDirectMemorySize`), live RSS memory watchdog for Bedrock/Java, pre-start + live disk quota enforcement, and **configurable auto-restart with Crash-Loop protection** (automatic pause, persistent panel alert, and critical Telegram notification).
 
 ---
 
@@ -437,14 +438,14 @@ docker run -d \
 
 ---
 
-### 📂 Storage Volumes & Upgrading (`v1.8.x / v2.0.0 → v2.1.0`)
+### 📂 Storage Volumes & Upgrading (`v1.8.x – v2.1.0 → v2.2.0`)
 
 - **`/server_data`**: Primary (`default`) Minecraft server.
 - **`/server_backups`**: Isolated `.zip` backups for the primary server.
 - **`/server_instances`**: Data and backups for additional server instances created from the Hub.
 - **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db` and `.secret_key`).
 
-> **Upgrade Notes**: Upgrading from `v1.8.x` or `v2.0.0` to `v2.1.0` automatically migrates `dockraft.db` in place without losing users, servers, or existing credentials, and safely ignores legacy Playit env vars. Before recreating your container, ensure all 4 volumes are mounted (including `./instances:/server_instances` and `./.dockraft_state:/app/.dockraft_state`) and `INSTANCES_DIR=/server_instances` is set inside the container.
+> **Upgrade Notes**: Upgrading from `v1.8.x`, `v2.0.0`, or `v2.1.0` to `v2.2.0` automatically migrates `dockraft.db` in place without losing users, servers, or existing credentials (adding pre-command delay fields, `instance_members` RBAC, and `user_passkeys` / 2FA support), and safely ignores legacy Playit env vars. Before recreating your container, ensure all 4 volumes are mounted (including `./instances:/server_instances` and `./.dockraft_state:/app/.dockraft_state`) and `INSTANCES_DIR=/server_instances` is set inside the container.
 
 ---
 
