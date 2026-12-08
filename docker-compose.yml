@@ -34,7 +34,7 @@ services:
       - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-false}   # true detrás de Nginx/Caddy/Cloudflare para detectar la IP real del cliente
       - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-60}
     volumes:
-      # Volumen principal: Dockraft crea aquí .dockraft_state/ (SQLite) e instances/<id>/
+      # Volumen principal
       - ${DATA_DIR:-./data}:/server_data
-      # Volumen de copias de seguridad: respaldos organizados por servidor (<id>/)
+      # Volumen de copias de seguridad
       - ${BACKUPS_DIR:-./backups}:/server_backups
