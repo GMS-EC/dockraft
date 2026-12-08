@@ -1196,12 +1196,17 @@ const Files = {
   cancelUploadItem(id) {
     const item = (this.uploadQueue || []).find(i => i.id === id);
     if (!item) return;
+    item.cancelled = true;
     if (item.status === 'uploading' && item.xhr) {
       item.xhr.abort();
     } else if (item.status === 'queued') {
       item.status = 'cancelled';
       this.updateUploadManagerUI();
       this.processUploadQueue();
+    }
+    if (item.uploadId) {
+      const qs = new URLSearchParams({ path: item.targetDir || '', upload_id: item.uploadId });
+      fetch(`/api/files/upload/chunk?${qs.toString()}`, { method: 'DELETE' }).catch(() => {});
     }
   },
 
@@ -1235,10 +1240,18 @@ const Files = {
     }
   },
 
+  UPLOAD_CHUNK_SIZE: 8 * 1024 * 1024, // 8 MB chunks (works smoothly through Cloudflare/Nginx proxies)
+
   startUploadItem(item) {
     item.status = 'uploading';
+    item.cancelled = false;
     item.lastLoaded = 0;
     item.lastTime = Date.now();
+
+    if (item.file && item.file.size > this.UPLOAD_CHUNK_SIZE) {
+      this.startChunkedUploadItem(item);
+      return;
+    }
 
     const formData = new FormData();
     formData.append('path', item.targetDir);
@@ -1315,6 +1328,136 @@ const Files = {
     xhr.send(formData);
     this.updateUploadItemUI(item);
     this.updateUploadManagerUI();
+  },
+
+  async startChunkedUploadItem(item) {
+    const chunkSize = this.UPLOAD_CHUNK_SIZE;
+    const totalSize = item.file.size;
+    const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
+    const uploadId = `up_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    item.uploadId = uploadId;
+    item.total = totalSize;
+    this.updateUploadItemUI(item);
+    this.updateUploadManagerUI();
+
+    const sendSingleChunk = (chunkIndex, start, end) => new Promise((resolve, reject) => {
+      if (item.cancelled) return reject(new Error('__ABORTED__'));
+      const blob = item.file.slice(start, end);
+      const chunkLen = end - start;
+      const formData = new FormData();
+      formData.append('path', item.targetDir || '');
+      formData.append('upload_id', uploadId);
+      formData.append('filename', item.file.name);
+      formData.append('chunk_index', String(chunkIndex));
+      formData.append('total_chunks', String(totalChunks));
+      formData.append('total_size', String(totalSize));
+      formData.append('file', blob, item.file.name);
+
+      const xhr = new XMLHttpRequest();
+      item.xhr = xhr;
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          const overall = Math.min(totalSize, start + Math.min(chunkLen, e.loaded));
+          item.loaded = overall;
+          item.percent = Math.min(99, Math.round((overall / totalSize) * 100));
+          const now = Date.now();
+          const timeDiff = (now - item.lastTime) / 1000;
+          if (timeDiff >= 0.4) {
+            item.speed = Math.max(0, (overall - item.lastLoaded) / timeDiff);
+            item.lastLoaded = overall;
+            item.lastTime = now;
+          }
+          this.updateUploadItemUI(item);
+          this.updateUploadManagerGlobalBar();
+        }
+      };
+
+      xhr.onload = () => {
+        item.xhr = null;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          item.loaded = end;
+          item.percent = Math.min(99, Math.round((end / totalSize) * 100));
+          this.updateUploadItemUI(item);
+          this.updateUploadManagerGlobalBar();
+          resolve(true);
+        } else {
+          let detail = this.tr('t_file_err_upload', 'Error al subir archivo');
+          try {
+            const data = JSON.parse(xhr.responseText);
+            if (data && data.detail) detail = data.detail;
+          } catch (_) {}
+          const err = new Error(detail);
+          err.httpStatus = xhr.status;
+          reject(err);
+        }
+      };
+
+      xhr.onerror = () => {
+        item.xhr = null;
+        const err = new Error(this.tr('t_file_err_upload', 'Error de red al subir'));
+        err.transient = true;
+        reject(err);
+      };
+
+      xhr.onabort = () => {
+        item.xhr = null;
+        reject(new Error('__ABORTED__'));
+      };
+
+      xhr.open('POST', '/api/files/upload/chunk', true);
+      xhr.send(formData);
+    });
+
+    try {
+      for (let i = 0; i < totalChunks; i++) {
+        if (item.cancelled) throw new Error('__ABORTED__');
+        const start = i * chunkSize;
+        const end = Math.min(totalSize, start + chunkSize);
+        let attempt = 0;
+        while (true) {
+          try {
+            await sendSingleChunk(i, start, end);
+            break;
+          } catch (err) {
+            if (err.message === '__ABORTED__' || item.cancelled) throw err;
+            const retryable = err.transient || (err.httpStatus >= 500 && err.httpStatus < 600);
+            if (retryable && attempt < 2) {
+              attempt++;
+              await new Promise(r => setTimeout(r, 800 * attempt));
+              continue;
+            }
+            throw err;
+          }
+        }
+      }
+
+      item.status = 'completed';
+      item.percent = 100;
+      item.loaded = totalSize;
+      item.uploadId = null;
+      this.updateUploadItemUI(item);
+      this.updateUploadManagerUI();
+      if (item.targetDir === (this.currentPath || '')) {
+        this.loadDirectory(this.currentPath, { silent: true });
+      }
+    } catch (err) {
+      item.xhr = null;
+      if (err.message === '__ABORTED__' || item.cancelled) {
+        item.status = 'cancelled';
+      } else {
+        item.status = 'error';
+        item.error = err.message || this.tr('t_file_err_upload', 'Error al subir archivo');
+        if (item.uploadId) {
+          const qs = new URLSearchParams({ path: item.targetDir || '', upload_id: item.uploadId });
+          fetch(`/api/files/upload/chunk?${qs.toString()}`, { method: 'DELETE' }).catch(() => {});
+        }
+      }
+      this.updateUploadItemUI(item);
+      this.updateUploadManagerUI();
+    } finally {
+      this.processUploadQueue();
+    }
   },
 
   updateUploadManagerUI() {

@@ -91,7 +91,7 @@ def _required_permissions_for_request(path: str, method: str) -> Optional[Tuple[
         return ("backups",)
     if path.startswith("/api/tasks"):
         return ("tasks",)
-    if path == "/api/server/import":
+    if path == "/api/server/import" or path.startswith("/api/server/import/"):
         return ("installer",)
     if path == "/api/server/eula" and method != "GET":
         return ("installer", "settings", "power")

@@ -151,6 +151,8 @@ class FileManager:
             for entry in os.scandir(target_dir):
                 if is_root and entry.name.lower() in self.PROTECTED_FILES:
                     continue
+                if entry.name.startswith(".dockraft_upload_") or entry.name.startswith(".dockraft_import_"):
+                    continue
                 stat = entry.stat()
                 items.append({
                     "name": entry.name,
@@ -339,6 +341,113 @@ class FileManager:
         finally:
             await file.close()
 
+    def _sanitize_upload_filename(self, raw_name: Optional[str]) -> str:
+        safe_name = Path(raw_name or "upload").name
+        safe_name = re.sub(r'[^\w.\-]', '_', safe_name)
+        safe_name = safe_name.lstrip('.')
+        return safe_name or "upload"
+
+    def _validate_upload_id(self, upload_id: str) -> str:
+        clean = (upload_id or "").strip()
+        if not re.match(r'^[A-Za-z0-9_-]{8,64}$', clean):
+            raise HTTPException(status_code=400, detail="Identificador de subida inválido")
+        return clean
+
+    async def save_upload_chunk(
+        self,
+        relative_dir: str,
+        upload_id: str,
+        filename: str,
+        chunk_index: int,
+        total_chunks: int,
+        total_size: int,
+        file: UploadFile,
+    ) -> Dict[str, Any]:
+        """Receives a chunk of a large file upload and atomically finalizes on the last chunk."""
+        clean_id = self._validate_upload_id(upload_id)
+        if total_chunks < 1 or chunk_index < 0 or chunk_index >= total_chunks:
+            raise HTTPException(status_code=400, detail="Índice de fragmento inválido")
+
+        target_dir = self._resolve_safe_path(relative_dir)
+        if not target_dir.exists() or not target_dir.is_dir():
+            raise HTTPException(status_code=404, detail="Target directory not found")
+
+        safe_name = self._sanitize_upload_filename(filename)
+        dest_file = target_dir / safe_name
+        if self._is_protected_root_file(dest_file):
+            raise HTTPException(status_code=403, detail="Access denied: Cannot overwrite protected system file")
+
+        part_file = target_dir / f".dockraft_upload_{clean_id}.part"
+        old_dest_size = dest_file.stat().st_size if dest_file.exists() else 0
+        old_part_size = part_file.stat().st_size if part_file.exists() else 0
+        disk_limit_gb = self._effective_disk_limit_gb()
+        limit_bytes = int(disk_limit_gb * 1024 * 1024 * 1024) if disk_limit_gb > 0 else 0
+
+        if chunk_index == 0 and limit_bytes > 0 and total_size > 0:
+            base_used = max(0, self._get_used_bytes() - old_dest_size - old_part_size)
+            if (base_used + total_size) > limit_bytes:
+                used_gb = round(base_used / (1024 * 1024 * 1024), 2)
+                await file.close()
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Límite de espacio en disco superado ({used_gb} GB usados de {disk_limit_gb} GB permitidos). Libera espacio o amplía el límite en Configuración."
+                )
+
+        if chunk_index > 0 and not part_file.exists():
+            await file.close()
+            raise HTTPException(status_code=409, detail="La subida temporal no existe o fue cancelada; vuelve a intentarlo.")
+
+        base_used = max(0, self._get_used_bytes() - old_dest_size - (old_part_size if chunk_index == 0 else 0))
+        chunk_written = 0
+        mode = "wb" if chunk_index == 0 else "ab"
+        try:
+            with open(part_file, mode) as f:
+                while True:
+                    data = await file.read(256 * 1024)
+                    if not data:
+                        break
+                    chunk_written += len(data)
+                    if limit_bytes > 0 and (base_used + chunk_written) > limit_bytes:
+                        used_gb = round(base_used / (1024 * 1024 * 1024), 2)
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Límite de espacio en disco superado ({used_gb} GB usados de {disk_limit_gb} GB permitidos). Libera espacio o amplía el límite en Configuración."
+                        )
+                    f.write(data)
+
+            if chunk_index == total_chunks - 1:
+                final_size = part_file.stat().st_size if part_file.exists() else chunk_written
+                os.replace(part_file, dest_file)
+                self.invalidate_quota_cache(delta_bytes=final_size - old_dest_size)
+                return {
+                    "status": "uploaded",
+                    "filename": safe_name,
+                    "size": final_size,
+                }
+
+            return {
+                "status": "chunk_ok",
+                "chunk_index": chunk_index,
+                "received": chunk_written,
+            }
+        except HTTPException:
+            if part_file.exists():
+                part_file.unlink(missing_ok=True)
+            self.invalidate_quota_cache()
+            raise
+        finally:
+            await file.close()
+
+    def cancel_upload_chunk(self, relative_dir: str, upload_id: str) -> Dict[str, Any]:
+        """Removes a partial chunked upload file if present."""
+        clean_id = self._validate_upload_id(upload_id)
+        target_dir = self._resolve_safe_path(relative_dir)
+        part_file = target_dir / f".dockraft_upload_{clean_id}.part"
+        if part_file.exists():
+            part_file.unlink(missing_ok=True)
+            self.invalidate_quota_cache()
+        return {"status": "cancelled", "upload_id": clean_id}
+
     def extract_zip(self, relative_zip_path: str, target_relative_dir: str = "") -> Dict[str, Any]:
         """Extracts a zip file securely into the given directory."""
         zip_path = self._resolve_safe_path(relative_zip_path)
@@ -352,11 +461,17 @@ class FileManager:
                 total_uncompressed = sum(max(0, int(m.file_size or 0)) for m in zf.infolist())
             self._check_disk_quota(extra_bytes=total_uncompressed)
 
+            disk_limit_gb = self._effective_disk_limit_gb()
+            max_extract_bytes = max(
+                20 * 1024 * 1024 * 1024,
+                int(disk_limit_gb * 1024 * 1024 * 1024) if disk_limit_gb > 0 else 0,
+            )
             is_root_dest = dest_dir == self.base_dir.resolve()
             safe_extract_zip(
                 zip_path,
                 dest_dir,
                 skip_member_fn=(lambda m: Path(m.filename).name.lower() in self.PROTECTED_FILES and len(Path(m.filename).parts) == 1) if is_root_dest else None,
+                max_total_bytes=max_extract_bytes,
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))

@@ -7,7 +7,7 @@ import zipfile
 import asyncio
 from pathlib import Path
 from typing import Any, Dict, Optional, List, Union, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 from app.config import settings
@@ -488,23 +488,65 @@ async def get_runtimes():
     return await asyncio.to_thread(JavaManager.detect_runtimes)
 
 
-@router.post("/api/server/import", dependencies=[Depends(get_current_user)])
-async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(True)):
-    """Imports an existing Minecraft server from an uploaded zip archive."""
-    if process_manager.get_status() != "OFFLINE":
-        raise HTTPException(status_code=400, detail="Por favor detén el servidor antes de importar")
+_IMPORT_UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
-    if not (file.filename or "").lower().endswith(".zip"):
-        raise HTTPException(status_code=400, detail="El archivo debe tener formato .zip")
 
-    temp_zip = settings.data_dir / f"import_temp_{int(time.time())}.zip"
+def _validate_import_upload_id(upload_id: str) -> str:
+    clean = (upload_id or "").strip()
+    if not _IMPORT_UPLOAD_ID_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Identificador de importación inválido")
+    return clean
+
+
+def _maybe_flatten_single_server_folder(data_dir: Path) -> None:
+    """If an imported zip wrapped all server files inside a single subfolder, move them up to data_dir."""
+    entries = [
+        e for e in data_dir.iterdir()
+        if not e.name.startswith(".dockraft_import_")
+        and e.name.lower() not in PROTECTED_INTERNAL_FILES
+    ]
+    if len(entries) != 1 or not entries[0].is_dir():
+        return
+    wrapper = entries[0]
+    markers = ("server.properties", "eula.txt", "run.sh", "run.bat", "bedrock_server", "bedrock_server.exe", "velocity.toml", "mods", "plugins")
+    has_marker = any((wrapper / m).exists() for m in markers) or any(
+        f.is_file() and f.name.endswith(".jar") for f in wrapper.iterdir()
+    )
+    if not has_marker:
+        return
+    for child in list(wrapper.iterdir()):
+        if child.name.lower() in PROTECTED_INTERNAL_FILES:
+            continue
+        dest = data_dir / child.name
+        if dest.exists():
+            if dest.is_dir():
+                shutil.rmtree(dest, ignore_errors=True)
+            else:
+                dest.unlink(missing_ok=True)
+        shutil.move(str(child), str(dest))
     try:
-        with open(temp_zip, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        wrapper.rmdir()
+    except OSError:
+        pass
+
+
+async def _finalize_server_import(temp_zip: Path, accept_eula: bool = True) -> Dict[str, Any]:
+    """Validates, extracts, detects engine/version, and configures an imported server archive."""
+    try:
+        if not temp_zip.exists() or not zipfile.is_zipfile(temp_zip):
+            raise HTTPException(status_code=400, detail="El archivo subido no es un .zip válido o está incompleto.")
 
         with zipfile.ZipFile(temp_zip, "r") as zf:
-            total_uncompressed = sum(info.file_size for info in zf.infolist())
-        file_manager._check_disk_quota(extra_bytes=total_uncompressed)
+            total_uncompressed = sum(max(0, int(info.file_size or 0)) for info in zf.infolist())
+        # Subtract the temporary zip itself since it is deleted right after extraction
+        temp_size = temp_zip.stat().st_size if temp_zip.exists() else 0
+        file_manager._check_disk_quota(extra_bytes=max(0, total_uncompressed - temp_size))
+
+        disk_limit_gb = file_manager._effective_disk_limit_gb()
+        max_extract_bytes = max(
+            20 * 1024 * 1024 * 1024,
+            int(disk_limit_gb * 1024 * 1024 * 1024) if disk_limit_gb > 0 else 0,
+        )
 
         try:
             await asyncio.to_thread(
@@ -512,7 +554,10 @@ async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(T
                 temp_zip,
                 settings.data_dir,
                 lambda member: Path(member.filename).parts[0].lower() in PROTECTED_INTERNAL_FILES if Path(member.filename).parts else False,
+                100000,
+                max_extract_bytes,
             )
+            await asyncio.to_thread(_maybe_flatten_single_server_folder, settings.data_dir)
             file_manager.invalidate_quota_cache()
         except ValueError as ve:
             raise HTTPException(status_code=400, detail=str(ve))
@@ -544,7 +589,11 @@ async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(T
             for f in settings.data_dir.iterdir():
                 if f.is_file() and f.name.endswith(".jar"):
                     fn = f.name.lower()
-                    if "neoforge" in fn:
+                    if "velocity" in fn:
+                        detected_type = "velocity"
+                        detected_file = f.name
+                        break
+                    elif "neoforge" in fn:
                         detected_type = "neoforge"
                         detected_file = f.name
                         break
@@ -571,7 +620,7 @@ async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(T
                     elif "server" in fn:
                         detected_file = f.name
 
-        if accept_eula:
+        if accept_eula and detected_type != "velocity":
             downloader.accept_eula()
 
         detected_version = downloader.detect_server_version(server_file=detected_file) or "importado"
@@ -599,6 +648,106 @@ async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(T
                 temp_zip.unlink()
             except Exception:
                 pass
+        file_manager.invalidate_quota_cache()
+
+
+class ImportFinalizeRequest(BaseModel):
+    upload_id: str
+    accept_eula: bool = True
+
+
+@router.post("/api/server/import/chunk", dependencies=[Depends(get_current_user)])
+async def import_server_chunk(
+    upload_id: str = Form(...),
+    filename: str = Form("server.zip"),
+    chunk_index: int = Form(...),
+    total_chunks: int = Form(...),
+    total_size: int = Form(0),
+    file: UploadFile = File(...),
+):
+    """Receives an 8 MB chunk of a server import .zip archive directly into data_dir."""
+    if process_manager.get_status() != "OFFLINE":
+        await file.close()
+        raise HTTPException(status_code=400, detail="Por favor detén el servidor antes de importar")
+    if not (filename or "").lower().endswith(".zip"):
+        await file.close()
+        raise HTTPException(status_code=400, detail="El archivo debe tener formato .zip")
+
+    clean_id = _validate_import_upload_id(upload_id)
+    if total_chunks < 1 or chunk_index < 0 or chunk_index >= total_chunks:
+        await file.close()
+        raise HTTPException(status_code=400, detail="Índice de fragmento inválido")
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    part_file = settings.data_dir / f".dockraft_import_{clean_id}.part"
+    if chunk_index == 0 and total_size > 0:
+        file_manager._check_disk_quota(extra_bytes=total_size)
+    if chunk_index > 0 and not part_file.exists():
+        await file.close()
+        raise HTTPException(status_code=409, detail="La importación temporal no existe o fue cancelada; vuelve a intentarlo.")
+
+    mode = "wb" if chunk_index == 0 else "ab"
+    received = 0
+    try:
+        with open(part_file, mode) as out_f:
+            while True:
+                data = await file.read(256 * 1024)
+                if not data:
+                    break
+                received += len(data)
+                out_f.write(data)
+        return {"status": "chunk_ok", "chunk_index": chunk_index, "received": received}
+    except Exception as e:
+        if part_file.exists():
+            part_file.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Error guardando fragmento de importación: {e}")
+    finally:
+        await file.close()
+
+
+@router.post("/api/server/import/finalize", dependencies=[Depends(get_current_user)])
+async def import_server_finalize(req: ImportFinalizeRequest):
+    """Extracts and configures a server from a previously chunk-uploaded .zip archive."""
+    if process_manager.get_status() != "OFFLINE":
+        raise HTTPException(status_code=400, detail="Por favor detén el servidor antes de importar")
+    clean_id = _validate_import_upload_id(req.upload_id)
+    part_file = settings.data_dir / f".dockraft_import_{clean_id}.part"
+    if not part_file.exists():
+        raise HTTPException(status_code=404, detail="Archivo de importación no encontrado; vuelve a subir el .zip.")
+    return await _finalize_server_import(part_file, accept_eula=req.accept_eula)
+
+
+@router.delete("/api/server/import/chunk", dependencies=[Depends(get_current_user)])
+async def import_server_chunk_cancel(upload_id: str = Query(...)):
+    """Deletes a cancelled partial server import file."""
+    clean_id = _validate_import_upload_id(upload_id)
+    part_file = settings.data_dir / f".dockraft_import_{clean_id}.part"
+    if part_file.exists():
+        part_file.unlink(missing_ok=True)
+    return {"status": "cancelled", "upload_id": clean_id}
+
+
+@router.post("/api/server/import", dependencies=[Depends(get_current_user)])
+async def import_server(file: UploadFile = File(...), accept_eula: bool = Form(True)):
+    """Imports an existing Minecraft server from an uploaded zip archive."""
+    if process_manager.get_status() != "OFFLINE":
+        raise HTTPException(status_code=400, detail="Por favor detén el servidor antes de importar")
+
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="El archivo debe tener formato .zip")
+
+    temp_zip = settings.data_dir / f"import_temp_{int(time.time())}.zip"
+    try:
+        with open(temp_zip, "wb") as buffer:
+            while True:
+                data = await file.read(256 * 1024)
+                if not data:
+                    break
+                buffer.write(data)
+    finally:
+        await file.close()
+
+    return await _finalize_server_import(temp_zip, accept_eula=accept_eula)
 
 
 # --- Per-Instance Sub-Users / RBAC Members ---

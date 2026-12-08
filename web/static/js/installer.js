@@ -1587,23 +1587,108 @@ const Installer = {
     return map[norm] || status;
   },
 
+  _importState: { active: false, cancelled: false, xhr: null, uploadId: null },
+
+  _fmtImportBytes(bytes) {
+    const b = Number(bytes || 0);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+  },
+
+  _fmtImportEta(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    const s = Math.round(seconds);
+    if (s < 60) return `~${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `~${m}m ${String(rem).padStart(2, '0')}s`;
+  },
+
+  onImportFileSelected() {
+    const fileInput = document.getElementById('import-server-file');
+    const summaryBox = document.getElementById('import-file-summary');
+    const nameEl = document.getElementById('import-file-name');
+    const sizeEl = document.getElementById('import-file-size');
+    if (!fileInput || !summaryBox) return;
+    if (!fileInput.files || fileInput.files.length === 0) {
+      summaryBox.style.display = 'none';
+      return;
+    }
+    const f = fileInput.files[0];
+    const chunks = Math.max(1, Math.ceil(f.size / (8 * 1024 * 1024)));
+    if (nameEl) nameEl.textContent = f.name;
+    if (sizeEl) {
+      sizeEl.textContent = chunks > 1
+        ? `${this._fmtImportBytes(f.size)} · ${chunks} ${I18n.t('t_install_import_chunks_unit', 'bloques')}`
+        : this._fmtImportBytes(f.size);
+    }
+    summaryBox.style.display = 'flex';
+  },
+
+  _updateImportModalForEdition() {
+    const inst = (window.__DOCKRAFT_CTX__ && window.__DOCKRAFT_CTX__.active_instance) || null;
+    const edition = (inst && inst.server_edition ? String(inst.server_edition) : 'java').toLowerCase();
+    const descEl = document.getElementById('import-modal-desc');
+    const eulaWrap = document.getElementById('import-eula-wrapper');
+    if (eulaWrap) {
+      eulaWrap.style.display = edition === 'bedrock' ? 'none' : '';
+    }
+    if (!descEl) return;
+    if (edition === 'bedrock') {
+      descEl.textContent = I18n.t(
+        't_install_import_desc_bedrock',
+        'Sube únicamente un archivo .zip de Minecraft Bedrock Dedicated Server (bedrock_server, mundos y server.properties). Dockraft configurará el arranque automáticamente.'
+      );
+    } else if (edition === 'geyser') {
+      descEl.textContent = I18n.t(
+        't_install_import_desc_geyser',
+        'Sube un archivo .zip de un servidor preparado para Geyser / Crossplay (recomendado: Paper, Purpur, Velocity o Fabric con Geyser/Floodgate; también admite Bedrock). Dockraft detectará el motor automáticamente y configurará el arranque.'
+      );
+    } else {
+      descEl.textContent = I18n.t(
+        't_install_import_desc_java',
+        'Sube un archivo .zip con tu servidor Java (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla o Velocity). Dockraft detectará el motor automáticamente y configurará el arranque.'
+      );
+    }
+  },
+
   openImportModal() {
     const modal = document.getElementById('import-server-modal');
     if (modal) {
+      this._updateImportModalForEdition();
       modal.classList.add('open');
-      const prog = document.getElementById('import-progress-box');
-      if (prog) prog.style.display = 'none';
-      const fileInput = document.getElementById('import-server-file');
-      if (fileInput) fileInput.value = '';
+      if (!this._importState.active) {
+        const prog = document.getElementById('import-progress-box');
+        if (prog) prog.style.display = 'none';
+        const fileInput = document.getElementById('import-server-file');
+        if (fileInput) {
+          fileInput.value = '';
+          fileInput.disabled = false;
+        }
+        const summary = document.getElementById('import-file-summary');
+        if (summary) summary.style.display = 'none';
+      }
     }
   },
 
   closeImportModal() {
+    if (this._importState && this._importState.active) {
+      this._importState.cancelled = true;
+      if (this._importState.xhr) {
+        try { this._importState.xhr.abort(); } catch (_) {}
+      }
+      if (this._importState.uploadId) {
+        fetch(`/api/server/import/chunk?upload_id=${encodeURIComponent(this._importState.uploadId)}`, { method: 'DELETE' }).catch(() => {});
+      }
+    }
     const modal = document.getElementById('import-server-modal');
     if (modal) modal.classList.remove('open');
   },
 
   async uploadServerZip() {
+    if (this._importState && this._importState.active) return;
     const fileInput = document.getElementById('import-server-file');
     if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
       App.showToast(I18n.t('t_install_err_import_zip'), 'danger');
@@ -1619,41 +1704,174 @@ const Installer = {
     const progBox = document.getElementById('import-progress-box');
     const progBar = document.getElementById('import-progress-bar');
     const progText = document.getElementById('import-progress-text');
+    const progPct = document.getElementById('import-progress-pct');
+    const progBytes = document.getElementById('import-progress-bytes');
+    const progSpeed = document.getElementById('import-progress-speed');
     const acceptEula = document.getElementById('import-accept-eula')?.checked ?? true;
 
-    if (btn) btn.disabled = true;
-    if (progBox) progBox.style.display = 'block';
-    if (progBar) progBar.style.width = '30%';
-    if (progText) progText.textContent = I18n.t('t_install_import_uploading');
+    const chunkSize = 8 * 1024 * 1024; // 8 MB chunks
+    const totalSize = file.size;
+    const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
+    const uploadId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('accept_eula', acceptEula ? 'true' : 'false');
+    this._importState = { active: true, cancelled: false, xhr: null, uploadId };
+
+    if (btn) btn.disabled = true;
+    if (fileInput) fileInput.disabled = true;
+    if (progBox) progBox.style.display = 'block';
+    if (progBar) progBar.style.width = '1%';
+    if (progPct) progPct.textContent = '0%';
+    if (progText) progText.textContent = I18n.t('t_install_import_uploading');
+    if (progBytes) progBytes.textContent = `0 MB / ${this._fmtImportBytes(totalSize)}`;
+    if (progSpeed) progSpeed.textContent = '...';
+
+    let lastSampleTime = Date.now();
+    let lastSampleBytes = 0;
+    let smoothedSpeed = 0;
+
+    const updateProgressUI = (uploadedBytes, chunkIdx) => {
+      const pct = Math.min(90, Math.round((uploadedBytes / Math.max(1, totalSize)) * 90));
+      if (progBar) progBar.style.width = `${Math.max(1, pct)}%`;
+      if (progPct) progPct.textContent = `${pct}%`;
+      if (progText) {
+        progText.textContent = I18n.fmt(
+          't_install_import_step_upload',
+          [chunkIdx + 1, totalChunks],
+          `Subiendo servidor (bloque ${chunkIdx + 1}/${totalChunks})...`
+        );
+      }
+      if (progBytes) {
+        progBytes.textContent = `${this._fmtImportBytes(uploadedBytes)} / ${this._fmtImportBytes(totalSize)}`;
+      }
+      const now = Date.now();
+      const dt = (now - lastSampleTime) / 1000;
+      if (dt >= 0.45) {
+        const instSpeed = Math.max(0, (uploadedBytes - lastSampleBytes) / dt);
+        smoothedSpeed = smoothedSpeed > 0 ? (smoothedSpeed * 0.6 + instSpeed * 0.4) : instSpeed;
+        lastSampleTime = now;
+        lastSampleBytes = uploadedBytes;
+        if (progSpeed && smoothedSpeed > 0) {
+          const eta = this._fmtImportEta((totalSize - uploadedBytes) / smoothedSpeed);
+          progSpeed.textContent = eta
+            ? `${this._fmtImportBytes(smoothedSpeed)}/s · ${eta}`
+            : `${this._fmtImportBytes(smoothedSpeed)}/s`;
+        }
+      }
+    };
+
+    const sendImportChunk = (chunkIndex, start, end) => new Promise((resolve, reject) => {
+      if (this._importState.cancelled) return reject(new Error('__CANCELLED__'));
+      const blob = file.slice(start, end);
+      const chunkLen = end - start;
+      const formData = new FormData();
+      formData.append('upload_id', uploadId);
+      formData.append('filename', file.name);
+      formData.append('chunk_index', String(chunkIndex));
+      formData.append('total_chunks', String(totalChunks));
+      formData.append('total_size', String(totalSize));
+      formData.append('file', blob, file.name);
+
+      const xhr = new XMLHttpRequest();
+      this._importState.xhr = xhr;
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          const uploaded = Math.min(totalSize, start + Math.min(chunkLen, e.loaded));
+          updateProgressUI(uploaded, chunkIndex);
+        }
+      };
+      xhr.onload = () => {
+        this._importState.xhr = null;
+        if (xhr.status >= 200 && xhr.status < 300) {
+          updateProgressUI(end, chunkIndex);
+          resolve(true);
+        } else {
+          let detail = I18n.t('t_install_err_import_failed');
+          try {
+            const parsed = JSON.parse(xhr.responseText);
+            if (parsed && parsed.detail) detail = parsed.detail;
+          } catch (_) {}
+          const err = new Error(detail);
+          err.httpStatus = xhr.status;
+          reject(err);
+        }
+      };
+      xhr.onerror = () => {
+        this._importState.xhr = null;
+        const err = new Error(I18n.t('t_install_err_import_failed'));
+        err.transient = true;
+        reject(err);
+      };
+      xhr.onabort = () => {
+        this._importState.xhr = null;
+        reject(new Error('__CANCELLED__'));
+      };
+      xhr.open('POST', '/api/server/import/chunk', true);
+      xhr.send(formData);
+    });
 
     try {
-      if (progBar) progBar.style.width = '70%';
-      if (progText) progText.textContent = I18n.t('t_install_import_extracting');
+      for (let i = 0; i < totalChunks; i++) {
+        if (this._importState.cancelled) throw new Error('__CANCELLED__');
+        const start = i * chunkSize;
+        const end = Math.min(totalSize, start + chunkSize);
+        let attempt = 0;
+        while (true) {
+          try {
+            await sendImportChunk(i, start, end);
+            break;
+          } catch (err) {
+            if (err.message === '__CANCELLED__' || this._importState.cancelled) throw err;
+            const retryable = err.transient || (err.httpStatus >= 500 && err.httpStatus < 600);
+            if (retryable && attempt < 2) {
+              attempt++;
+              await new Promise(r => setTimeout(r, 800 * attempt));
+              continue;
+            }
+            throw err;
+          }
+        }
+      }
 
-      const res = await fetch('/api/server/import', {
+      if (this._importState.cancelled) throw new Error('__CANCELLED__');
+
+      if (progBar) progBar.style.width = '94%';
+      if (progPct) progPct.textContent = '94%';
+      if (progText) progText.textContent = I18n.t('t_install_import_extracting');
+      if (progBytes) progBytes.textContent = `${this._fmtImportBytes(totalSize)} / ${this._fmtImportBytes(totalSize)}`;
+      if (progSpeed) progSpeed.textContent = I18n.t('t_install_import_extracting_meta', 'Descomprimiendo en el servidor...');
+
+      const res = await fetch('/api/server/import/finalize', {
         method: 'POST',
-        body: formData
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ upload_id: uploadId, accept_eula: acceptEula })
       });
       const data = await window.readApiJson(res, I18n.t('t_install_err_import_failed'));
 
       if (progBar) progBar.style.width = '100%';
+      if (progPct) progPct.textContent = '100%';
       if (progText) progText.textContent = I18n.t('t_install_import_done');
+      if (progSpeed) progSpeed.textContent = `${data.server_type || ''} ${data.server_file ? `(${data.server_file})` : ''}`.trim();
       App.showToast(data.message || I18n.t('t_install_toast_imported_ok'), 'success');
 
+      this._importState = { active: false, cancelled: false, xhr: null, uploadId: null };
       setTimeout(() => {
         this.closeImportModal();
         this.checkLockState();
         App.switchTab('console');
       }, 1000);
     } catch (err) {
-      App.showToast(err.message, 'danger');
+      const wasCancelled = err.message === '__CANCELLED__' || this._importState.cancelled;
+      fetch(`/api/server/import/chunk?upload_id=${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {});
+      if (wasCancelled) {
+        App.showToast(I18n.t('t_install_import_cancelled', 'Importación cancelada.'), 'info');
+      } else {
+        App.showToast(err.message, 'danger');
+      }
       if (progBox) progBox.style.display = 'none';
     } finally {
+      this._importState = { active: false, cancelled: false, xhr: null, uploadId: null };
       if (btn) btn.disabled = false;
+      if (fileInput) fileInput.disabled = false;
     }
   },
 
