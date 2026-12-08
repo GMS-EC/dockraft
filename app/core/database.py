@@ -146,7 +146,10 @@ def _resolve_initial_db_path() -> Path:
     env_state = os.getenv("DOCKRAFT_STATE_DIR", "").strip()
     if env_state:
         return (Path(env_state).expanduser().resolve() / "dockraft.db").resolve()
-    return (Path(__file__).resolve().parent.parent.parent / ".dockraft_state" / "dockraft.db").resolve()
+    env_data = os.getenv("DATA_DIR", "").strip()
+    if env_data:
+        return (Path(env_data).expanduser().resolve() / ".dockraft_state" / "dockraft.db").resolve()
+    return (Path(__file__).resolve().parent.parent.parent / "data" / ".dockraft_state" / "dockraft.db").resolve()
 
 
 class DockraftDB:
@@ -1740,170 +1743,16 @@ class DockraftDB:
             finally:
                 conn.close()
 
-    # --- One-time Legacy JSON Migration ---
+    # --- Bootstrap ---
     def bootstrap_and_migrate(self, settings_obj: Any) -> None:
-        """Ensures admin user + default instance exist and migrates legacy JSON files once."""
+        """Ensures admin user exists. No legacy default server is auto-created."""
         with self._lock:
-            admin = self.ensure_admin_user(
+            self.ensure_admin_user(
                 getattr(settings_obj, "admin_user", "admin"),
                 getattr(settings_obj, "admin_password", ""),
             )
-            default_data_dir = Path(getattr(settings_obj, "_default_data_dir", settings_obj.data_dir)).resolve()
-            default_backups_dir = Path(getattr(settings_obj, "_default_backups_dir", settings_obj.backups_dir)).resolve()
-            default_label = ""
-            try:
-                default_label = settings_obj.get_instance_label()
-            except Exception:
-                default_label = "Mi Servidor Dockraft"
-            mc_port = 25565
-            try:
-                detected_port = settings_obj.get_configured_mc_port()
-                if detected_port:
-                    mc_port = int(detected_port)
-                else:
-                    prop_file = default_data_dir / "server.properties"
-                    if prop_file.is_file():
-                        for raw_line in prop_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                            line = raw_line.strip()
-                            if line.startswith("server-port="):
-                                p_val = line.split("=", 1)[1].strip()
-                                if p_val.isdigit() and 1 <= int(p_val) <= 65535:
-                                    mc_port = int(p_val)
-                                break
-            except Exception:
-                pass
-
-            def _has_legacy_default_server(data_dir: Path) -> bool:
-                if not data_dir.is_dir():
-                    return False
-                markers = (
-                    "dockraft_config.json",
-                    "litemc_config.json",
-                    "server.properties",
-                    "velocity.toml",
-                    "tasks.json",
-                    "activity_log.json",
-                    "webhooks.json",
-                    "players_cache.json",
-                    "server.jar",
-                    "bedrock_server",
-                    "bedrock_server.exe",
-                )
-                return any((data_dir / m).is_file() for m in markers)
-
-            inst = self.get_instance("default")
-            has_legacy = _has_legacy_default_server(default_data_dir)
-            if not inst and self.get_meta("default_instance_deleted") != "1" and has_legacy:
-                def_cfg = getattr(settings_obj, "_default_runtime_config", {}) or {}
-                max_cpu = int(def_cfg.get("cpu_cores", 2) or 2)
-                max_disk = float(def_cfg.get("disk_limit_gb", 10.0) or 10.0)
-                max_bk = int(def_cfg.get("backup_max_count", 5) or 5)
-                self.create_instance(
-                    instance_id="default",
-                    name=default_label or "Principal",
-                    owner_id=admin["id"],
-                    data_dir=str(default_data_dir),
-                    backups_dir=str(default_backups_dir),
-                    mc_port=mc_port,
-                    display_address="",
-                    max_ram_mb=max(512, _parse_ram_mb_safe(str(def_cfg.get("max_ram", "2G")))),
-                    max_cpu_cores=max(1, max_cpu),
-                    max_disk_gb=max(0.0, max_disk),
-                    max_backups=max(1, max_bk),
-                    suspended=False,
-                    runtime_config=def_cfg,
-                )
-
-            if self.get_meta("legacy_json_migrated") == "1" or not has_legacy:
-                if self.get_meta("legacy_json_migrated") != "1":
-                    self.set_meta("legacy_json_migrated", "1")
-                return
-
-            # 1. Runtime config JSON + sync default instance specs
-            for cfg_path in (default_data_dir / "dockraft_config.json", default_data_dir / "litemc_config.json"):
-                if cfg_path.is_file():
-                    try:
-                        saved_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                        if isinstance(saved_cfg, dict) and saved_cfg:
-                            cur_cfg = self.get_instance_runtime_config("default")
-                            merged = {**cur_cfg, **saved_cfg}
-                            self.save_instance_runtime_config("default", merged)
-                            sync_fields: Dict[str, Any] = {"mc_port": mc_port}
-                            if merged.get("server_name"):
-                                sync_fields["name"] = str(merged["server_name"]).strip()
-                            if merged.get("max_ram"):
-                                sync_fields["max_ram_mb"] = max(512, _parse_ram_mb_safe(str(merged["max_ram"])))
-                            if merged.get("cpu_cores"):
-                                sync_fields["max_cpu_cores"] = max(1, int(merged["cpu_cores"]))
-                            if merged.get("disk_limit_gb") is not None:
-                                sync_fields["max_disk_gb"] = max(0.0, float(merged["disk_limit_gb"]))
-                            if merged.get("backup_max_count"):
-                                sync_fields["max_backups"] = max(1, int(merged["backup_max_count"]))
-                            self.update_instance("default", **sync_fields)
-                            break
-                    except Exception as e:
-                        logger.warning("[Dockraft DB] Error migrating %s: %s", cfg_path.name, e)
-
-            # 2. Tasks JSON
-            tasks_file = default_data_dir / "tasks.json"
-            if tasks_file.is_file() and not self.load_tasks("default"):
-                try:
-                    tasks_data = json.loads(tasks_file.read_text(encoding="utf-8"))
-                    if isinstance(tasks_data, list) and tasks_data:
-                        self.replace_tasks("default", tasks_data)
-                except Exception as e:
-                    logger.warning("[Dockraft DB] Error migrating tasks.json: %s", e)
-
-            # 3. Activity logs JSON
-            act_file = default_data_dir / "activity_logs.json"
-            if act_file.is_file() and not self.load_activity_logs("default"):
-                try:
-                    act_data = json.loads(act_file.read_text(encoding="utf-8"))
-                    if isinstance(act_data, list):
-                        for entry in act_data[-1500:]:
-                            if isinstance(entry, dict):
-                                try:
-                                    self.add_activity_log("default", entry, max_entries=1500)
-                                except Exception:
-                                    pass
-                except Exception as e:
-                    logger.warning("[Dockraft DB] Error migrating activity_logs.json: %s", e)
-
-            # 4. Webhooks JSON
-            wh_file = default_data_dir / "webhooks.json"
-            if wh_file.is_file() and self.get_webhooks("default") is None:
-                try:
-                    wh_data = json.loads(wh_file.read_text(encoding="utf-8"))
-                    if isinstance(wh_data, dict):
-                        self.save_webhooks("default", wh_data)
-                except Exception as e:
-                    logger.warning("[Dockraft DB] Error migrating webhooks.json: %s", e)
-
-            # 5. Players JSON
-            pl_file = default_data_dir / "dockraft_players.json"
-            if pl_file.is_file() and not self.load_players("default"):
-                try:
-                    pl_data = json.loads(pl_file.read_text(encoding="utf-8"))
-                    if isinstance(pl_data, dict) and pl_data:
-                        self.save_players("default", pl_data)
-                except Exception as e:
-                    logger.warning("[Dockraft DB] Error migrating dockraft_players.json: %s", e)
-
-            # 6. Revoked tokens JSON
-            state_dir = getattr(settings_obj, "panel_state_dir", default_data_dir.parent / ".dockraft_state")
-            rev_file = Path(state_dir) / ".revoked_tokens.json"
-            if rev_file.is_file():
-                try:
-                    rev_data = json.loads(rev_file.read_text(encoding="utf-8"))
-                    if isinstance(rev_data, list):
-                        exp = time.time() + 86400 * 30
-                        for tok in rev_data:
-                            if isinstance(tok, str) and ":" in tok:
-                                self.add_revoked_token(tok, exp)
-                except Exception as e:
-                    logger.warning("[Dockraft DB] Error migrating .revoked_tokens.json: %s", e)
-
-            self.set_meta("legacy_json_migrated", "1")
+            if self.get_meta("legacy_json_migrated") != "1":
+                self.set_meta("legacy_json_migrated", "1")
 
     # --- Plans ---
     def list_plans(self, active_only: bool = False) -> List[Dict[str, Any]]:

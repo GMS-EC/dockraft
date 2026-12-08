@@ -107,6 +107,7 @@ def safe_extract_zip(
     max_entries: int = 100000,
     max_total_bytes: int = 20 * 1024 * 1024 * 1024,
     max_ratio: float = 100.0,
+    progress_callback: Optional[Callable[[int, int, int, int], None]] = None,
 ) -> int:
     """
     Validates a ZIP archive against ZipSlip, symlinks, and ZipBomb amplification limits
@@ -120,16 +121,30 @@ def safe_extract_zip(
         if len(members) > max_entries:
             raise ValueError(f"Zip exceeds maximum entry limit ({max_entries})")
 
+        total_uncompressed = 0
         for member in members:
             if stat.S_ISLNK(member.external_attr >> 16):
                 raise ValueError("Zip contains unsafe symbolic links")
             member_path = (dest_resolved / member.filename).resolve()
             if not member_path.is_relative_to(dest_resolved):
                 raise ValueError("Zip contains unsafe paths (ZipSlip)")
-            if member.compress_size > 0 and (member.file_size / member.compress_size) > max_ratio:
+            if (
+                member.compress_size > 0
+                and member.file_size > 10 * 1024 * 1024
+                and (member.file_size / member.compress_size) > max_ratio
+            ):
                 raise ValueError("Zip compression ratio exceeds safe limit (ZipBomb)")
+            total_uncompressed += max(0, int(member.file_size or 0))
 
-        for member in members:
+        total_files = len(members)
+        last_cb_bytes = 0
+        if progress_callback:
+            try:
+                progress_callback(0, total_files, 0, total_uncompressed)
+            except Exception:
+                pass
+
+        for idx, member in enumerate(members, start=1):
             if skip_member_fn and skip_member_fn(member):
                 continue
             member_path = (dest_resolved / member.filename).resolve()
@@ -165,6 +180,17 @@ def safe_extract_zip(
                 try:
                     os.chmod(member_path, stat.S_IMODE(member_path.stat().st_mode) | 0o600)
                 except OSError:
+                    pass
+
+            if progress_callback and (
+                idx % 25 == 0
+                or (total_extracted - last_cb_bytes) >= 4 * 1024 * 1024
+                or idx == total_files
+            ):
+                last_cb_bytes = total_extracted
+                try:
+                    progress_callback(idx, total_files, total_extracted, total_uncompressed)
+                except Exception:
                     pass
     return total_extracted
 

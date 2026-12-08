@@ -130,10 +130,14 @@ class BillingLifecycleManager:
             db.set_meta("default_instance_deleted", "1")
 
         instances_root = settings.instances_dir.resolve()
+        backups_root = settings._default_backups_dir.resolve()
         for path_str in (inst.get("data_dir"), inst.get("backups_dir")):
             if path_str:
                 p = Path(path_str).resolve()
-                if p.exists() and instances_root in p.parents:
+                if p.exists() and (
+                    (p != instances_root and instances_root in p.parents)
+                    or (p != backups_root and backups_root in p.parents)
+                ):
                     shutil.rmtree(p, ignore_errors=True)
         inst_parent = (settings.instances_dir / inst_id).resolve()
         if inst_parent.exists() and inst_parent.parent == instances_root:

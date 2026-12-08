@@ -75,6 +75,18 @@
       </div>
     </div>
 
+    <!-- Active Archive Job Progress Banner (Unzip / Compress) -->
+    <div id="file-archive-job-bar" style="display: none; margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; background: rgba(13, 17, 23, 0.85); border: 1px solid rgba(56, 189, 248, 0.35);">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.82rem; margin-bottom: 6px;">
+        <span id="file-archive-job-text" style="color: #f0f6fc; font-weight: 600;">Procesando archivo...</span>
+        <strong id="file-archive-job-pct" style="color: #38bdf8; font-family: var(--font-mono); font-size: 0.82rem;">0%</strong>
+      </div>
+      <div class="progress-bar-bg" style="height: 8px; border-radius: 999px; overflow: hidden;">
+        <div class="progress-bar-fill" id="file-archive-job-fill" style="width: 0%; background: linear-gradient(90deg, #38bdf8, #2ea043); transition: width 0.25s ease;"></div>
+      </div>
+      <div id="file-archive-job-meta" style="margin-top: 5px; font-size: 0.74rem; color: var(--text-dim); font-family: var(--font-mono);"></div>
+    </div>
+
     <div class="table-responsive">
       <table class="file-table" id="file-manager-table">
         <thead>

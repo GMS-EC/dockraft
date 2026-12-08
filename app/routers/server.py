@@ -5,14 +5,15 @@ import time
 import shutil
 import zipfile
 import asyncio
+import threading
 from pathlib import Path
-from typing import Any, Dict, Optional, List, Union, Tuple
+from typing import Any, Callable, Dict, Optional, List, Union, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 from app.config import settings
 from app.core.database import db, VALID_INSTANCE_PERMISSIONS
-from app.core.instance_context import get_current_instance_id, get_current_user_ctx
+from app.core.instance_context import get_current_instance_id, get_current_user_ctx, instance_scope
 from app.core.security import get_current_user, get_current_user_info
 from app.core.process_manager import process_manager
 from app.core.downloader import downloader
@@ -489,6 +490,38 @@ async def get_runtimes():
 
 
 _IMPORT_UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_IMPORT_JOBS_LOCK = threading.Lock()
+_IMPORT_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+def _set_import_job_state(instance_id: str, **updates: Any) -> Dict[str, Any]:
+    with _IMPORT_JOBS_LOCK:
+        cur = dict(_IMPORT_JOBS.get(instance_id) or {})
+        cur.update(updates)
+        cur["updated_at"] = time.time()
+        _IMPORT_JOBS[instance_id] = cur
+        return dict(cur)
+
+
+def _get_import_job_state(instance_id: str) -> Dict[str, Any]:
+    with _IMPORT_JOBS_LOCK:
+        st = _IMPORT_JOBS.get(instance_id)
+        if not st:
+            return {
+                "is_running": False,
+                "job_id": None,
+                "stage": "idle",
+                "percent": 0,
+                "files_done": 0,
+                "total_files": 0,
+                "bytes_done": 0,
+                "total_bytes": 0,
+                "message": "",
+                "error": None,
+                "server_type": None,
+                "server_file": None,
+            }
+        return dict(st)
 
 
 def _validate_import_upload_id(upload_id: str) -> str:
@@ -500,14 +533,22 @@ def _validate_import_upload_id(upload_id: str) -> str:
 
 def _maybe_flatten_single_server_folder(data_dir: Path) -> None:
     """If an imported zip wrapped all server files inside a single subfolder, move them up to data_dir."""
-    entries = [
+    root_markers = ("run.sh", "run.bat", "bedrock_server", "bedrock_server.exe", "velocity.toml", "mods", "plugins")
+    has_root_server = any((data_dir / m).exists() for m in root_markers) or any(
+        f.is_file() and f.name.endswith(".jar") for f in data_dir.iterdir()
+    )
+    if has_root_server:
+        return
+
+    candidate_dirs = [
         e for e in data_dir.iterdir()
-        if not e.name.startswith(".dockraft_import_")
+        if e.is_dir()
+        and not e.name.startswith(".dockraft_")
         and e.name.lower() not in PROTECTED_INTERNAL_FILES
     ]
-    if len(entries) != 1 or not entries[0].is_dir():
+    if len(candidate_dirs) != 1:
         return
-    wrapper = entries[0]
+    wrapper = candidate_dirs[0]
     markers = ("server.properties", "eula.txt", "run.sh", "run.bat", "bedrock_server", "bedrock_server.exe", "velocity.toml", "mods", "plugins")
     has_marker = any((wrapper / m).exists() for m in markers) or any(
         f.is_file() and f.name.endswith(".jar") for f in wrapper.iterdir()
@@ -530,14 +571,28 @@ def _maybe_flatten_single_server_folder(data_dir: Path) -> None:
         pass
 
 
-async def _finalize_server_import(temp_zip: Path, accept_eula: bool = True) -> Dict[str, Any]:
-    """Validates, extracts, detects engine/version, and configures an imported server archive."""
+def _finalize_server_import_sync(
+    temp_zip: Path,
+    accept_eula: bool = True,
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    """Blocking worker that validates, extracts, detects engine/version, and configures an imported zip."""
+    def _emit(payload: Dict[str, Any]) -> None:
+        if progress_cb:
+            try:
+                progress_cb(payload)
+            except Exception:
+                pass
+
     try:
+        _emit({"stage": "validating", "percent": 2, "message": "Verificando archivo .zip..."})
         if not temp_zip.exists() or not zipfile.is_zipfile(temp_zip):
             raise HTTPException(status_code=400, detail="El archivo subido no es un .zip válido o está incompleto.")
 
         with zipfile.ZipFile(temp_zip, "r") as zf:
-            total_uncompressed = sum(max(0, int(info.file_size or 0)) for info in zf.infolist())
+            infos = zf.infolist()
+            total_files = len(infos)
+            total_uncompressed = sum(max(0, int(info.file_size or 0)) for info in infos)
         # Subtract the temporary zip itself since it is deleted right after extraction
         temp_size = temp_zip.stat().st_size if temp_zip.exists() else 0
         file_manager._check_disk_quota(extra_bytes=max(0, total_uncompressed - temp_size))
@@ -548,16 +603,39 @@ async def _finalize_server_import(temp_zip: Path, accept_eula: bool = True) -> D
             int(disk_limit_gb * 1024 * 1024 * 1024) if disk_limit_gb > 0 else 0,
         )
 
+        def _on_extract_progress(files_done: int, n_files: int, bytes_done: int, tot_bytes: int) -> None:
+            ratio = (bytes_done / tot_bytes) if tot_bytes > 0 else (files_done / max(1, n_files))
+            pct = min(92, max(5, int(5 + ratio * 87)))
+            _emit({
+                "stage": "extracting",
+                "percent": pct,
+                "files_done": files_done,
+                "total_files": n_files,
+                "bytes_done": bytes_done,
+                "total_bytes": tot_bytes,
+            })
+
+        _emit({
+            "stage": "extracting",
+            "percent": 5,
+            "files_done": 0,
+            "total_files": total_files,
+            "bytes_done": 0,
+            "total_bytes": total_uncompressed,
+        })
+
         try:
-            await asyncio.to_thread(
-                safe_extract_zip,
+            safe_extract_zip(
                 temp_zip,
                 settings.data_dir,
                 lambda member: Path(member.filename).parts[0].lower() in PROTECTED_INTERNAL_FILES if Path(member.filename).parts else False,
                 100000,
                 max_extract_bytes,
+                500.0,
+                progress_callback=_on_extract_progress,
             )
-            await asyncio.to_thread(_maybe_flatten_single_server_folder, settings.data_dir)
+            _emit({"stage": "detecting", "percent": 95, "message": "Detectando motor y configurando servidor..."})
+            _maybe_flatten_single_server_folder(settings.data_dir)
             file_manager.invalidate_quota_cache()
         except ValueError as ve:
             raise HTTPException(status_code=400, detail=str(ve))
@@ -632,12 +710,22 @@ async def _finalize_server_import(temp_zip: Path, accept_eula: bool = True) -> D
         })
         downloader.ensure_initial_config(sync_initial_defaults=False)
 
-        return {
+        result = {
             "status": "success",
             "message": f"Servidor importado correctamente como '{detected_type}' ({detected_file})",
             "server_type": detected_type,
             "server_file": detected_file,
         }
+        _emit({
+            "is_running": False,
+            "stage": "completed",
+            "percent": 100,
+            "message": result["message"],
+            "error": None,
+            "server_type": detected_type,
+            "server_file": detected_file,
+        })
+        return result
     except HTTPException:
         raise
     except Exception as e:
@@ -651,9 +739,21 @@ async def _finalize_server_import(temp_zip: Path, accept_eula: bool = True) -> D
         file_manager.invalidate_quota_cache()
 
 
+async def _finalize_server_import(temp_zip: Path, accept_eula: bool = True) -> Dict[str, Any]:
+    """Runs _finalize_server_import_sync on a worker thread preserving active instance context."""
+    inst_id = get_current_instance_id()
+
+    def _run_scoped() -> Dict[str, Any]:
+        with instance_scope(inst_id):
+            return _finalize_server_import_sync(temp_zip, accept_eula=accept_eula)
+
+    return await asyncio.to_thread(_run_scoped)
+
+
 class ImportFinalizeRequest(BaseModel):
     upload_id: str
     accept_eula: bool = True
+    background: bool = True
 
 
 @router.post("/api/server/import/chunk", dependencies=[Depends(get_current_user)])
@@ -681,7 +781,7 @@ async def import_server_chunk(
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     part_file = settings.data_dir / f".dockraft_import_{clean_id}.part"
     if chunk_index == 0 and total_size > 0:
-        file_manager._check_disk_quota(extra_bytes=total_size)
+        await asyncio.to_thread(file_manager._check_disk_quota, extra_bytes=total_size)
     if chunk_index > 0 and not part_file.exists():
         await file.close()
         raise HTTPException(status_code=409, detail="La importación temporal no existe o fue cancelada; vuelve a intentarlo.")
@@ -705,16 +805,83 @@ async def import_server_chunk(
         await file.close()
 
 
+@router.get("/api/server/import/status", dependencies=[Depends(get_current_user)])
+async def import_server_status():
+    """Returns live progress of an ongoing or recently completed server import job."""
+    return _get_import_job_state(get_current_instance_id())
+
+
 @router.post("/api/server/import/finalize", dependencies=[Depends(get_current_user)])
 async def import_server_finalize(req: ImportFinalizeRequest):
-    """Extracts and configures a server from a previously chunk-uploaded .zip archive."""
+    """Extracts and configures a server from a previously chunk-uploaded .zip archive.
+
+    Runs asynchronously in a background thread by default (background=True) so large
+    multi-GB archives never hit Cloudflare/Nginx HTTP read timeouts while reporting
+    live progress via GET /api/server/import/status.
+    """
     if process_manager.get_status() != "OFFLINE":
         raise HTTPException(status_code=400, detail="Por favor detén el servidor antes de importar")
     clean_id = _validate_import_upload_id(req.upload_id)
+    inst_id = get_current_instance_id()
     part_file = settings.data_dir / f".dockraft_import_{clean_id}.part"
     if not part_file.exists():
         raise HTTPException(status_code=404, detail="Archivo de importación no encontrado; vuelve a subir el .zip.")
-    return await _finalize_server_import(part_file, accept_eula=req.accept_eula)
+
+    if not req.background:
+        return await _finalize_server_import(part_file, accept_eula=req.accept_eula)
+
+    cur_job = _get_import_job_state(inst_id)
+    if cur_job.get("is_running"):
+        raise HTTPException(status_code=409, detail="Ya hay una importación en curso para este servidor.")
+
+    job_id = clean_id
+    _set_import_job_state(
+        inst_id,
+        is_running=True,
+        job_id=job_id,
+        stage="validating",
+        percent=1,
+        files_done=0,
+        total_files=0,
+        bytes_done=0,
+        total_bytes=0,
+        message="Iniciando extracción...",
+        error=None,
+        server_type=None,
+        server_file=None,
+    )
+
+    async def _bg_worker() -> None:
+        def _run_scoped() -> None:
+            with instance_scope(inst_id):
+                try:
+                    _finalize_server_import_sync(
+                        part_file,
+                        accept_eula=req.accept_eula,
+                        progress_cb=lambda data: _set_import_job_state(inst_id, job_id=job_id, **data),
+                    )
+                except HTTPException as he:
+                    _set_import_job_state(
+                        inst_id,
+                        is_running=False,
+                        job_id=job_id,
+                        stage="error",
+                        error=str(he.detail),
+                        message=str(he.detail),
+                    )
+                except Exception as exc:
+                    _set_import_job_state(
+                        inst_id,
+                        is_running=False,
+                        job_id=job_id,
+                        stage="error",
+                        error=str(exc),
+                        message=f"Error al importar el servidor: {exc}",
+                    )
+        await asyncio.to_thread(_run_scoped)
+
+    asyncio.create_task(_bg_worker())
+    return {"status": "started", "job_id": job_id}
 
 
 @router.delete("/api/server/import/chunk", dependencies=[Depends(get_current_user)])
