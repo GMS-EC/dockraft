@@ -178,32 +178,49 @@ def test_env_session_timeout_overrides_legacy_and_supports_zero(tmp_path, monkey
 
         # 3. Active WebSocket stays authenticated when /api/auth/refresh rotates the token,
         # while old token HTTP replay is rejected and /api/auth/logout disconnects WS.
+        from app.core.database import db
+        created_default = False
+        if not db.get_instance("default"):
+            admin_u = db.ensure_admin_user(settings.admin_user, settings.admin_password)
+            db.create_instance(
+                instance_id="default",
+                name="WS Timeout Test",
+                owner_id=admin_u["id"],
+                data_dir=str(settings._default_data_dir),
+                backups_dir=str(settings._default_backups_dir),
+                mc_port=25565,
+            )
+            created_default = True
         settings.runtime_config["session_timeout_minutes"] = 60
         t_initial = create_session_token()
-        with patch("app.main.process_manager.get_stats", return_value={"status": "OFFLINE", "is_installed": False}), \
-             patch("app.main.process_manager.get_status", return_value="OFFLINE"):
-            client.cookies.set("dockraft_token", t_initial)
-            with client.websocket_connect("/ws/console") as ws:
-                assert ws.receive_json()["type"] == "init"
-                assert ws.receive_json()["type"] == "stats"
-
-                # Rotate via /api/auth/refresh
+        try:
+            with patch("app.main.process_manager.get_stats", return_value={"status": "OFFLINE", "is_installed": False}), \
+                 patch("app.main.process_manager.get_status", return_value="OFFLINE"):
                 client.cookies.set("dockraft_token", t_initial)
-                r_ref = client.post("/api/auth/refresh")
-                assert r_ref.status_code == 200
-                t_rotated = r_ref.json()["token"]
-                assert verify_session_token(t_initial) is False
-                assert resolve_active_ws_token(t_initial) == t_rotated
+                with client.websocket_connect("/ws/console") as ws:
+                    assert ws.receive_json()["type"] == "init"
+                    assert ws.receive_json()["type"] == "stats"
 
-                # Existing live WS continues working seamlessly
-                ws.send_json({"type": "ping"})
-                assert ws.receive_json()["type"] == "pong"
+                    # Rotate via /api/auth/refresh
+                    client.cookies.set("dockraft_token", t_initial)
+                    r_ref = client.post("/api/auth/refresh")
+                    assert r_ref.status_code == 200
+                    t_rotated = r_ref.json()["token"]
+                    assert verify_session_token(t_initial) is False
+                    assert resolve_active_ws_token(t_initial) == t_rotated
 
-                # Explicit logout kills the entire chain immediately
-                client.cookies.set("dockraft_token", t_rotated)
-                r_out = client.post("/api/auth/logout")
-                assert r_out.status_code == 200
-                assert resolve_active_ws_token(t_initial) is None
+                    # Existing live WS continues working seamlessly
+                    ws.send_json({"type": "ping"})
+                    assert ws.receive_json()["type"] == "pong"
+
+                    # Explicit logout kills the entire chain immediately
+                    client.cookies.set("dockraft_token", t_rotated)
+                    r_out = client.post("/api/auth/logout")
+                    assert r_out.status_code == 200
+                    assert resolve_active_ws_token(t_initial) is None
+        finally:
+            if created_default and db.get_instance("default"):
+                db.delete_instance("default")
     finally:
         settings.runtime_config = orig_cfg
         settings.session_timeout_minutes = orig_env_val
