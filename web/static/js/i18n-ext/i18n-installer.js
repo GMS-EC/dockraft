@@ -306,7 +306,8 @@
     t_install_mods_btn_install_one: 'Instalar',
     t_install_mods_load_error: 'No se pudo cargar la lista de mods.',
     t_install_edition_bedrock_banner: 'Instancia configurada para Minecraft Bedrock (puerto UDP :{0}).',
-    t_install_edition_geyser_banner: 'Modo Geyser / Crossplay activo — Instala un motor Java (ej. Paper, Purpur o Velocity) en TCP :{0} y configura el plugin Geyser en el puerto UDP :{1}.'
+    t_install_edition_geyser_banner: 'Modo Geyser / Crossplay activo — Instala un motor Java (ej. Paper, Purpur o Velocity) en TCP :{0} y configura el plugin Geyser en el puerto UDP :{1}.',
+    t_install_admin_plan_hint: 'Configurados en el servidor'
   }, {
     // Locked banner
     t_install_banner_locked_title: 'Server Currently Installed',
@@ -612,6 +613,7 @@
     t_install_mods_btn_install_one: 'Install',
     t_install_mods_load_error: 'Could not load installed mods list.',
     t_install_edition_bedrock_banner: 'Instance configured for Minecraft Bedrock (UDP port :{0}).',
-    t_install_edition_geyser_banner: 'Geyser / Crossplay mode active — Install a Java engine (e.g. Paper, Purpur, or Velocity) on TCP :{0} and point the Geyser plugin to UDP port :{1}.'
+    t_install_edition_geyser_banner: 'Geyser / Crossplay mode active — Install a Java engine (e.g. Paper, Purpur, or Velocity) on TCP :{0} and point the Geyser plugin to UDP port :{1}.',
+    t_install_admin_plan_hint: 'Configured on server'
   });
 })();
