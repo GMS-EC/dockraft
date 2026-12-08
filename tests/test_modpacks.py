@@ -1221,19 +1221,37 @@ side="CLIENT"
 
 def test_console_websocket_ping_and_live_world_protection_and_diagnostics(tmp_path, client):
     from fastapi import HTTPException
+    from app.core.database import db
     from app.core.file_manager import FileManager
     from app.core.diagnostic_manager import DiagnosticManager
 
-    # 1. /ws/console responds to client heartbeat {type: "ping"} -> {type: "pong"}
-    with patch("app.main.process_manager.get_stats", return_value={"status": "OFFLINE", "is_installed": False}), \
-         patch("app.main.process_manager.get_status", return_value="OFFLINE"):
-        with client.websocket_connect("/ws/console") as ws:
-            init_msg = ws.receive_json()
-            assert init_msg["type"] == "init"
-            _stats_msg = ws.receive_json()
-            ws.send_json({"type": "ping"})
-            pong_msg = ws.receive_json()
-            assert pong_msg["type"] == "pong"
+    created_default = False
+    if not db.get_instance("default"):
+        admin_u = db.ensure_admin_user(settings.admin_user, settings.admin_password)
+        db.create_instance(
+            instance_id="default",
+            name="WS Test",
+            owner_id=admin_u["id"],
+            data_dir=str(settings._default_data_dir),
+            backups_dir=str(settings._default_backups_dir),
+            mc_port=25565,
+        )
+        created_default = True
+
+    try:
+        # 1. /ws/console responds to client heartbeat {type: "ping"} -> {type: "pong"}
+        with patch("app.main.process_manager.get_stats", return_value={"status": "OFFLINE", "is_installed": False}), \
+             patch("app.main.process_manager.get_status", return_value="OFFLINE"):
+            with client.websocket_connect("/ws/console") as ws:
+                init_msg = ws.receive_json()
+                assert init_msg["type"] == "init"
+                _stats_msg = ws.receive_json()
+                ws.send_json({"type": "ping"})
+                pong_msg = ws.receive_json()
+                assert pong_msg["type"] == "pong"
+    finally:
+        if created_default and db.get_instance("default"):
+            db.delete_instance("default")
 
     # 2. console.js handles background tab freeze & visibilitychange resume silently
     console_js = (tmp_path.parent.parent if False else __import__("pathlib").Path("web/static/js/console.js")).read_text(encoding="utf-8")

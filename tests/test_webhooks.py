@@ -12,67 +12,86 @@ client = TestClient(app)
 client.cookies.set("dockraft_session", create_session_token())
 
 def test_webhook_config_load_and_save():
-    # Load config via API
-    res = client.get("/api/webhooks/config")
-    assert res.status_code == 200
-    cfg = res.json()
-    assert "discord" in cfg
-    assert "telegram" in cfg
-    assert "email" in cfg
-    assert "events" in cfg
+    from app.core.database import db
 
-    # Save new config
-    payload = {
-        "discord": {
-            "enabled": True,
-            "webhook_url": "https://discord.com/api/webhooks/123/fake-token"
-        },
-        "telegram": {
-            "enabled": True,
-            "bot_token": "123456:fake_token",
-            "chat_id": "-100123456789"
-        },
-        "email": {
-            "enabled": True,
-            "smtp_host": "smtp.example.com",
-            "smtp_port": 587,
-            "smtp_user": "alert@example.com",
-            "smtp_password": "secret_password",
-            "smtp_use_tls": True,
-            "from_email": "alerts@example.com",
-            "to_emails": "admin@example.com"
-        },
-        "events": {
-            "server_start": True,
-            "server_stop": True,
-            "server_crash": True,
-            "backup_created": True,
-            "task_executed": True,
-            "player_join": False,
-            "player_leave": False
+    created_default = False
+    if not db.get_instance("default"):
+        admin_u = db.ensure_admin_user(settings.admin_user, settings.admin_password)
+        db.create_instance(
+            instance_id="default",
+            name="Webhook Test",
+            owner_id=admin_u["id"],
+            data_dir=str(settings._default_data_dir),
+            backups_dir=str(settings._default_backups_dir),
+            mc_port=25565,
+        )
+        created_default = True
+
+    try:
+        # Load config via API
+        res = client.get("/api/webhooks/config")
+        assert res.status_code == 200
+        cfg = res.json()
+        assert "discord" in cfg
+        assert "telegram" in cfg
+        assert "email" in cfg
+        assert "events" in cfg
+
+        # Save new config
+        payload = {
+            "discord": {
+                "enabled": True,
+                "webhook_url": "https://discord.com/api/webhooks/123/fake-token"
+            },
+            "telegram": {
+                "enabled": True,
+                "bot_token": "123456:fake_token",
+                "chat_id": "-100123456789"
+            },
+            "email": {
+                "enabled": True,
+                "smtp_host": "smtp.example.com",
+                "smtp_port": 587,
+                "smtp_user": "alert@example.com",
+                "smtp_password": "secret_password",
+                "smtp_use_tls": True,
+                "from_email": "alerts@example.com",
+                "to_emails": "admin@example.com"
+            },
+            "events": {
+                "server_start": True,
+                "server_stop": True,
+                "server_crash": True,
+                "backup_created": True,
+                "task_executed": True,
+                "player_join": False,
+                "player_leave": False
+            }
         }
-    }
-    res_save = client.post("/api/webhooks/config", json=payload)
-    assert res_save.status_code == 200
-    saved = res_save.json()["config"]
-    assert saved["discord"]["enabled"] is True
-    assert saved["discord"]["webhook_url"] == "https://discord.com/api/webhooks/123/fake-token"
-    assert saved["telegram"]["enabled"] is False
-    assert saved["email"]["enabled"] is False
-    assert saved["events"]["server_start"] is True
+        res_save = client.post("/api/webhooks/config", json=payload)
+        assert res_save.status_code == 200
+        saved = res_save.json()["config"]
+        assert saved["discord"]["enabled"] is True
+        assert saved["discord"]["webhook_url"] == "https://discord.com/api/webhooks/123/fake-token"
+        assert saved["telegram"]["enabled"] is False
+        assert saved["email"]["enabled"] is False
+        assert saved["events"]["server_start"] is True
 
-    # SSRF / non-Discord webhook URLs must be rejected
-    for bad_url in (
-        "http://127.0.0.1:8000/api/health",
-        "https://evil.example.com/api/webhooks/123/abc",
-        "https://discord.com/api/other",
-    ):
-        r_bad = client.post("/api/webhooks/config", json={"discord": {"enabled": True, "webhook_url": bad_url}})
-        assert r_bad.status_code == 400
+        # SSRF / non-Discord webhook URLs must be rejected
+        for bad_url in (
+            "http://127.0.0.1:8000/api/health",
+            "https://evil.example.com/api/webhooks/123/abc",
+            "https://discord.com/api/other",
+        ):
+            r_bad = client.post("/api/webhooks/config", json={"discord": {"enabled": True, "webhook_url": bad_url}})
+            assert r_bad.status_code == 400
 
-    # Per-server telegram/email test endpoints are disabled
-    assert client.post("/api/webhooks/test/telegram").status_code == 400
-    assert client.post("/api/webhooks/test/email").status_code == 400
+        # Per-server telegram/email test endpoints are disabled
+        assert client.post("/api/webhooks/test/telegram").status_code == 400
+        assert client.post("/api/webhooks/test/email").status_code == 400
+    finally:
+        if created_default and db.get_instance("default"):
+            db.delete_instance("default")
 
 @pytest.mark.asyncio
 async def test_webhook_discord_dispatch_mock():
