@@ -1617,7 +1617,7 @@ const Installer = {
       return;
     }
     const f = fileInput.files[0];
-    const chunks = Math.max(1, Math.ceil(f.size / (8 * 1024 * 1024)));
+    const chunks = Math.max(1, Math.ceil(f.size / (4 * 1024 * 1024)));
     if (nameEl) nameEl.textContent = f.name;
     if (sizeEl) {
       sizeEl.textContent = chunks > 1
@@ -1693,6 +1693,7 @@ const Installer = {
 
     if (progBox) progBox.style.display = 'block';
     let consecutiveErrors = 0;
+    let mismatchCount = 0;
 
     while (true) {
       await new Promise(r => setTimeout(r, 850));
@@ -1710,7 +1711,15 @@ const Installer = {
         continue;
       }
 
-      if (jobId && st.job_id && st.job_id !== jobId) continue;
+      if (jobId && st.job_id && st.job_id !== jobId) {
+        mismatchCount++;
+        if (mismatchCount < 5) continue;
+        if (!st.is_running) {
+          throw new Error(st.error || I18n.t('t_install_err_import_failed'));
+        }
+      } else {
+        mismatchCount = 0;
+      }
 
       if (st.stage === 'completed') {
         if (progBar) progBar.style.width = '100%';
@@ -1813,7 +1822,7 @@ const Installer = {
     const progSpeed = document.getElementById('import-progress-speed');
     const acceptEula = document.getElementById('import-accept-eula')?.checked ?? true;
 
-    const chunkSize = 8 * 1024 * 1024; // 8 MB chunks
+    const chunkSize = 4 * 1024 * 1024; // 4 MB chunks (smooth progress & proxy-safe)
     const totalSize = file.size;
     const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
     const uploadId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -1863,55 +1872,68 @@ const Installer = {
       }
     };
 
-    const sendImportChunk = (chunkIndex, start, end) => new Promise((resolve, reject) => {
-      if (this._importState.cancelled) return reject(new Error('__CANCELLED__'));
-      const blob = file.slice(start, end);
-      const chunkLen = end - start;
-      const formData = new FormData();
-      formData.append('upload_id', uploadId);
-      formData.append('filename', file.name);
-      formData.append('chunk_index', String(chunkIndex));
-      formData.append('total_chunks', String(totalChunks));
-      formData.append('total_size', String(totalSize));
-      formData.append('file', blob, file.name);
+    const sendImportChunk = async (chunkIndex, start, end) => {
+      if (typeof App !== 'undefined' && App._refreshPromise) {
+        try { await App._refreshPromise; } catch (_) {}
+      }
+      return new Promise((resolve, reject) => {
+        if (this._importState.cancelled) return reject(new Error('__CANCELLED__'));
+        const blob = file.slice(start, end);
+        const chunkLen = end - start;
+        const formData = new FormData();
+        formData.append('upload_id', uploadId);
+        formData.append('filename', file.name);
+        formData.append('chunk_index', String(chunkIndex));
+        formData.append('total_chunks', String(totalChunks));
+        formData.append('total_size', String(totalSize));
+        formData.append('chunk_offset', String(start));
+        formData.append('file', blob, file.name);
 
-      const xhr = new XMLHttpRequest();
-      this._importState.xhr = xhr;
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const uploaded = Math.min(totalSize, start + Math.min(chunkLen, e.loaded));
-          updateProgressUI(uploaded, chunkIndex);
-        }
-      };
-      xhr.onload = () => {
-        this._importState.xhr = null;
-        if (xhr.status >= 200 && xhr.status < 300) {
-          updateProgressUI(end, chunkIndex);
-          resolve(true);
-        } else {
-          let detail = I18n.t('t_install_err_import_failed');
-          try {
-            const parsed = JSON.parse(xhr.responseText);
-            if (parsed && parsed.detail) detail = parsed.detail;
-          } catch (_) {}
-          const err = new Error(detail);
-          err.httpStatus = xhr.status;
+        const xhr = new XMLHttpRequest();
+        this._importState.xhr = xhr;
+        xhr.timeout = 90000;
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const uploaded = Math.min(totalSize, start + Math.min(chunkLen, e.loaded));
+            updateProgressUI(uploaded, chunkIndex);
+          }
+        };
+        xhr.onload = () => {
+          this._importState.xhr = null;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            updateProgressUI(end, chunkIndex);
+            resolve(true);
+          } else {
+            let detail = `${I18n.t('t_install_err_import_failed')} (HTTP ${xhr.status})`;
+            try {
+              const parsed = JSON.parse(xhr.responseText);
+              if (parsed && parsed.detail) detail = parsed.detail;
+            } catch (_) {}
+            const err = new Error(detail);
+            err.httpStatus = xhr.status;
+            reject(err);
+          }
+        };
+        xhr.onerror = () => {
+          this._importState.xhr = null;
+          const err = new Error(I18n.t('t_install_err_import_failed'));
+          err.transient = true;
           reject(err);
-        }
-      };
-      xhr.onerror = () => {
-        this._importState.xhr = null;
-        const err = new Error(I18n.t('t_install_err_import_failed'));
-        err.transient = true;
-        reject(err);
-      };
-      xhr.onabort = () => {
-        this._importState.xhr = null;
-        reject(new Error('__CANCELLED__'));
-      };
-      xhr.open('POST', '/api/server/import/chunk', true);
-      xhr.send(formData);
-    });
+        };
+        xhr.ontimeout = () => {
+          this._importState.xhr = null;
+          const err = new Error('Tiempo de espera agotado enviando bloque, reintentando...');
+          err.transient = true;
+          reject(err);
+        };
+        xhr.onabort = () => {
+          this._importState.xhr = null;
+          reject(new Error('__CANCELLED__'));
+        };
+        xhr.open('POST', '/api/server/import/chunk', true);
+        xhr.send(formData);
+      });
+    };
 
     try {
       for (let i = 0; i < totalChunks; i++) {
@@ -1925,10 +1947,16 @@ const Installer = {
             break;
           } catch (err) {
             if (err.message === '__CANCELLED__' || this._importState.cancelled) throw err;
-            const retryable = err.transient || (err.httpStatus >= 500 && err.httpStatus < 600);
-            if (retryable && attempt < 2) {
+            if (err.httpStatus === 401 && attempt === 0 && typeof App !== 'undefined' && App.refreshSession) {
               attempt++;
-              await new Promise(r => setTimeout(r, 800 * attempt));
+              try { await App.refreshSession(); } catch (_) {}
+              continue;
+            }
+            const retryable = err.transient || (err.httpStatus >= 500 && err.httpStatus < 600) || err.httpStatus === 429;
+            if (retryable && attempt < 4) {
+              attempt++;
+              if (progSpeed) progSpeed.textContent = `Reintentando bloque ${i + 1} (${attempt}/4)...`;
+              await new Promise(r => setTimeout(r, 1000 * attempt));
               continue;
             }
             throw err;

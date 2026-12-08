@@ -2,6 +2,7 @@ import os
 import sys
 import re
 import time
+import logging
 import shutil
 import zipfile
 import asyncio
@@ -28,6 +29,7 @@ from app.core.server_properties import (
 )
 
 router = APIRouter(tags=["server"])
+logger = logging.getLogger("dockraft.server")
 
 
 class CommandRequest(BaseModel):
@@ -629,7 +631,7 @@ def _finalize_server_import_sync(
                 temp_zip,
                 settings.data_dir,
                 lambda member: Path(member.filename).parts[0].lower() in PROTECTED_INTERNAL_FILES if Path(member.filename).parts else False,
-                100000,
+                500000,
                 max_extract_bytes,
                 500.0,
                 progress_callback=_on_extract_progress,
@@ -763,9 +765,10 @@ async def import_server_chunk(
     chunk_index: int = Form(...),
     total_chunks: int = Form(...),
     total_size: int = Form(0),
+    chunk_offset: Optional[int] = Form(None),
     file: UploadFile = File(...),
 ):
-    """Receives an 8 MB chunk of a server import .zip archive directly into data_dir."""
+    """Receives a chunk of a server import .zip archive directly into data_dir."""
     if process_manager.get_status() != "OFFLINE":
         await file.close()
         raise HTTPException(status_code=400, detail="Por favor detén el servidor antes de importar")
@@ -778,18 +781,32 @@ async def import_server_chunk(
         await file.close()
         raise HTTPException(status_code=400, detail="Índice de fragmento inválido")
 
+    inst_id = get_current_instance_id()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     part_file = settings.data_dir / f".dockraft_import_{clean_id}.part"
-    if chunk_index == 0 and total_size > 0:
-        await asyncio.to_thread(file_manager._check_disk_quota, extra_bytes=total_size)
+    if chunk_index == 0:
+        logger.info("[Import:%s] Starting chunked upload %s (%s, %d chunks, %d bytes)", inst_id, clean_id, filename, total_chunks, total_size)
+        if total_size > 0:
+            await asyncio.to_thread(file_manager._check_disk_quota, extra_bytes=total_size)
     if chunk_index > 0 and not part_file.exists():
         await file.close()
         raise HTTPException(status_code=409, detail="La importación temporal no existe o fue cancelada; vuelve a intentarlo.")
 
-    mode = "wb" if chunk_index == 0 else "ab"
     received = 0
     try:
-        with open(part_file, mode) as out_f:
+        if chunk_index == 0:
+            out_mode = "wb"
+            seek_pos = None
+        elif chunk_offset is not None and chunk_offset >= 0:
+            out_mode = "r+b"
+            seek_pos = int(chunk_offset)
+        else:
+            out_mode = "ab"
+            seek_pos = None
+
+        with open(part_file, out_mode) as out_f:
+            if seek_pos is not None:
+                out_f.seek(seek_pos)
             while True:
                 data = await file.read(256 * 1024)
                 if not data:
@@ -798,7 +815,8 @@ async def import_server_chunk(
                 out_f.write(data)
         return {"status": "chunk_ok", "chunk_index": chunk_index, "received": received}
     except Exception as e:
-        if part_file.exists():
+        logger.exception("[Import:%s] Failed saving chunk %d/%d for %s", inst_id, chunk_index + 1, total_chunks, clean_id)
+        if chunk_index == 0 and part_file.exists():
             part_file.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Error guardando fragmento de importación: {e}")
     finally:
@@ -831,10 +849,12 @@ async def import_server_finalize(req: ImportFinalizeRequest):
         return await _finalize_server_import(part_file, accept_eula=req.accept_eula)
 
     cur_job = _get_import_job_state(inst_id)
-    if cur_job.get("is_running"):
+    stale_running = cur_job.get("is_running") and (time.time() - float(cur_job.get("updated_at") or 0)) > 1800
+    if cur_job.get("is_running") and not stale_running:
         raise HTTPException(status_code=409, detail="Ya hay una importación en curso para este servidor.")
 
     job_id = clean_id
+    logger.info("[Import:%s] Starting background finalize job %s (%s, %d bytes)", inst_id, job_id, part_file.name, part_file.stat().st_size)
     _set_import_job_state(
         inst_id,
         is_running=True,
@@ -851,36 +871,38 @@ async def import_server_finalize(req: ImportFinalizeRequest):
         server_file=None,
     )
 
-    async def _bg_worker() -> None:
-        def _run_scoped() -> None:
-            with instance_scope(inst_id):
-                try:
-                    _finalize_server_import_sync(
-                        part_file,
-                        accept_eula=req.accept_eula,
-                        progress_cb=lambda data: _set_import_job_state(inst_id, job_id=job_id, **data),
-                    )
-                except HTTPException as he:
-                    _set_import_job_state(
-                        inst_id,
-                        is_running=False,
-                        job_id=job_id,
-                        stage="error",
-                        error=str(he.detail),
-                        message=str(he.detail),
-                    )
-                except Exception as exc:
-                    _set_import_job_state(
-                        inst_id,
-                        is_running=False,
-                        job_id=job_id,
-                        stage="error",
-                        error=str(exc),
-                        message=f"Error al importar el servidor: {exc}",
-                    )
-        await asyncio.to_thread(_run_scoped)
+    def _run_scoped() -> None:
+        with instance_scope(inst_id):
+            try:
+                res = _finalize_server_import_sync(
+                    part_file,
+                    accept_eula=req.accept_eula,
+                    progress_cb=lambda data: _set_import_job_state(inst_id, job_id=job_id, **data),
+                )
+                logger.info("[Import:%s] Completed job %s: %s", inst_id, job_id, res.get("message"))
+            except HTTPException as he:
+                logger.warning("[Import:%s] Job %s failed (HTTP %s): %s", inst_id, job_id, he.status_code, he.detail)
+                _set_import_job_state(
+                    inst_id,
+                    is_running=False,
+                    job_id=job_id,
+                    stage="error",
+                    error=str(he.detail),
+                    message=str(he.detail),
+                )
+            except Exception as exc:
+                logger.exception("[Import:%s] Job %s crashed unexpectedly", inst_id, job_id)
+                _set_import_job_state(
+                    inst_id,
+                    is_running=False,
+                    job_id=job_id,
+                    stage="error",
+                    error=str(exc),
+                    message=f"Error al importar el servidor: {exc}",
+                )
 
-    asyncio.create_task(_bg_worker())
+    t = threading.Thread(target=_run_scoped, name=f"dockraft-import-{inst_id}", daemon=True)
+    t.start()
     return {"status": "started", "job_id": job_id}
 
 

@@ -358,16 +358,18 @@ def test_chunked_server_import_with_wrapper_folder(tmp_path, monkeypatch):
 
     r1 = client.post(
         "/api/server/import/chunk",
-        data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "0", "total_chunks": "2", "total_size": str(len(zip_bytes))},
+        data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "0", "total_chunks": "2", "total_size": str(len(zip_bytes)), "chunk_offset": "0"},
         files={"file": ("cobbleverse.zip", zip_bytes[:mid], "application/zip")},
     )
     assert r1.status_code == 200
-    r2 = client.post(
-        "/api/server/import/chunk",
-        data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "1", "total_chunks": "2", "total_size": str(len(zip_bytes))},
-        files={"file": ("cobbleverse.zip", zip_bytes[mid:], "application/zip")},
-    )
-    assert r2.status_code == 200
+    # Send chunk 1 twice with the same chunk_offset to verify idempotent retry does not corrupt the zip
+    for _ in range(2):
+        r2 = client.post(
+            "/api/server/import/chunk",
+            data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "1", "total_chunks": "2", "total_size": str(len(zip_bytes)), "chunk_offset": str(mid)},
+            files={"file": ("cobbleverse.zip", zip_bytes[mid:], "application/zip")},
+        )
+        assert r2.status_code == 200
 
     fin = client.post("/api/server/import/finalize", json={"upload_id": upload_id, "accept_eula": True, "background": True})
     assert fin.status_code == 200

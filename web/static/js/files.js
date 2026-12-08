@@ -1411,7 +1411,7 @@ const Files = {
     }
   },
 
-  UPLOAD_CHUNK_SIZE: 8 * 1024 * 1024, // 8 MB chunks (works smoothly through Cloudflare/Nginx proxies)
+  UPLOAD_CHUNK_SIZE: 4 * 1024 * 1024, // 4 MB chunks (smooth progress & proxy-safe)
 
   startUploadItem(item) {
     item.status = 'uploading';
@@ -1511,74 +1511,88 @@ const Files = {
     this.updateUploadItemUI(item);
     this.updateUploadManagerUI();
 
-    const sendSingleChunk = (chunkIndex, start, end) => new Promise((resolve, reject) => {
-      if (item.cancelled) return reject(new Error('__ABORTED__'));
-      const blob = item.file.slice(start, end);
-      const chunkLen = end - start;
-      const formData = new FormData();
-      formData.append('path', item.targetDir || '');
-      formData.append('upload_id', uploadId);
-      formData.append('filename', item.file.name);
-      formData.append('chunk_index', String(chunkIndex));
-      formData.append('total_chunks', String(totalChunks));
-      formData.append('total_size', String(totalSize));
-      formData.append('file', blob, item.file.name);
+    const sendSingleChunk = async (chunkIndex, start, end) => {
+      if (typeof App !== 'undefined' && App._refreshPromise) {
+        try { await App._refreshPromise; } catch (_) {}
+      }
+      return new Promise((resolve, reject) => {
+        if (item.cancelled) return reject(new Error('__ABORTED__'));
+        const blob = item.file.slice(start, end);
+        const chunkLen = end - start;
+        const formData = new FormData();
+        formData.append('path', item.targetDir || '');
+        formData.append('upload_id', uploadId);
+        formData.append('filename', item.file.name);
+        formData.append('chunk_index', String(chunkIndex));
+        formData.append('total_chunks', String(totalChunks));
+        formData.append('total_size', String(totalSize));
+        formData.append('chunk_offset', String(start));
+        formData.append('file', blob, item.file.name);
 
-      const xhr = new XMLHttpRequest();
-      item.xhr = xhr;
+        const xhr = new XMLHttpRequest();
+        item.xhr = xhr;
+        xhr.timeout = 90000;
 
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const overall = Math.min(totalSize, start + Math.min(chunkLen, e.loaded));
-          item.loaded = overall;
-          item.percent = Math.min(99, Math.round((overall / totalSize) * 100));
-          const now = Date.now();
-          const timeDiff = (now - item.lastTime) / 1000;
-          if (timeDiff >= 0.4) {
-            item.speed = Math.max(0, (overall - item.lastLoaded) / timeDiff);
-            item.lastLoaded = overall;
-            item.lastTime = now;
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const overall = Math.min(totalSize, start + Math.min(chunkLen, e.loaded));
+            item.loaded = overall;
+            item.percent = Math.min(99, Math.round((overall / totalSize) * 100));
+            const now = Date.now();
+            const timeDiff = (now - item.lastTime) / 1000;
+            if (timeDiff >= 0.4) {
+              item.speed = Math.max(0, (overall - item.lastLoaded) / timeDiff);
+              item.lastLoaded = overall;
+              item.lastTime = now;
+            }
+            this.updateUploadItemUI(item);
+            this.updateUploadManagerGlobalBar();
           }
-          this.updateUploadItemUI(item);
-          this.updateUploadManagerGlobalBar();
-        }
-      };
+        };
 
-      xhr.onload = () => {
-        item.xhr = null;
-        if (xhr.status >= 200 && xhr.status < 300) {
-          item.loaded = end;
-          item.percent = Math.min(99, Math.round((end / totalSize) * 100));
-          this.updateUploadItemUI(item);
-          this.updateUploadManagerGlobalBar();
-          resolve(true);
-        } else {
-          let detail = this.tr('t_file_err_upload', 'Error al subir archivo');
-          try {
-            const data = JSON.parse(xhr.responseText);
-            if (data && data.detail) detail = data.detail;
-          } catch (_) {}
-          const err = new Error(detail);
-          err.httpStatus = xhr.status;
+        xhr.onload = () => {
+          item.xhr = null;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            item.loaded = end;
+            item.percent = Math.min(99, Math.round((end / totalSize) * 100));
+            this.updateUploadItemUI(item);
+            this.updateUploadManagerGlobalBar();
+            resolve(true);
+          } else {
+            let detail = `${this.tr('t_file_err_upload', 'Error al subir archivo')} (HTTP ${xhr.status})`;
+            try {
+              const data = JSON.parse(xhr.responseText);
+              if (data && data.detail) detail = data.detail;
+            } catch (_) {}
+            const err = new Error(detail);
+            err.httpStatus = xhr.status;
+            reject(err);
+          }
+        };
+
+        xhr.onerror = () => {
+          item.xhr = null;
+          const err = new Error(this.tr('t_file_err_upload', 'Error de red al subir'));
+          err.transient = true;
           reject(err);
-        }
-      };
+        };
 
-      xhr.onerror = () => {
-        item.xhr = null;
-        const err = new Error(this.tr('t_file_err_upload', 'Error de red al subir'));
-        err.transient = true;
-        reject(err);
-      };
+        xhr.ontimeout = () => {
+          item.xhr = null;
+          const err = new Error('Tiempo de espera agotado en bloque');
+          err.transient = true;
+          reject(err);
+        };
 
-      xhr.onabort = () => {
-        item.xhr = null;
-        reject(new Error('__ABORTED__'));
-      };
+        xhr.onabort = () => {
+          item.xhr = null;
+          reject(new Error('__ABORTED__'));
+        };
 
-      xhr.open('POST', '/api/files/upload/chunk', true);
-      xhr.send(formData);
-    });
+        xhr.open('POST', '/api/files/upload/chunk', true);
+        xhr.send(formData);
+      });
+    };
 
     try {
       for (let i = 0; i < totalChunks; i++) {
@@ -1592,10 +1606,15 @@ const Files = {
             break;
           } catch (err) {
             if (err.message === '__ABORTED__' || item.cancelled) throw err;
-            const retryable = err.transient || (err.httpStatus >= 500 && err.httpStatus < 600);
-            if (retryable && attempt < 2) {
+            if (err.httpStatus === 401 && attempt === 0 && typeof App !== 'undefined' && App.refreshSession) {
               attempt++;
-              await new Promise(r => setTimeout(r, 800 * attempt));
+              try { await App.refreshSession(); } catch (_) {}
+              continue;
+            }
+            const retryable = err.transient || (err.httpStatus >= 500 && err.httpStatus < 600) || err.httpStatus === 429;
+            if (retryable && attempt < 4) {
+              attempt++;
+              await new Promise(r => setTimeout(r, 1000 * attempt));
               continue;
             }
             throw err;

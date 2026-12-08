@@ -74,8 +74,8 @@
     // --- Import Existing Server modal ---
     t_modal_import_title: 'Importar Servidor Existente (.zip)',
     t_modal_import_desc_a: 'Sube un archivo comprimido ',
-    t_modal_import_desc_b: ' con tu servidor (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla, Velocity o Bedrock). Dockraft sube archivos grandes por fragmentos de 8 MB, detecta el motor automáticamente y conserva el puerto y los recursos asignados a esta instancia.',
-    t_modal_import_chip_chunked: 'Subida fragmentada (8 MB · apto para GB)',
+    t_modal_import_desc_b: ' con tu servidor (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla, Velocity o Bedrock). Dockraft sube archivos grandes por fragmentos de 4 MB, detecta el motor automáticamente y conserva los recursos asignados a esta instancia.',
+    t_modal_import_chip_chunked: 'Subida fragmentada (4 MB · apto para GB)',
     t_modal_import_chip_auto: 'Detección de motor y subcarpeta automática',
     t_modal_import_file_label: 'Archivo del Servidor (.zip)',
     t_modal_import_eula_label: 'Aceptar EULA Automáticamente',
@@ -260,8 +260,8 @@
     // --- Import Existing Server modal ---
     t_modal_import_title: 'Import Existing Server (.zip)',
     t_modal_import_desc_a: 'Upload a compressed ',
-    t_modal_import_desc_b: ' with your server (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla, Velocity, or Bedrock). Dockraft uploads large files in 8 MB chunks, auto-detects the engine, and keeps this instance\'s assigned port and resources.',
-    t_modal_import_chip_chunked: 'Chunked upload (8 MB · multi-GB safe)',
+    t_modal_import_desc_b: ' with your server (Paper, Purpur, Fabric, NeoForge, Forge, Quilt, Vanilla, Velocity, or Bedrock). Dockraft uploads large files in 4 MB chunks, auto-detects the engine, and keeps this instance\'s assigned resources.',
+    t_modal_import_chip_chunked: 'Chunked upload (4 MB · multi-GB safe)',
     t_modal_import_chip_auto: 'Auto engine & subfolder detection',
     t_modal_import_file_label: 'Server File (.zip)',
     t_modal_import_eula_label: 'Accept EULA Automatically',
