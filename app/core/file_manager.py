@@ -49,9 +49,11 @@ class FileManager:
 
         total_used = 0
         try:
-            for root, _, files in os.walk(self.base_dir):
+            for root, _, files in os.walk(self.base_dir, followlinks=False):
                 for f in files:
                     fp = os.path.join(root, f)
+                    if os.path.islink(fp):
+                        continue
                     try:
                         total_used += os.path.getsize(fp)
                     except (OSError, FileNotFoundError):

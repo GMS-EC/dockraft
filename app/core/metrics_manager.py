@@ -74,7 +74,9 @@ class MetricsManager:
         while self._is_running:
             try:
                 with instance_scope(self.instance_id):
-                    self.record_sample()
+                    sample = self.record_sample()
+                    if sample.get("status") in ("RUNNING", "ONLINE", "STARTING"):
+                        await process_manager.enforce_runtime_quotas(sample)
             except Exception as e:
                 logger.debug(f"[Dockraft Metrics] Error muestreando telemetria: {e}")
             await asyncio.sleep(10)

@@ -2057,3 +2057,62 @@ textarea.form-input:focus {
   background: rgba(34, 197, 94, 0.1);
   border: 1px solid rgba(34, 197, 94, 0.4);
 }
+.banner-resource-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.banner-resource-alerts:empty {
+  display: none;
+}
+.banner-resource-alert {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--status-starting);
+  border-radius: var(--radius-md);
+}
+.banner-resource-alert.severity-danger {
+  border-left-color: var(--status-danger);
+}
+.banner-resource-alert.severity-warning {
+  border-left-color: var(--status-starting);
+}
+.banner-resource-alert-body {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.banner-resource-alert-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--text-main);
+}
+.banner-resource-alert-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-starting);
+  flex-shrink: 0;
+}
+.banner-resource-alert.severity-danger .banner-resource-alert-dot {
+  background: var(--status-danger);
+}
+.banner-resource-alert-time {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+}
+.banner-resource-alert-msg {
+  margin-top: 4px;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}

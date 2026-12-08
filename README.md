@@ -82,8 +82,9 @@ Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodac
   - **Administrador (Telegram)**: Alertas operativas con severidad (`🔴`, `🟡`, `🟢`, `ℹ️`) para caídas, fallas de respaldos/tareas, creación de servidores, suspensiones, renovaciones y vencimientos, más registro visible de envíos recientes.
 - 📟 **Consola en Vivo, Tareas Cron, Respaldos Selectivos y Gestor de Archivos**:
   - Transmisión en tiempo real por WebSocket, editor de archivos integrado, descompresión `.zip` y **descarga de carpetas completas en `.zip`** (disponible incluso si un servidor está suspendido para que el cliente rescate sus mundos).
-- 🔒 **Seguridad**:
+- 🔒 **Seguridad y Resource Guard por Instancia**:
   - Contraseñas con `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` revocables, bloqueo temporal tras 5 intentos fallidos de login y **cifrado en reposo (`enc1$`)** para credenciales SMTP y Bot Token de Telegram en SQLite.
+  - **Límites activos en ejecución**: afinidad real de CPU (`cpu_affinity` repartida por instancia), límite de memoria off-heap Java (`-XX:MaxDirectMemorySize`), watchdog RSS en vivo para Bedrock/Java y vigilante de cuota de disco (pre-arranque y en vivo) con alerta por Telegram y apagado automático si excede el tope.
 
 ---
 
@@ -307,8 +308,9 @@ Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl
   - **Admin (Telegram)**: Severity-tagged operational alerts (`🔴`, `🟡`, `🟢`, `ℹ️`) for crashes, task/backup failures, server creation, manual suspend/resume, renewals, and expirations, plus a recent delivery log.
 - 📟 **Live Console, Cron Tasks, Selective Backups & File Manager**:
   - WebSocket console, built-in file editor, `.zip` extraction, and **on-the-fly folder `.zip` downloads** (accessible even when a server is suspended so clients can rescue worlds).
-- 🔒 **Security**:
+- 🔒 **Security & Per-Instance Resource Guard**:
   - `PBKDF2-HMAC-SHA256` password hashing, revocable `v2` HMAC tokens, login rate-limiting, and **at-rest encryption (`enc1$`)** for SMTP passwords and Telegram Bot Tokens in SQLite.
+  - **Active runtime limits**: real OS-level CPU affinity (`cpu_affinity` distributed per instance), Java off-heap cap (`-XX:MaxDirectMemorySize`), live RSS memory watchdog for Bedrock/Java, and pre-start + live disk quota enforcement with Telegram alerts and auto-shutdown on overage.
 
 ---
 

@@ -27,6 +27,7 @@
     t_install_client_plan_title: 'Recursos Asignados',
     t_install_client_version_title: 'Versión del Servidor',
     banner_instance_suspended: '⚠ Esta instancia está suspendida por el administrador. Las acciones de inicio y edición están bloqueadas.',
+    banner_alert_dismiss: 'Entendido',
     settings_quota_locked_hint: 'Asignado por el administrador',
     admin_title: 'Administración Multi-Instancia y Usuarios',
     admin_subtitle: 'Gestiona cuentas de clientes, cuotas de RAM/CPU/Disco, puertos asignados e IPs personalizadas (Playit.gg / dominio).',
@@ -329,7 +330,8 @@
     admin_tpl_warn_delete: 'Aviso eliminación 1d',
     admin_tpl_deleted: 'Eliminado',
     admin_tpl_reset_pwd: 'Restablecer clave',
-    admin_tpl_test: 'Prueba SMTP'
+    admin_tpl_test: 'Prueba SMTP',
+    disk_quota_power_locked: 'Bloqueado: cuota de disco superada. Libera espacio primero.'
   }, {
     nav_admin: 'Administration',
     nav_servers: 'Servers',
@@ -355,6 +357,7 @@
     t_install_client_plan_title: 'Allocated Resources',
     t_install_client_version_title: 'Server Version',
     banner_instance_suspended: '⚠ This instance is suspended by the administrator. Starting and editing actions are locked.',
+    banner_alert_dismiss: 'Dismiss',
     settings_quota_locked_hint: 'Managed by administrator',
     admin_title: 'Multi-Instance & User Administration',
     admin_subtitle: 'Manage client accounts, RAM/CPU/Disk quotas, assigned ports, and custom Playit.gg / domain addresses.',
@@ -657,6 +660,7 @@
     admin_tpl_warn_delete: '1-day deletion notice',
     admin_tpl_deleted: 'Deleted',
     admin_tpl_reset_pwd: 'Password reset',
-    admin_tpl_test: 'SMTP test'
+    admin_tpl_test: 'SMTP test',
+    disk_quota_power_locked: 'Locked: disk quota exceeded. Free up space first.'
   });
 })();

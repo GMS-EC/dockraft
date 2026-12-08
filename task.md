@@ -112,3 +112,19 @@ Lista de correcciones, mejoras de correos/Telegram, funcionalidades de facturaci
   - Maquetación en `<table>` compatible con Gmail/Outlook, autoescape Jinja2 y soporte de las 9 plantillas.
 - [x] **Vista previa en vivo en Administración → Notificaciones (`GET /api/admin/smtp/preview` + modal iframe `sandbox=""`)**
 - [x] **Actualizar `README.md` (ES/EN) con arquitectura Multi-Instancia Hub, guía rápida y variables actuales**
+
+---
+
+## 9. Protección y Limitación Activa de Recursos (CPU, RAM y Disco)
+
+- [x] **Afinidad de CPU y prioridad por instancia (`app/core/process_manager.py`)**
+  - Distribución determinista de núcleos (`cpu_affinity`) entre el proceso y sus hijos + `nice(5)` en POSIX para clientes.
+- [x] **Límite off-heap Java (`-XX:MaxDirectMemorySize`) y watchdog RSS en vivo para Bedrock/Java**
+  - Detención limpia tras 3 muestras sostenidas por encima del límite (`_intentional_stop=True` + alerta Telegram crítica).
+- [x] **Vigilante de cuota de disco pre-arranque y en vivo (`app/core/process_manager.py`, `app/core/metrics_manager.py`, `app/routers/server.py`)**
+  - Bloqueo al iniciar si supera el 105%, aviso al 95% (con enfriamiento de 30 min) y detención automática al 105%.
+- [x] **Pruebas unitarias en `tests/test_resource_guard.py` y documentación en `CHANGELOG.md` / `README.md`**
+- [x] **Notificaciones persistentes en panel por instancia (`instance_alerts` + botón manual `Entendido`)**
+  - Avisos de RAM/Disco visibles cada vez que el administrador del servidor entra al panel hasta que los cierre manualmente (sin molestar a los jugadores en el juego).
+- [x] **Aislamiento y exactitud de métricas internas por servidor (`process_manager.py`, `network_monitor.py`, `file_manager.py`)**
+  - Cálculo de disco por instancia en hilo separado sin perder `instance_scope` (omitiendo symlinks), detección exacta de PIDs sin colisión de prefijo (`DOCKRAFT_INSTANCE_ID` + límite de ruta), caché persistente de procesos hijos (Forge/NeoForge) con normalización de CPU % por núcleos asignados y ocultamiento de métricas globales del host a clientes.

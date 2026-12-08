@@ -424,6 +424,9 @@ const App = {
     if (typeof Logs !== 'undefined' && !Logs._initialized) Logs.init();
     if (typeof Metrics !== 'undefined' && !Metrics._initialized) Metrics.init();
     if (typeof Installer !== 'undefined' && !Installer._initialized) Installer.init();
+    if (this.viewMode === 'server') {
+      this.loadServerAlerts();
+    }
   },
 
   async checkAuth() {
@@ -1197,6 +1200,58 @@ const App = {
     } finally {
       if (btn) btn.disabled = false;
     }
+  },
+
+  async loadServerAlerts() {
+    const box = document.getElementById('banner-resource-alerts');
+    if (!box) return;
+    try {
+      const res = await fetch('/api/server/alerts');
+      if (!res.ok) return;
+      const data = await res.json();
+      this.renderServerAlerts(Array.isArray(data.alerts) ? data.alerts : []);
+    } catch (_) {}
+  },
+
+  renderServerAlerts(alerts) {
+    const box = document.getElementById('banner-resource-alerts');
+    if (!box) return;
+    const esc = (s) => String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+    const dismissLabel = (typeof I18n !== 'undefined' && I18n.t)
+      ? I18n.t('banner_alert_dismiss', 'Entendido')
+      : 'Entendido';
+    box.innerHTML = (alerts || []).map(al => {
+      const sev = al.severity === 'danger' ? 'danger' : 'warning';
+      const ts = al.created_at ? `<span class="banner-resource-alert-time">${esc(String(al.created_at).slice(0, 16).replace('T', ' '))} UTC</span>` : '';
+      return `<div class="banner-resource-alert severity-${sev}" data-alert-id="${Number(al.id)}">
+        <div class="banner-resource-alert-body">
+          <div class="banner-resource-alert-head">
+            <span class="banner-resource-alert-dot"></span>
+            <strong>${esc(al.title)}</strong>
+            ${ts}
+          </div>
+          <div class="banner-resource-alert-msg">${esc(al.message)}</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" onclick="App.dismissServerAlert(${Number(al.id)})">${esc(dismissLabel)}</button>
+      </div>`;
+    }).join('');
+  },
+
+  async dismissServerAlert(alertId) {
+    try {
+      const res = await fetch(`/api/server/alerts/${encodeURIComponent(alertId)}/dismiss`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (!res.ok) return;
+      const el = document.querySelector(`#banner-resource-alerts [data-alert-id="${Number(alertId)}"]`);
+      if (el) el.remove();
+    } catch (_) {}
   }
 };
 

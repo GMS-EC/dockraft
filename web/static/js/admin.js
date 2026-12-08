@@ -195,10 +195,13 @@ const Admin = {
            </div>`
         : `<div class="hub-card-addr"><span>${this._esc(this._t('admin_field_mc_port', 'Puerto Minecraft'))}: <code>:${this._esc(inst.mc_port)}</code></span></div>`;
       const ramGb = Math.round((inst.max_ram_mb || 2048) / 1024 * 10) / 10;
+      const lockTip = this._t('disk_quota_power_locked', 'Bloqueado: cuota de disco superada. Libera espacio primero.');
       const powerBtn = !inst.suspended
         ? (isRunning
             ? `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.quickPower('${this._esc(inst.id)}', 'stop')">${this._esc(this._t('hub_btn_stop', 'Detener'))}</button>`
-            : `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.quickPower('${this._esc(inst.id)}', 'start')">${this._esc(this._t('hub_btn_start', 'Iniciar'))}</button>`)
+            : (inst.disk_quota_exceeded
+                ? `<button type="button" class="btn btn-outline btn-xs" disabled title="${this._esc(lockTip)}">${this._esc(this._t('hub_btn_start', 'Iniciar'))}</button>`
+                : `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.quickPower('${this._esc(inst.id)}', 'start')">${this._esc(this._t('hub_btn_start', 'Iniciar'))}</button>`))
         : '';
       const suspBtnLabel = inst.suspended ? this._t('admin_btn_resume', 'Reactivar') : this._t('admin_btn_suspend', 'Suspender');
       const resendBtn = (inst.owner_username && inst.owner_username !== 'admin')

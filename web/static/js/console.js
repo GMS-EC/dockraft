@@ -423,6 +423,9 @@ const Console = {
         this.updateStatusUI(stats.status);
         this.updateStatsUI(stats);
         this.checkInstalled(stats);
+        if ((stats.quota_stop_reason || stats.disk_quota_exceeded) && typeof App !== 'undefined' && App.loadServerAlerts) {
+          App.loadServerAlerts();
+        }
       }
     } catch (e) {}
   },
@@ -452,9 +455,21 @@ const Console = {
       mobDot.className = `status-dot ${(status || 'offline').toLowerCase()}`;
     }
 
-    if (btnStart) btnStart.disabled = !isOffline;
+    const diskLocked = Boolean(this._diskQuotaExceeded);
+    const lockTip = diskLocked
+      ? ((typeof I18n !== 'undefined' && I18n.t) ? I18n.t('disk_quota_power_locked', 'Bloqueado: cuota de disco superada. Libera espacio primero.') : 'Bloqueado: cuota de disco superada. Libera espacio primero.')
+      : '';
+    if (btnStart) {
+      btnStart.disabled = !isOffline || diskLocked;
+      if (diskLocked) btnStart.title = lockTip;
+      else btnStart.removeAttribute('title');
+    }
     if (btnStop) btnStop.disabled = isOffline || isStopping;
-    if (btnRestart) btnRestart.disabled = isOffline || isStopping;
+    if (btnRestart) {
+      btnRestart.disabled = isOffline || isStopping || diskLocked;
+      if (diskLocked) btnRestart.title = lockTip;
+      else btnRestart.removeAttribute('title');
+    }
     // Botón Kill siempre disponible como mecanismo de emergencia contra bloqueos o procesos huérfanos
     if (btnKill) btnKill.disabled = false;
 
@@ -467,6 +482,11 @@ const Console = {
 
   updateStatsUI(stats) {
     if (!stats) return;
+    const prevDiskLocked = Boolean(this._diskQuotaExceeded);
+    this._diskQuotaExceeded = Boolean(stats.disk_quota_exceeded);
+    if (this._diskQuotaExceeded !== prevDiskLocked && stats.status) {
+      this.updateStatusUI(stats.status);
+    }
 
     // CPU (normalized to process usage)
     const cpuVal = document.getElementById('stat-cpu-val');

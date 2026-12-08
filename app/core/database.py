@@ -317,6 +317,20 @@ class DockraftDB:
                     );
                     CREATE INDEX IF NOT EXISTS idx_notif_logs_created
                         ON notification_logs(created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS instance_alerts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        instance_id TEXT NOT NULL,
+                        alert_type TEXT NOT NULL,
+                        severity TEXT NOT NULL DEFAULT 'warning',
+                        title TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        dismissed INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        dismissed_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_instance_alerts_active
+                        ON instance_alerts(instance_id, dismissed, id DESC);
                     """
                 )
                 existing_user_cols = {
@@ -1531,6 +1545,73 @@ class DockraftDB:
                 dst_conn.close()
                 src_conn.close()
         return dest
+
+    # --- Persistent Per-Instance Panel Alerts ---
+    def create_instance_alert(
+        self,
+        instance_id: str,
+        alert_type: str,
+        severity: str,
+        title: str,
+        message: str,
+    ) -> int:
+        iid = str(instance_id or "default")
+        atype = str(alert_type or "info")
+        sev = str(severity or "warning")
+        ttl = str(title or "")
+        msg = str(message or "")
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT id FROM instance_alerts WHERE instance_id = ? AND alert_type = ? AND dismissed = 0 ORDER BY id DESC LIMIT 1",
+                    (iid, atype),
+                ).fetchone()
+                if existing:
+                    alert_id = int(existing["id"])
+                    conn.execute(
+                        "UPDATE instance_alerts SET severity = ?, title = ?, message = ?, created_at = ? WHERE id = ?",
+                        (sev, ttl, msg, now, alert_id),
+                    )
+                    conn.commit()
+                    return alert_id
+                cur = conn.execute(
+                    """
+                    INSERT INTO instance_alerts (instance_id, alert_type, severity, title, message, dismissed, created_at, dismissed_at)
+                    VALUES (?, ?, ?, ?, ?, 0, ?, '')
+                    """,
+                    (iid, atype, sev, ttl, msg, now),
+                )
+                conn.commit()
+                return int(cur.lastrowid or 0)
+            finally:
+                conn.close()
+
+    def list_active_instance_alerts(self, instance_id: str) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM instance_alerts WHERE instance_id = ? AND dismissed = 0 ORDER BY id DESC",
+                    (str(instance_id or "default"),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def dismiss_instance_alert(self, instance_id: str, alert_id: int) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "UPDATE instance_alerts SET dismissed = 1, dismissed_at = ? WHERE id = ? AND instance_id = ? AND dismissed = 0",
+                    (_now_iso(), int(alert_id), str(instance_id or "default")),
+                )
+                conn.commit()
+                return int(cur.rowcount or 0) > 0
+            finally:
+                conn.close()
 
 
 def _parse_ram_mb_safe(val: str) -> int:

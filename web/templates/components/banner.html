@@ -20,6 +20,24 @@
     </span>
   </div>
   {% endif %}
+
+  <div id="banner-resource-alerts" class="banner-resource-alerts">
+    {% for al in (instance_alerts or []) %}
+    <div class="banner-resource-alert severity-{{ al.severity or 'warning' }}" data-alert-id="{{ al.id }}">
+      <div class="banner-resource-alert-body">
+        <div class="banner-resource-alert-head">
+          <span class="banner-resource-alert-dot"></span>
+          <strong>{{ al.title }}</strong>
+          {% if al.created_at %}
+          <span class="banner-resource-alert-time">{{ al.created_at[:16].replace('T', ' ') }} UTC</span>
+          {% endif %}
+        </div>
+        <div class="banner-resource-alert-msg">{{ al.message }}</div>
+      </div>
+      <button type="button" class="btn btn-outline btn-xs" onclick="if(window.App)App.dismissServerAlert({{ al.id }})" data-i18n="banner_alert_dismiss">Entendido</button>
+    </div>
+    {% endfor %}
+  </div>
   <!-- Mobile Summary & Toggle Header (Only on screens <= 768px) -->
   <div class="banner-mobile-bar" id="banner-mobile-bar" role="button" tabindex="0" aria-expanded="false" aria-controls="overview-grid" onclick="if(window.App&&App.toggleBannerDetails)App.toggleBannerDetails();else if(window.toggleBannerDetails)toggleBannerDetails();">
     <div class="banner-mobile-left">

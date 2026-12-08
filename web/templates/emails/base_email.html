@@ -6,6 +6,13 @@
   <title>{{ title }}</title>
 </head>
 <body style="margin:0; padding:0; background-color:#101214; font-family:'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color:#e5e7eb;">
+  {% set _accent = (accent or '#3ca374')|e %}
+  {% set _cta_bg = (cta_bg or accent or '#3ca374')|e %}
+  {% set _cta_color = (cta_color or '#101214')|e %}
+  {% set _dot_style = 'style="display:inline-block; width:8px; height:8px; border-radius:50%; background-color:' ~ _accent ~ '; margin-right:6px; vertical-align:middle;"' %}
+  {% set _rows_table_style = 'style="width:100%; border-collapse:separate; border-spacing:0; margin-top:16px; background-color:#1b1e23; border:1px solid #2c313a; border-left:3px solid ' ~ _accent ~ '; border-radius:8px; overflow:hidden;"' %}
+  {% set _cta_td_style = 'style="border-radius:6px; background-color:' ~ _cta_bg ~ ';"' %}
+  {% set _cta_link_style = 'style="display:inline-block; padding:11px 20px; color:' ~ _cta_color ~ '; text-decoration:none; font-weight:600; font-size:14px; letter-spacing:-0.01em;"' %}
   {% if preheader %}
   <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">{{ preheader }}</div>
   {% endif %}
@@ -35,7 +42,7 @@
                   <td align="right" valign="middle">
                     {% if status_label %}
                     <span style="display:inline-block; font-size:12px; font-weight:600; color:#e5e7eb;">
-                      <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background-color:{{ accent }}; margin-right:6px; vertical-align:middle;"></span><span style="vertical-align:middle;">{{ status_label }}</span>
+                      <span {{ _dot_style|safe }}></span><span style="vertical-align:middle;">{{ status_label }}</span>
                     </span>
                     {% endif %}
                   </td>
@@ -66,13 +73,13 @@
               {% endif %}
 
               {% if rows %}
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%; border-collapse:separate; border-spacing:0; margin-top:16px; background-color:#1b1e23; border:1px solid #2c313a; border-left:3px solid {{ accent }}; border-radius:8px; overflow:hidden;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" {{ _rows_table_style|safe }}>
                 {% for label, value, is_mono in rows %}
                 <tr>
-                  <td style="padding:10px 14px;{% if not loop.last %} border-bottom:1px solid #23272e;{% endif %} font-size:13px; color:#9ca3af; width:38%; vertical-align:middle;">
+                  <td {% if not loop.last %}style="padding:10px 14px; border-bottom:1px solid #23272e; font-size:13px; color:#9ca3af; width:38%; vertical-align:middle;"{% else %}style="padding:10px 14px; font-size:13px; color:#9ca3af; width:38%; vertical-align:middle;"{% endif %}>
                     {{ label }}
                   </td>
-                  <td align="right" style="padding:10px 14px;{% if not loop.last %} border-bottom:1px solid #23272e;{% endif %} font-size:13.5px; color:#e5e7eb; vertical-align:middle;">
+                  <td align="right" {% if not loop.last %}style="padding:10px 14px; border-bottom:1px solid #23272e; font-size:13.5px; color:#e5e7eb; vertical-align:middle;"{% else %}style="padding:10px 14px; font-size:13.5px; color:#e5e7eb; vertical-align:middle;"{% endif %}>
                     {% if is_mono %}
                     <span style="display:inline-block; background-color:#111316; border:1px solid #2c313a; border-radius:5px; padding:2px 8px; font-family:'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace; font-size:12.5px; font-weight:600; color:#e5e7eb;">{{ value }}</span>
                     {% else %}
@@ -87,8 +94,8 @@
               {% if panel_url %}
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin-top:22px;">
                 <tr>
-                  <td style="border-radius:6px; background-color:{{ cta_bg or accent }};">
-                    <a href="{{ panel_url }}" style="display:inline-block; padding:11px 20px; color:{{ cta_color or '#101214' }}; text-decoration:none; font-weight:600; font-size:14px; letter-spacing:-0.01em;">{{ cta_label or 'Ir al Panel' }}</a>
+                  <td {{ _cta_td_style|safe }}>
+                    <a href="{{ panel_url }}" {{ _cta_link_style|safe }}>{{ cta_label or 'Ir al Panel' }}</a>
                   </td>
                 </tr>
               </table>
@@ -106,7 +113,7 @@
                     <div>Soporte / Contacto: <strong style="color:#e5e7eb; font-weight:600;">{{ support_contact }}</strong></div>
                     {% endif %}
                     {% if footer_note %}
-                    <div style="margin-top:{% if support_contact %}4px{% else %}0{% endif %}; color:#6b7280;">{{ footer_note }}</div>
+                    <div {% if support_contact %}style="margin-top:4px; color:#6b7280;"{% else %}style="margin-top:0; color:#6b7280;"{% endif %}>{{ footer_note }}</div>
                     {% endif %}
                   </td>
                   <td align="right" valign="bottom" style="font-size:12px; color:#6b7280; white-space:nowrap; padding-left:12px;">

@@ -4,7 +4,7 @@ import json
 import time
 import logging
 import asyncio
-from typing import Any, Optional, List
+from typing import Any, Dict, Optional, List
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, status
@@ -139,6 +139,7 @@ class InstanceContextMiddleware(BaseHTTPMiddleware):
                     user.get("role") != "admin"
                     and inst.get("suspended")
                     and path.startswith("/api/")
+                    and not path.startswith("/api/server/alerts/")
                     and request.method in ("POST", "PUT", "DELETE", "PATCH")
                 ):
                     reset_current_user_ctx(tok_user)
@@ -196,13 +197,16 @@ async def lifespan(app: FastAPI):
             inst_row = db.get_instance(inst_id) if settings.multi_instance else None
             is_suspended = bool(inst_row and inst_row.get("suspended"))
             if not is_suspended and rt.runtime_config.get("autostart_server", False) and rt.process_manager.is_installed():
-                async def _autostart(runtime=rt, iid=inst_id):
-                    await asyncio.sleep(2)
-                    with instance_scope(iid):
-                        if runtime.process_manager.get_status() == "OFFLINE":
-                            logger.info("[Dockraft] Inicio automático habilitado (%s): arrancando servidor...", iid)
-                            await runtime.process_manager.start_server()
-                autostart_tasks.append(asyncio.create_task(_autostart()))
+                if rt.process_manager.is_disk_quota_exceeded():
+                    logger.warning("[Dockraft] Inicio automático omitido (%s): cuota de disco superada.", inst_id)
+                else:
+                    async def _autostart(runtime=rt, iid=inst_id):
+                        await asyncio.sleep(2)
+                        with instance_scope(iid):
+                            if runtime.process_manager.get_status() == "OFFLINE":
+                                logger.info("[Dockraft] Inicio automático habilitado (%s): arrancando servidor...", iid)
+                                await runtime.process_manager.start_server()
+                    autostart_tasks.append(asyncio.create_task(_autostart()))
 
     yield
     if _autostart_task and not _autostart_task.done():
@@ -576,6 +580,8 @@ async def root(request: Request):
             except ValueError:
                 pass
 
+    instance_alerts = db.list_active_instance_alerts(active_inst_id) if view_mode == "server" else []
+
     resp = templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -591,6 +597,7 @@ async def root(request: Request):
             "display_address": dockraft_ctx["active_instance"].get("display_address", ""),
             "instance_suspended": bool(dockraft_ctx["active_instance"].get("suspended", False)),
             "billing_banner_info": billing_banner_info,
+            "instance_alerts": instance_alerts,
             "app_name": "Dockraft",
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,

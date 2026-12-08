@@ -120,9 +120,25 @@ async def server_status():
     return process_manager.get_stats()
 
 
+@router.get("/api/server/alerts", dependencies=[Depends(get_current_user)])
+async def server_alerts():
+    return {"alerts": db.list_active_instance_alerts(get_current_instance_id())}
+
+
+@router.post("/api/server/alerts/{alert_id}/dismiss", dependencies=[Depends(get_current_user)])
+async def server_dismiss_alert(alert_id: int):
+    ok = db.dismiss_instance_alert(get_current_instance_id(), alert_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Alerta no encontrada.")
+    return {"status": "dismissed", "id": alert_id}
+
+
 @router.post("/api/server/start", dependencies=[Depends(get_current_user)])
 async def server_start():
-    return await process_manager.start_server()
+    res = await process_manager.start_server()
+    if isinstance(res, dict) and res.get("status") == "error" and "Cuota de disco" in str(res.get("message", "")):
+        raise HTTPException(status_code=400, detail=res["message"])
+    return res
 
 
 @router.post("/api/server/stop", dependencies=[Depends(get_current_user)])
@@ -132,7 +148,10 @@ async def server_stop():
 
 @router.post("/api/server/restart", dependencies=[Depends(get_current_user)])
 async def server_restart():
-    return await process_manager.restart_server()
+    res = await process_manager.restart_server()
+    if isinstance(res, dict) and res.get("status") == "error" and "Cuota de disco" in str(res.get("message", "")):
+        raise HTTPException(status_code=400, detail=res["message"])
+    return res
 
 
 @router.post("/api/server/kill", dependencies=[Depends(get_current_user)])

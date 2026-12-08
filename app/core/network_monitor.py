@@ -325,16 +325,12 @@ class NetworkMonitor:
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], int]:
         """Builds per-server network breakdown, attributing host NIC traffic proportionally across running servers."""
         from app.core.database import db
+        from app.core.instance_context import instance_scope
         from app.core.instance_registry import instance_registry
 
         rows = db.list_instances()
         entries: List[Dict[str, Any]] = []
         total_conns = 0
-        logical_cores = 1
-        try:
-            logical_cores = max(1, int(psutil.cpu_count(logical=True) or 1))
-        except Exception:
-            pass
 
         for row in rows:
             inst_id = row["id"]
@@ -349,36 +345,29 @@ class NetworkMonitor:
             status = "OFFLINE"
             players = 0
             proc = None
+            cpu_pct = 0.0
+            ram_mb = 0.0
+            ram_pct = 0.0
             try:
                 rt = instance_registry.get(inst_id)
-                status = rt.process_manager.get_status()
-                players = len(getattr(rt.process_manager, "online_players", set()) or set())
+                with instance_scope(inst_id):
+                    stats = rt.process_manager.get_stats()
+                status = str(stats.get("status") or "OFFLINE")
+                players = int(stats.get("online_players") or 0)
+                cpu_pct = float(stats.get("cpu_percent") or 0.0)
+                ram_mb = float(stats.get("memory_mb") or 0.0)
+                ram_pct = float(stats.get("memory_percent") or 0.0)
                 proc = getattr(rt.process_manager, "_psutil_proc", None)
             except Exception:
                 pass
 
             is_running = status in ("RUNNING", "ONLINE", "STARTING")
             w_rx, w_tx = (0.0, 0.0)
-            cpu_pct = 0.0
-            ram_mb = 0.0
-            ram_pct = 0.0
             if is_running:
                 io_rx, io_tx = self._read_proc_net_weight(inst_id, proc)
                 fallback = float(conns * 10 + players * 10 + 1)
                 w_rx = io_rx if io_rx > 0 else fallback
                 w_tx = io_tx if io_tx > 0 else fallback
-                if proc is not None:
-                    try:
-                        raw_cpu = float(proc.cpu_percent(interval=None) or 0.0)
-                        cpu_pct = round(min(100.0, raw_cpu / logical_cores), 1)
-                    except Exception:
-                        cpu_pct = 0.0
-                    try:
-                        ram_mb = round(float(proc.memory_info().rss) / (1024.0 * 1024.0), 1)
-                        ram_pct = round(min(100.0, (ram_mb / max(1, max_ram_mb)) * 100.0), 1)
-                    except Exception:
-                        ram_mb = 0.0
-                        ram_pct = 0.0
 
             ping = self.get_cached_ping(display_addr) if display_addr else None
             entries.append({

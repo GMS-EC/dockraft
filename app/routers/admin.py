@@ -176,9 +176,11 @@ def _format_instance_summary(row: Dict[str, Any]) -> Dict[str, Any]:
     inst_id = row["id"]
     rt = instance_registry.get(inst_id)
     live_status = "OFFLINE"
+    disk_quota_exceeded = False
     try:
         with instance_scope(inst_id):
             live_status = rt.process_manager.get_status()
+            disk_quota_exceeded = bool(rt.process_manager.is_disk_quota_exceeded())
     except Exception:
         pass
 
@@ -203,6 +205,7 @@ def _format_instance_summary(row: Dict[str, Any]) -> Dict[str, Any]:
         "max_disk_gb": float(row.get("max_disk_gb", 10.0)),
         "max_backups": int(row.get("max_backups", 5)),
         "suspended": bool(row.get("suspended", 0)),
+        "disk_quota_exceeded": disk_quota_exceeded,
         "status": live_status,
         "server_type": cfg.get("server_type", "paper"),
         "server_version": cfg.get("server_version", ""),
