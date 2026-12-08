@@ -3,6 +3,9 @@ const Admin = {
   users: [],
   instances: [],
   searchQuery: '',
+  billingSearch: '',
+  billingPayments: [],
+  notificationLogs: [],
   netHistory: [],
   netSummary: null,
   netServers: [],
@@ -198,8 +201,12 @@ const Admin = {
             : `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.quickPower('${this._esc(inst.id)}', 'start')">${this._esc(this._t('hub_btn_start', 'Iniciar'))}</button>`)
         : '';
       const suspBtnLabel = inst.suspended ? this._t('admin_btn_resume', 'Reactivar') : this._t('admin_btn_suspend', 'Suspender');
+      const resendBtn = (inst.owner_username && inst.owner_username !== 'admin')
+        ? `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.resendWelcomeEmail('${this._esc(inst.id)}')">${this._esc(this._t('admin_btn_resend_welcome', 'Reenviar correo'))}</button>`
+        : '';
       const adminBtns = isAdmin
         ? `<button type="button" class="btn btn-outline btn-xs" onclick="Admin.openInstanceModal('${this._esc(inst.id)}')">${this._esc(this._t('admin_btn_edit', 'Editar'))}</button>
+           ${resendBtn}
            <button type="button" class="btn btn-outline btn-xs" onclick="Admin.toggleSuspend('${this._esc(inst.id)}', ${!inst.suspended})">${this._esc(suspBtnLabel)}</button>
            <button type="button" class="btn btn-danger btn-xs" onclick="Admin.deleteInstance('${this._esc(inst.id)}')">${this._esc(this._t('admin_btn_delete', 'Eliminar'))}</button>`
         : '';
@@ -491,6 +498,8 @@ const Admin = {
     const errEl = document.getElementById('admin-reset-pwd-error');
     const resBox = document.getElementById('admin-reset-pwd-result');
     const resVal = document.getElementById('admin-reset-pwd-value');
+    const emailWrap = document.getElementById('admin-reset-pwd-send-email-wrap');
+    const emailChk = document.getElementById('admin-reset-pwd-send-email');
 
     if (idEl) idEl.value = String(u.id);
     if (nameEl) nameEl.textContent = u.full_name ? `${u.username} (${u.full_name})` : u.username;
@@ -498,6 +507,8 @@ const Admin = {
     if (errEl) { errEl.textContent = ''; errEl.style.display = 'none'; }
     if (resBox) resBox.style.display = 'none';
     if (resVal) resVal.textContent = '';
+    if (emailWrap) emailWrap.style.display = u.email ? 'block' : 'none';
+    if (emailChk) emailChk.checked = Boolean(u.email);
     modal.classList.add('open');
   },
 
@@ -536,7 +547,9 @@ const Admin = {
 
     if (btn) btn.disabled = true;
     try {
-      const payload = customPwd ? { new_password: customPwd } : {};
+      const sendEmail = Boolean(document.getElementById('admin-reset-pwd-send-email')?.checked);
+      const payload = { send_email: sendEmail };
+      if (customPwd) payload.new_password = customPwd;
       const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -545,7 +558,11 @@ const Admin = {
       const data = await window.readApiJson(res);
       if (resVal) resVal.textContent = data.temporary_password || customPwd;
       if (resBox) resBox.style.display = 'block';
-      this._toast(this._t('admin_reset_pwd_ok', 'Contraseña restablecida correctamente'), 'success');
+      if (sendEmail && data.email_error && !data.email_sent) {
+        this._toast(`${this._t('admin_reset_pwd_ok', 'Contraseña restablecida')} (SMTP: ${data.email_error})`, 'warning');
+      } else {
+        this._toast(this._t('admin_reset_pwd_ok', 'Contraseña restablecida correctamente'), 'success');
+      }
     } catch (e) {
       const msg = e.message || 'Error';
       if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
@@ -1485,698 +1502,6 @@ const Admin = {
     }
   },
 
-  _formatNetData(mb) {
-    const val = Number(mb || 0);
-    if (val >= 1024) return `${(val / 1024).toFixed(2)} GB`;
-    return `${val.toFixed(1)} MB`;
-  },
-
-  initNetworkMonitor() {
-    if (this.netInitialized) return;
-    this.netCanvas = document.getElementById('hub-net-chart-canvas');
-    this.resCanvas = document.getElementById('hub-res-chart-canvas');
-    if (!this.netCanvas && !this.resCanvas) return;
-    this.netInitialized = true;
-    this.resMode = this.resMode || 'cpu';
-    this.resSeriesVisibility = this.resSeriesVisibility || {};
-    this.resHoverPoint = null;
-
-    if (this.netCanvas) {
-      this.netCtx = this.netCanvas.getContext('2d');
-      this.netCanvas.addEventListener('mousemove', (e) => this.handleNetMouseMove(e));
-      this.netCanvas.addEventListener('mouseleave', () => this.handleNetMouseLeave());
-    }
-    if (this.resCanvas) {
-      this.resCtx = this.resCanvas.getContext('2d');
-      this.resCanvas.addEventListener('mousemove', (e) => this.handleResMouseMove(e));
-      this.resCanvas.addEventListener('mouseleave', () => this.handleResMouseLeave());
-    }
-
-    const redrawAll = () => {
-      this.redrawNetworkChart();
-      this.redrawResourceChart();
-    };
-    if (window.ResizeObserver) {
-      const ro = new ResizeObserver(redrawAll);
-      if (this.netCanvas && this.netCanvas.parentElement) ro.observe(this.netCanvas.parentElement);
-      if (this.resCanvas && this.resCanvas.parentElement) ro.observe(this.resCanvas.parentElement);
-    } else {
-      window.addEventListener('resize', redrawAll);
-    }
-    window.addEventListener('dockraft:language_changed', () => {
-      this.renderNetworkKPIs();
-      this.renderNetworkLegend();
-      this.renderResourceLegend();
-      this.renderNetworkTable();
-    });
-  },
-
-  async loadNetworkMonitor() {
-    if (!this._isAdmin()) return;
-    this.initNetworkMonitor();
-    await this.fetchNetworkHistory();
-    this.startNetworkPolling();
-  },
-
-  startNetworkPolling() {
-    this.stopNetworkPolling();
-    this.netPollTimer = setInterval(() => {
-      if (typeof App !== 'undefined' && App.activeTab === 'hub-network') {
-        this.fetchNetworkHistory();
-      }
-    }, 10000);
-  },
-
-  stopNetworkPolling() {
-    if (this.netPollTimer) {
-      clearInterval(this.netPollTimer);
-      this.netPollTimer = null;
-    }
-  },
-
-  async fetchNetworkHistory() {
-    try {
-      const res = await fetch('/api/admin/network/history');
-      const data = await window.readApiJson(res);
-      this.netHistory = data.history || [];
-      this.netSummary = data.summary || null;
-      this.netServers = data.servers || [];
-      this.renderNetworkKPIs();
-      this.renderNetworkLegend();
-      this.renderResourceLegend();
-      this.renderNetworkTable();
-      this.redrawNetworkChart();
-      this.redrawResourceChart();
-    } catch (_) {}
-  },
-
-  async resetNetworkHistory() {
-    const confirmMsg = this._t('hub_net_reset_confirm', '¿Deseas vaciar el historial de red y reiniciar los contadores de sesión?');
-    const ok = typeof App !== 'undefined' && App.confirm
-      ? await App.confirm({
-          title: this._t('t_metric_btn_reset', 'Vaciar Historial'),
-          message: confirmMsg,
-          confirmText: this._t('t_metric_btn_reset', 'Vaciar Historial'),
-          danger: true
-        })
-      : window.confirm(confirmMsg);
-    if (!ok) return;
-    try {
-      const res = await fetch('/api/admin/network/reset', { method: 'POST' });
-      await window.readApiJson(res);
-      this.netHistory = [];
-      await this.fetchNetworkHistory();
-      this._toast(this._t('hub_net_reset_ok', 'Historial de red reiniciado correctamente'), 'success');
-    } catch (e) {
-      this._toast(e.message, 'danger');
-    }
-  },
-
-  async pingServer(instId) {
-    try {
-      const res = await fetch(`/api/admin/network/ping/${encodeURIComponent(instId)}`, { method: 'POST' });
-      await window.readApiJson(res);
-      await this.fetchNetworkHistory();
-    } catch (e) {
-      this._toast(e.message, 'danger');
-    }
-  },
-
-  renderNetworkKPIs() {
-    const countEl = document.getElementById('hub-net-sample-count');
-    const resCountEl = document.getElementById('hub-res-sample-count');
-    const overlay = document.getElementById('hub-net-empty-overlay');
-    const resOverlay = document.getElementById('hub-res-empty-overlay');
-    const n = this.netHistory.length;
-    const sampleTxt = this._tf('t_metric_samples', [n], `${n} muestras`);
-    if (countEl) countEl.textContent = sampleTxt;
-    if (resCountEl) resCountEl.textContent = sampleTxt;
-    if (overlay) overlay.style.display = (n < 2) ? 'flex' : 'none';
-    if (resOverlay) resOverlay.style.display = (n < 2) ? 'flex' : 'none';
-    if (!this.netSummary) return;
-    const s = this.netSummary;
-
-    const cpuEl = document.getElementById('hub-mon-kpi-cpu');
-    const cpuSubEl = document.getElementById('hub-mon-kpi-cpu-sub');
-    const ramEl = document.getElementById('hub-mon-kpi-ram');
-    const ramSubEl = document.getElementById('hub-mon-kpi-ram-sub');
-    if (cpuEl) cpuEl.textContent = `${Number(s.host_cpu_pct || 0).toFixed(1)}%`;
-    if (cpuSubEl) cpuSubEl.textContent = `${s.host_cpu_cores || 1} vCPU`;
-    if (ramEl) ramEl.textContent = `${Number(s.host_ram_pct || 0).toFixed(1)}%`;
-    if (ramSubEl) {
-      const usedGb = (Number(s.host_ram_used_mb || 0) / 1024).toFixed(1);
-      const totGb = (Number(s.host_ram_total_mb || 0) / 1024).toFixed(1);
-      ramSubEl.textContent = `${usedGb} / ${totGb} GB`;
-    }
-
-    const liveEl = document.getElementById('hub-net-kpi-live');
-    const mbpsEl = document.getElementById('hub-net-kpi-mbps');
-    const peaksEl = document.getElementById('hub-net-kpi-peaks');
-    const avgEl = document.getElementById('hub-net-kpi-avg');
-    const totalEl = document.getElementById('hub-net-kpi-total');
-    const dropsEl = document.getElementById('hub-net-kpi-drops');
-    const connsEl = document.getElementById('hub-net-kpi-conns');
-    const srvsEl = document.getElementById('hub-net-kpi-servers');
-
-    if (liveEl) liveEl.textContent = `↓ ${this._formatNetRate(s.rx_kbps)} · ↑ ${this._formatNetRate(s.tx_kbps)}`;
-    if (mbpsEl) mbpsEl.textContent = `${Number(s.rx_mbps || 0).toFixed(2)} / ${Number(s.tx_mbps || 0).toFixed(2)} Mbps`;
-    if (peaksEl) peaksEl.textContent = `↓ ${this._formatNetRate(s.peak_rx_kbps)} · ↑ ${this._formatNetRate(s.peak_tx_kbps)}`;
-    if (avgEl) avgEl.textContent = `${this._t('t_metric_avg', 'Media:')} ↓ ${this._formatNetRate(s.avg_rx_kbps)} · ↑ ${this._formatNetRate(s.avg_tx_kbps)}`;
-    if (totalEl) totalEl.textContent = `↓ ${this._formatNetData(s.rx_total_mb)} · ↑ ${this._formatNetData(s.tx_total_mb)}`;
-    if (dropsEl) {
-      const drops = Number(s.dropin || 0) + Number(s.dropout || 0);
-      const errs = Number(s.errin || 0) + Number(s.errout || 0);
-      dropsEl.textContent = `${drops} drop · ${errs} err`;
-    }
-    if (connsEl) connsEl.textContent = `${s.total_players || 0} jug · ${s.total_connections || 0} conn`;
-    if (srvsEl) srvsEl.textContent = `${s.running_servers || 0} / ${s.total_servers || 0} online`;
-  },
-
-  renderNetworkLegend() {
-    const container = document.getElementById('hub-net-legend');
-    if (!container) return;
-
-    const items = [
-      { key: 'host_rx', color: '#22d3ee', label: this._t('hub_net_legend_rx', 'Host Bajada (↓ RX)') },
-      { key: 'host_tx', color: '#a78bfa', label: this._t('hub_net_legend_tx', 'Host Subida (↑ TX)') }
-    ];
-    this.netServers.forEach((srv, idx) => {
-      const key = `srv_${srv.id}`;
-      if (this.netSeriesVisibility[key] === undefined) {
-        this.netSeriesVisibility[key] = true;
-      }
-      items.push({
-        key,
-        color: this.netServerColors[idx % this.netServerColors.length],
-        label: srv.name || srv.id
-      });
-    });
-
-    container.innerHTML = items.map(item => {
-      const checked = this.netSeriesVisibility[item.key] !== false ? 'checked' : '';
-      return `<label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; cursor:pointer; color:#cbd5e1;">
-        <input type="checkbox" ${checked} onchange="Admin.toggleNetSeries('${this._esc(item.key)}', this.checked)">
-        <span style="display:inline-block; width:10px; height:10px; background-color:${item.color}; border-radius:2px;"></span>
-        <span>${this._esc(item.label)}</span>
-      </label>`;
-    }).join('');
-  },
-
-  toggleNetSeries(key, visible) {
-    this.netSeriesVisibility[key] = Boolean(visible);
-    this.redrawNetworkChart();
-  },
-
-  renderNetworkTable() {
-    const tbody = document.getElementById('hub-net-servers-tbody');
-    if (!tbody) return;
-    if (!this.netServers.length) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--text-muted);">${this._esc(this._t('hub_no_servers', 'No hay servidores para mostrar.'))}</td></tr>`;
-      return;
-    }
-
-    tbody.innerHTML = this.netServers.map((srv, idx) => {
-      const color = this.netServerColors[idx % this.netServerColors.length];
-      const rawStatus = (srv.status || 'OFFLINE').toUpperCase();
-      const isRunning = rawStatus === 'RUNNING' || rawStatus === 'ONLINE' || rawStatus === 'STARTING';
-      const statusBadge = `<span class="role-badge ${isRunning ? 'role-online' : ''}">${this._esc(rawStatus)}</span>`;
-      const ownerSub = srv.owner_username
-        ? `<div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">@${this._esc(srv.owner_username)} · :${this._esc(srv.mc_port)}</div>`
-        : `<div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">:${this._esc(srv.mc_port)}</div>`;
-
-      const cpuTxt = `${Number(srv.cpu_pct || 0).toFixed(1)}%`;
-      const maxRamGb = (Number(srv.max_ram_mb || 2048) / 1024).toFixed(1);
-      const usedRamTxt = `${Math.round(Number(srv.ram_mb || 0))} MB / ${maxRamGb} GB`;
-
-      let pingHtml = `<span style="color:var(--text-muted);">${this._esc(this._t('hub_net_no_ip', 'Sin IP pública'))}</span>`;
-      if (srv.display_address) {
-        if (srv.reachable === true) {
-          pingHtml = `<span class="role-badge role-online">${srv.latency_ms != null ? srv.latency_ms + ' ms' : 'Online'}</span>`;
-        } else if (srv.reachable === false) {
-          pingHtml = `<span class="role-badge role-suspended">${this._esc(this._t('hub_net_down', 'Sin respuesta'))}</span>`;
-        } else {
-          pingHtml = `<span class="role-badge">--</span>`;
-        }
-        pingHtml += ` <button type="button" class="btn btn-outline btn-xs" onclick="Admin.pingServer('${this._esc(srv.id)}')">${this._esc(this._t('hub_net_ping_btn', 'Ping'))}</button>`;
-      }
-
-      return `<tr>
-        <td><span style="display:inline-block; width:8px; height:8px; border-radius:2px; background:${color}; margin-right:6px;"></span><strong>${this._esc(srv.name)}</strong>${ownerSub}</td>
-        <td>${statusBadge}</td>
-        <td style="font-family:var(--font-mono);">${cpuTxt}</td>
-        <td style="font-family:var(--font-mono); font-size:0.8rem;">${usedRamTxt}</td>
-        <td style="font-family:var(--font-mono);">${srv.players || 0} jug · ${srv.connections || 0} conn</td>
-        <td style="font-family:var(--font-mono); font-size:0.8rem;"><span style="color:#22d3ee;">↓ ${this._formatNetRate(srv.rx_kbps)}</span> · <span style="color:#a78bfa;">↑ ${this._formatNetRate(srv.tx_kbps)}</span></td>
-        <td>${pingHtml}</td>
-      </tr>`;
-    }).join('');
-  },
-
-  setMonitorResourceMode(mode) {
-    this.resMode = mode || 'cpu';
-    ['cpu', 'ram', 'players'].forEach(m => {
-      const btn = document.getElementById(`hub-res-mode-${m}`);
-      if (btn) btn.classList.toggle('active', m === this.resMode);
-    });
-    this.renderResourceLegend();
-    this.redrawResourceChart();
-  },
-
-  renderResourceLegend() {
-    const container = document.getElementById('hub-res-legend');
-    if (!container) return;
-    const mode = this.resMode || 'cpu';
-    const items = [];
-    if (mode === 'cpu') {
-      items.push({ key: 'host_res', color: '#f59e0b', label: this._t('hub_mon_host_cpu', 'CPU Host (%)') });
-    } else if (mode === 'ram') {
-      items.push({ key: 'host_res', color: '#3fb950', label: this._t('hub_mon_host_ram', 'RAM Host (%)') });
-    } else {
-      items.push({ key: 'host_res', color: '#d29922', label: this._t('hub_mon_total_players', 'Total Jugadores') });
-    }
-    this.netServers.forEach((srv, idx) => {
-      const key = `res_srv_${srv.id}`;
-      if (this.resSeriesVisibility[key] === undefined) {
-        this.resSeriesVisibility[key] = true;
-      }
-      items.push({
-        key,
-        color: this.netServerColors[idx % this.netServerColors.length],
-        label: srv.name || srv.id
-      });
-    });
-
-    container.innerHTML = items.map(item => {
-      const checked = this.resSeriesVisibility[item.key] !== false ? 'checked' : '';
-      return `<label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; cursor:pointer; color:#cbd5e1;">
-        <input type="checkbox" ${checked} onchange="Admin.toggleResourceSeries('${this._esc(item.key)}', this.checked)">
-        <span style="display:inline-block; width:10px; height:10px; background-color:${item.color}; border-radius:2px;"></span>
-        <span>${this._esc(item.label)}</span>
-      </label>`;
-    }).join('');
-  },
-
-  toggleResourceSeries(key, visible) {
-    this.resSeriesVisibility[key] = Boolean(visible);
-    this.redrawResourceChart();
-  },
-
-  redrawResourceChart() {
-    if (!this.resCanvas || !this.resCtx) return;
-    const parent = this.resCanvas.parentElement;
-    if (!parent) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    const w = parent.clientWidth;
-    const h = parent.clientHeight;
-    if (w === 0 || h === 0) return;
-
-    this.resCanvas.width = w * dpr;
-    this.resCanvas.height = h * dpr;
-    this.resCtx.resetTransform ? this.resCtx.resetTransform() : this.resCtx.setTransform(1, 0, 0, 1, 0, 0);
-    this.resCtx.scale(dpr, dpr);
-
-    const ctx = this.resCtx;
-    ctx.clearRect(0, 0, w, h);
-
-    const padding = { top: 20, right: 24, bottom: 30, left: 54 };
-    const chartW = w - padding.left - padding.right;
-    const chartH = h - padding.top - padding.bottom;
-    if (chartW <= 0 || chartH <= 0) return;
-
-    const mode = this.resMode || 'cpu';
-    let maxScale = 100;
-    if (mode === 'players') {
-      let maxPl = 5;
-      for (const s of this.netHistory) {
-        maxPl = Math.max(maxPl, Number(s.total_players || 0));
-      }
-      maxScale = Math.max(5, Math.ceil(maxPl * 1.25));
-    }
-
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(48, 54, 61, 0.45)';
-    ctx.fillStyle = '#8b949e';
-    ctx.font = '10px Inter, -apple-system, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-
-    const ySteps = 4;
-    for (let i = 0; i <= ySteps; i++) {
-      const val = (maxScale / ySteps) * i;
-      const y = padding.top + chartH - (chartH * (i / ySteps));
-      ctx.beginPath();
-      ctx.moveTo(padding.left, y);
-      ctx.lineTo(w - padding.right, y);
-      ctx.stroke();
-      const label = mode === 'players' ? String(Math.round(val)) : `${Math.round(val)}%`;
-      ctx.fillText(label, padding.left - 8, y);
-    }
-
-    if (this.netHistory.length < 2) return;
-
-    const dataLen = this.netHistory.length;
-    const stepX = chartW / (dataLen - 1);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    const xTicks = Math.min(5, dataLen);
-    for (let i = 0; i < xTicks; i++) {
-      const idx = Math.floor((dataLen - 1) * (i / Math.max(1, xTicks - 1)));
-      const x = padding.left + idx * stepX;
-      ctx.fillText(this.netHistory[idx].time_str || '', x, h - padding.bottom + 8);
-    }
-
-    const drawSeries = (points, color, dashed = false) => {
-      ctx.save();
-      ctx.beginPath();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.lineJoin = 'round';
-      if (dashed) ctx.setLineDash([5, 4]);
-      points.forEach((val, i) => {
-        const x = padding.left + i * stepX;
-        const norm = Math.min(1, Math.max(0, Number(val || 0) / maxScale));
-        const y = padding.top + chartH - (norm * chartH);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
-      ctx.restore();
-    };
-
-    if (this.resSeriesVisibility.host_res !== false) {
-      const hostColor = mode === 'cpu' ? '#f59e0b' : (mode === 'ram' ? '#3fb950' : '#d29922');
-      const hostPts = this.netHistory.map(s => {
-        if (mode === 'cpu') return Number(s.host_cpu_pct || 0);
-        if (mode === 'ram') return Number(s.host_ram_pct || 0);
-        return Number(s.total_players || 0);
-      });
-      drawSeries(hostPts, hostColor, true);
-    }
-
-    this.netServers.forEach((srv, idx) => {
-      if (this.resSeriesVisibility[`res_srv_${srv.id}`] === false) return;
-      const color = this.netServerColors[idx % this.netServerColors.length];
-      const pts = this.netHistory.map(s => {
-        const sv = s.servers && s.servers[srv.id] ? s.servers[srv.id] : null;
-        if (!sv) return 0;
-        if (mode === 'cpu') return Number(sv.cpu_pct || 0);
-        if (mode === 'ram') return Number(sv.ram_pct || 0);
-        return Number(sv.players || 0);
-      });
-      drawSeries(pts, color, false);
-    });
-
-    if (this.resHoverPoint && this.resHoverPoint.idx >= 0 && this.resHoverPoint.idx < dataLen) {
-      const hx = padding.left + this.resHoverPoint.idx * stepX;
-      ctx.save();
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.moveTo(hx, padding.top);
-      ctx.lineTo(hx, padding.top + chartH);
-      ctx.stroke();
-      ctx.restore();
-    }
-  },
-
-  handleResMouseMove(e) {
-    if (!this.resCanvas || this.netHistory.length < 2) return;
-    const rect = this.resCanvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const padding = { left: 54, right: 24 };
-    const chartW = rect.width - padding.left - padding.right;
-    if (x < padding.left || x > rect.width - padding.right) {
-      this.handleResMouseLeave();
-      return;
-    }
-
-    const ratio = (x - padding.left) / Math.max(1, chartW);
-    const idx = Math.min(this.netHistory.length - 1, Math.max(0, Math.round(ratio * (this.netHistory.length - 1))));
-    this.resHoverPoint = { idx };
-    this.redrawResourceChart();
-
-    const sample = this.netHistory[idx];
-    const tooltip = document.getElementById('hub-res-tooltip');
-    const tTime = document.getElementById('hub-res-tooltip-time');
-    const tBody = document.getElementById('hub-res-tooltip-body');
-    if (!tooltip || !tTime || !tBody) return;
-
-    tTime.textContent = sample.time_str || '--:--:--';
-    const mode = this.resMode || 'cpu';
-    const rows = [];
-    if (mode === 'cpu') {
-      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#f59e0b;">CPU Host</span><span style="font-family:var(--font-mono);">${Number(sample.host_cpu_pct || 0).toFixed(1)}%</span></div>`);
-    } else if (mode === 'ram') {
-      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#3fb950;">RAM Host</span><span style="font-family:var(--font-mono);">${Number(sample.host_ram_pct || 0).toFixed(1)}%</span></div>`);
-    } else {
-      rows.push(`<div style="display:flex; justify-content:space-between; gap:14px;"><span style="color:#d29922;">Total Jugadores</span><span style="font-family:var(--font-mono);">${sample.total_players || 0}</span></div>`);
-    }
-
-    if (sample.servers) {
-      this.netServers.forEach((srv, sIdx) => {
-        const sv = sample.servers[srv.id];
-        if (!sv) return;
-        const color = this.netServerColors[sIdx % this.netServerColors.length];
-        const val = mode === 'cpu'
-          ? `${Number(sv.cpu_pct || 0).toFixed(1)}%`
-          : (mode === 'ram' ? `${Number(sv.ram_pct || 0).toFixed(1)}% (${Math.round(sv.ram_mb || 0)} MB)` : `${sv.players || 0} jug`);
-        rows.push(`<div style="display:flex; justify-content:space-between; gap:14px; border-top:1px solid rgba(48,54,61,0.5); padding-top:2px;">
-          <span style="color:${color}; font-weight:600;">${this._esc(srv.name || srv.id)}</span>
-          <span style="font-family:var(--font-mono);">${val}</span>
-        </div>`);
-      });
-    }
-
-    tBody.innerHTML = rows.join('');
-    tooltip.style.display = 'block';
-    const tooltipW = 240;
-    let posX = x + 15;
-    if (posX + tooltipW > rect.width) posX = x - tooltipW - 15;
-    tooltip.style.left = `${posX}px`;
-    tooltip.style.top = `${Math.max(10, y - 40)}px`;
-  },
-
-  handleResMouseLeave() {
-    this.resHoverPoint = null;
-    const tooltip = document.getElementById('hub-res-tooltip');
-    if (tooltip) tooltip.style.display = 'none';
-    this.redrawResourceChart();
-  },
-
-  redrawNetworkChart() {
-    if (!this.netCanvas || !this.netCtx) return;
-    const parent = this.netCanvas.parentElement;
-    if (!parent) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    const w = parent.clientWidth;
-    const h = parent.clientHeight;
-    if (w === 0 || h === 0) return;
-
-    this.netCanvas.width = w * dpr;
-    this.netCanvas.height = h * dpr;
-    this.netCtx.resetTransform ? this.netCtx.resetTransform() : this.netCtx.setTransform(1, 0, 0, 1, 0, 0);
-    this.netCtx.scale(dpr, dpr);
-
-    const ctx = this.netCtx;
-    ctx.clearRect(0, 0, w, h);
-
-    const padding = { top: 20, right: 24, bottom: 30, left: 68 };
-    const chartW = w - padding.left - padding.right;
-    const chartH = h - padding.top - padding.bottom;
-    if (chartW <= 0 || chartH <= 0) return;
-
-    let rawMax = 0;
-    for (const s of this.netHistory) {
-      if (this.netSeriesVisibility.host_rx !== false) rawMax = Math.max(rawMax, Number(s.rx_kbps || 0));
-      if (this.netSeriesVisibility.host_tx !== false) rawMax = Math.max(rawMax, Number(s.tx_kbps || 0));
-      if (s.servers) {
-        this.netServers.forEach(srv => {
-          if (this.netSeriesVisibility[`srv_${srv.id}`] !== false && s.servers[srv.id]) {
-            const sv = s.servers[srv.id];
-            rawMax = Math.max(rawMax, Number(sv.rx_kbps || 0) + Number(sv.tx_kbps || 0));
-          }
-        });
-      }
-    }
-    const maxScale = Math.max(64, Math.ceil(rawMax * 1.15));
-
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(48, 54, 61, 0.45)';
-    ctx.fillStyle = '#8b949e';
-    ctx.font = '10px Inter, -apple-system, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-
-    const ySteps = 4;
-    for (let i = 0; i <= ySteps; i++) {
-      const val = (maxScale / ySteps) * i;
-      const y = padding.top + chartH - (chartH * (i / ySteps));
-      ctx.beginPath();
-      ctx.moveTo(padding.left, y);
-      ctx.lineTo(w - padding.right, y);
-      ctx.stroke();
-      ctx.fillText(this._formatNetRate(val), padding.left - 8, y);
-    }
-
-    if (this.netHistory.length < 2) return;
-
-    const dataLen = this.netHistory.length;
-    const stepX = chartW / (dataLen - 1);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    const xTicks = Math.min(5, dataLen);
-    for (let i = 0; i < xTicks; i++) {
-      const idx = Math.floor((dataLen - 1) * (i / (xTicks - 1)));
-      const sample = this.netHistory[idx];
-      if (!sample) continue;
-      const x = padding.left + (idx * stepX);
-      ctx.fillText(sample.time_str || '', x, padding.top + chartH + 8);
-    }
-
-    if (this.netSeriesVisibility.host_rx !== false) {
-      this.drawNetSeries(ctx, this.netHistory, s => Number(s.rx_kbps || 0), maxScale, '#22d3ee', 'rgba(34, 211, 238, 0.12)', padding, chartH, stepX);
-    }
-    if (this.netSeriesVisibility.host_tx !== false) {
-      this.drawNetSeries(ctx, this.netHistory, s => Number(s.tx_kbps || 0), maxScale, '#a78bfa', 'rgba(167, 139, 250, 0.12)', padding, chartH, stepX);
-    }
-
-    this.netServers.forEach((srv, idx) => {
-      if (this.netSeriesVisibility[`srv_${srv.id}`] === false) return;
-      const color = this.netServerColors[idx % this.netServerColors.length];
-      this.drawNetSeries(
-        ctx,
-        this.netHistory,
-        s => {
-          const sv = s.servers && s.servers[srv.id];
-          return sv ? (Number(sv.rx_kbps || 0) + Number(sv.tx_kbps || 0)) : 0;
-        },
-        maxScale,
-        color,
-        null,
-        padding,
-        chartH,
-        stepX
-      );
-    });
-
-    if (this.netHoverPoint && this.netHoverPoint.index >= 0 && this.netHoverPoint.index < dataLen) {
-      const hx = padding.left + (this.netHoverPoint.index * stepX);
-      ctx.beginPath();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = '#22d3ee';
-      ctx.lineWidth = 1.5;
-      ctx.moveTo(hx, padding.top);
-      ctx.lineTo(hx, padding.top + chartH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-  },
-
-  drawNetSeries(ctx, data, valExtractor, maxVal, strokeColor, fillColor, padding, chartH, stepX) {
-    if (!data.length) return;
-    ctx.beginPath();
-    const points = [];
-    for (let i = 0; i < data.length; i++) {
-      const raw = valExtractor(data[i]);
-      const norm = Math.max(0, Math.min(100, (raw / maxVal) * 100));
-      const x = padding.left + (i * stepX);
-      const y = padding.top + chartH - (chartH * (norm / 100));
-      points.push({ x, y });
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = 2;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.stroke();
-
-    if (fillColor && points.length > 1) {
-      ctx.beginPath();
-      ctx.moveTo(points[0].x, padding.top + chartH);
-      for (const pt of points) ctx.lineTo(pt.x, pt.y);
-      ctx.lineTo(points[points.length - 1].x, padding.top + chartH);
-      ctx.closePath();
-      ctx.fillStyle = fillColor;
-      ctx.fill();
-    }
-  },
-
-  handleNetMouseMove(e) {
-    if (this.netHistory.length < 2 || !this.netCanvas) return;
-    const rect = this.netCanvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    const padding = { top: 20, right: 24, bottom: 30, left: 68 };
-    const chartW = rect.width - padding.left - padding.right;
-    if (x < padding.left || x > rect.width - padding.right || chartW <= 0) {
-      this.handleNetMouseLeave();
-      return;
-    }
-
-    const relX = x - padding.left;
-    const idx = Math.round((relX / chartW) * (this.netHistory.length - 1));
-    const safeIdx = Math.max(0, Math.min(this.netHistory.length - 1, idx));
-    this.netHoverPoint = { index: safeIdx, x, y };
-    this.redrawNetworkChart();
-    this.showNetTooltip(this.netHistory[safeIdx], x, y, rect);
-  },
-
-  showNetTooltip(sample, x, y, rect) {
-    const tooltip = document.getElementById('hub-net-tooltip');
-    const tTime = document.getElementById('hub-net-tooltip-time');
-    const tBody = document.getElementById('hub-net-tooltip-body');
-    if (!tooltip || !tTime || !tBody || !sample) return;
-
-    tTime.textContent = sample.time_str || '--:--:--';
-    const rows = [
-      `<div style="display:flex; justify-content:space-between; gap:14px;">
-         <span style="color:#22d3ee; font-weight:600;">${this._esc(this._t('hub_net_legend_rx', 'Host Bajada (↓ RX)'))}</span>
-         <span style="font-family:var(--font-mono);">${this._formatNetRate(sample.rx_kbps)}</span>
-       </div>`,
-      `<div style="display:flex; justify-content:space-between; gap:14px;">
-         <span style="color:#a78bfa; font-weight:600;">${this._esc(this._t('hub_net_legend_tx', 'Host Subida (↑ TX)'))}</span>
-         <span style="font-family:var(--font-mono);">${this._formatNetRate(sample.tx_kbps)}</span>
-       </div>`
-    ];
-
-    if (sample.servers) {
-      this.netServers.forEach((srv, idx) => {
-        const sv = sample.servers[srv.id];
-        if (!sv) return;
-        const color = this.netServerColors[idx % this.netServerColors.length];
-        rows.push(`<div style="display:flex; justify-content:space-between; gap:14px; border-top:1px solid rgba(48,54,61,0.5); padding-top:2px;">
-          <span style="color:${color}; font-weight:600;">${this._esc(srv.name || srv.id)}</span>
-          <span style="font-family:var(--font-mono);">↓ ${this._formatNetRate(sv.rx_kbps)} · ↑ ${this._formatNetRate(sv.tx_kbps)}</span>
-        </div>`);
-      });
-    }
-
-    tBody.innerHTML = rows.join('');
-    tooltip.style.display = 'block';
-    const tooltipW = 240;
-    let posX = x + 15;
-    if (posX + tooltipW > rect.width) {
-      posX = x - tooltipW - 15;
-    }
-    tooltip.style.left = `${posX}px`;
-    tooltip.style.top = `${Math.max(10, y - 40)}px`;
-  },
-
-  handleNetMouseLeave() {
-    this.netHoverPoint = null;
-    const tooltip = document.getElementById('hub-net-tooltip');
-    if (tooltip) tooltip.style.display = 'none';
-    this.redrawNetworkChart();
-  },
-
   // --- Plans, Global SMTP & Admin Telegram ---
   plans: [],
   smtpConfig: null,
@@ -2210,6 +1535,7 @@ const Admin = {
 
       const bAutoData = await window.readApiJson(bAutoRes);
       this.populateBillingAutomationForm(bAutoData.automation || {});
+      await this.loadNotificationLogs();
     } catch (e) {
       this._toast(e.message || 'Error cargando notificaciones', 'danger');
     }
@@ -2391,6 +1717,7 @@ const Admin = {
     const fromNameEl = document.getElementById('admin-smtp-from-name');
     const fromAddrEl = document.getElementById('admin-smtp-from-addr');
     const panelUrlEl = document.getElementById('admin-smtp-panel-url');
+    const supportEl = document.getElementById('admin-smtp-support');
     const badgeEl = document.getElementById('admin-smtp-status-badge');
 
     if (enabledEl) enabledEl.checked = Boolean(cfg.enabled);
@@ -2402,13 +1729,20 @@ const Admin = {
     if (fromNameEl) fromNameEl.value = cfg.from_name || 'Dockraft';
     if (fromAddrEl) fromAddrEl.value = cfg.from_addr || '';
     if (panelUrlEl) panelUrlEl.value = cfg.panel_url || '';
+    if (supportEl) supportEl.value = cfg.support_contact || '';
     if (badgeEl) {
-      if (cfg.enabled && cfg.host) {
-        badgeEl.textContent = this._t('admin_smtp_badge_on', 'Activo');
-        badgeEl.className = 'badge badge-success';
-      } else {
+      if (!cfg.enabled) {
         badgeEl.textContent = this._t('admin_smtp_badge_off', 'Deshabilitado');
         badgeEl.className = 'badge badge-muted';
+      } else if (!cfg.host) {
+        badgeEl.textContent = this._t('admin_smtp_badge_no_host', 'Falta Host SMTP');
+        badgeEl.className = 'badge badge-warning';
+      } else if (!cfg.from_addr && !cfg.username) {
+        badgeEl.textContent = this._t('admin_smtp_badge_no_from', 'Falta Remitente');
+        badgeEl.className = 'badge badge-warning';
+      } else {
+        badgeEl.textContent = this._t('admin_smtp_badge_on', 'Activo');
+        badgeEl.className = 'badge badge-success';
       }
     }
   },
@@ -2423,7 +1757,8 @@ const Admin = {
       password: document.getElementById('admin-smtp-password')?.value || '',
       from_name: (document.getElementById('admin-smtp-from-name')?.value || 'Dockraft').trim(),
       from_addr: (document.getElementById('admin-smtp-from-addr')?.value || '').trim(),
-      panel_url: (document.getElementById('admin-smtp-panel-url')?.value || '').trim()
+      panel_url: (document.getElementById('admin-smtp-panel-url')?.value || '').trim(),
+      support_contact: (document.getElementById('admin-smtp-support')?.value || '').trim()
     };
   },
 
@@ -2571,14 +1906,49 @@ const Admin = {
     return `${y}-${mo}-${da}`;
   },
 
+  _calcPlanAmountForCycle(plan, targetCycle) {
+    if (!plan) return 0;
+    const basePrice = Number(plan.price || 0);
+    if (plan.billing_type === 'free' || basePrice <= 0) return 0;
+    if (plan.billing_type !== 'recurring') return basePrice;
+    const monthsMap = { monthly: 1, quarterly: 3, semiannual: 6, annual: 12, yearly: 12 };
+    const baseM = monthsMap[plan.billing_cycle || 'monthly'];
+    const targetM = monthsMap[targetCycle || 'monthly'];
+    if (!baseM || !targetM) return basePrice;
+    return Math.round((basePrice * (targetM / baseM)) * 100) / 100;
+  },
+
+  _renderCreatePlanSummary(p, effectiveCycle) {
+    const summaryEl = document.getElementById('create-srv-plan-summary');
+    if (!summaryEl || !p) return;
+    const ramGb = Math.round((p.max_ram_mb || 2048) / 1024 * 10) / 10;
+    const bStatus = document.getElementById('create-srv-billing-status')?.value || 'active';
+    const scaledAmt = bStatus === 'free' ? 0 : this._calcPlanAmountForCycle(p, effectiveCycle);
+    const priceTxt = bStatus === 'free' || p.billing_type === 'free' || scaledAmt <= 0
+      ? this._t('admin_bstatus_free', 'Cortesía')
+      : `${scaledAmt.toFixed(2)} ${p.currency || 'USD'} (${this._formatBillingCycle(effectiveCycle)})`;
+    summaryEl.innerHTML = `
+      <strong>${this._esc(p.name)}</strong>
+      <span>${ramGb} GB RAM</span>
+      <span>${this._esc(p.max_cpu_cores)} vCPU</span>
+      <span>${this._esc(p.max_disk_gb)} GB Disco</span>
+      <span>${this._esc(p.max_backups)} Backups</span>
+      <span><strong>${this._esc(priceTxt)}</strong></span>
+    `;
+    summaryEl.style.display = 'flex';
+  },
+
   updateCreateNextBillingPreview() {
     const previewEl = document.getElementById('create-srv-next-preview');
-    if (!previewEl) return;
     const bStatus = document.getElementById('create-srv-billing-status')?.value || 'active';
     const planId = document.getElementById('create-srv-plan')?.value || '';
     const selectedPlan = planId ? this.plans.find(x => x.id === planId) : null;
     const bType = selectedPlan ? (selectedPlan.billing_type || 'recurring') : (document.getElementById('create-srv-billing-type')?.value || 'recurring');
     const cycle = document.getElementById('create-srv-billing-cycle')?.value || 'monthly';
+    if (selectedPlan) {
+      this._renderCreatePlanSummary(selectedPlan, cycle);
+    }
+    if (!previewEl) return;
     if (bStatus === 'free' || bType !== 'recurring' || cycle === 'none') {
       previewEl.textContent = this._t('create_srv_next_none', 'Sin vencimiento recurrente');
       return;
@@ -2613,21 +1983,7 @@ const Admin = {
     setVal('create-srv-billing-amount', p.price != null ? p.price : 0);
     setVal('create-srv-billing-status', p.billing_type === 'free' ? 'free' : 'active');
 
-    if (summaryEl) {
-      const ramGb = Math.round((p.max_ram_mb || 2048) / 1024 * 10) / 10;
-      const priceTxt = p.billing_type === 'free' || Number(p.price || 0) <= 0
-        ? this._t('admin_bstatus_free', 'Cortesía')
-        : `${Number(p.price).toFixed(2)} ${p.currency || 'USD'}`;
-      summaryEl.innerHTML = `
-        <strong>${this._esc(p.name)}</strong>
-        <span>${ramGb} GB RAM</span>
-        <span>${this._esc(p.max_cpu_cores)} vCPU</span>
-        <span>${this._esc(p.max_disk_gb)} GB Disco</span>
-        <span>${this._esc(p.max_backups)} Backups</span>
-        <span><strong>${this._esc(priceTxt)}</strong></span>
-      `;
-      summaryEl.style.display = 'flex';
-    }
+    this._renderCreatePlanSummary(p, p.billing_cycle || 'monthly');
     this.updateCreateNextBillingPreview();
   },
 
@@ -2783,7 +2139,9 @@ const Admin = {
     let billing_status = document.getElementById('create-srv-billing-status')?.value || 'active';
     let billing_type = selectedPlan ? (selectedPlan.billing_type || 'recurring') : (document.getElementById('create-srv-billing-type')?.value || 'recurring');
     let billing_cycle = document.getElementById('create-srv-billing-cycle')?.value || 'monthly';
-    let billing_amount = selectedPlan ? Number(selectedPlan.price || 0) : Number(document.getElementById('create-srv-billing-amount')?.value || 0);
+    let billing_amount = selectedPlan
+      ? this._calcPlanAmountForCycle(selectedPlan, billing_cycle)
+      : Number(document.getElementById('create-srv-billing-amount')?.value || 0);
     const billing_currency = selectedPlan ? (selectedPlan.currency || 'USD') : 'USD';
     if (isAdminOwner || billing_status === 'free') {
       billing_status = 'free';
@@ -2931,15 +2289,28 @@ const Admin = {
 
   async loadBilling() {
     try {
-      const res = await fetch('/api/admin/billing');
+      const [res, payRes] = await Promise.all([
+        fetch('/api/admin/billing'),
+        fetch('/api/admin/billing/payments')
+      ]);
       const data = await window.readApiJson(res);
       this.billingSummary = data.summary || {};
       this.billingItems = Array.isArray(data.items) ? data.items : [];
+      if (payRes.ok) {
+        const payData = await window.readApiJson(payRes);
+        this.billingPayments = Array.isArray(payData.payments) ? payData.payments : [];
+      }
       this.updateBillingBadge();
       this.renderBilling();
+      this.renderBillingPayments();
     } catch (e) {
       this._toast(e.message || 'Error cargando facturación', 'danger');
     }
+  },
+
+  setBillingSearch(query) {
+    this.billingSearch = (query || '').trim().toLowerCase();
+    this.renderBilling();
   },
 
   setBillingFilter(filter) {
@@ -2949,6 +2320,7 @@ const Admin = {
       all: 'billing-filter-all',
       overdue: 'billing-filter-overdue',
       expiring_soon: 'billing-filter-expiring',
+      suspended: 'billing-filter-suspended',
       ok: 'billing-filter-ok'
     };
     const activeEl = document.getElementById(map[this.billingFilter] || 'billing-filter-all');
@@ -2976,8 +2348,16 @@ const Admin = {
     const tbody = document.getElementById('admin-billing-tbody');
     if (!tbody) return;
     const filtered = this.billingItems.filter(it => {
-      if (this.billingFilter === 'all') return true;
-      return it.urgency === this.billingFilter;
+      if (this.billingFilter === 'suspended') {
+        if (!it.suspended) return false;
+      } else if (this.billingFilter !== 'all') {
+        if (it.urgency !== this.billingFilter) return false;
+      }
+      if (this.billingSearch) {
+        const hay = `${it.name || ''} ${it.id || ''} ${it.owner_username || ''} ${it.owner_email || ''} ${it.plan_name || ''}`.toLowerCase();
+        if (!hay.includes(this.billingSearch)) return false;
+      }
+      return true;
     });
 
     if (!filtered.length) {
@@ -3023,6 +2403,9 @@ const Admin = {
       const renewBtn = it.billing_type !== 'free'
         ? `<button type="button" class="btn btn-primary btn-xs" onclick="Admin.renewInstanceBilling('${this._esc(it.id)}')">${this._esc(this._t('billing_btn_renew', 'Renovar'))}</button>`
         : '';
+      const suspBtnLabel = it.suspended
+        ? this._t('admin_btn_resume', 'Reactivar')
+        : this._t('admin_btn_suspend', 'Suspender');
 
       return `<tr>
         <td><strong>${this._esc(it.name)}</strong>${ownerLine}</td>
@@ -3032,11 +2415,89 @@ const Admin = {
         <td>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             ${renewBtn}
-            <button type="button" class="btn btn-outline btn-xs" onclick="Admin.openInstanceModal('${this._esc(it.id)}')">${this._esc(this._t('admin_btn_edit', 'Editar'))}</button>
+            <button type="button" class="btn btn-outline btn-xs" onclick="Admin.toggleSuspendFromBilling('${this._esc(it.id)}', ${!it.suspended})">${this._esc(suspBtnLabel)}</button>
+            <button type="button" class="btn btn-outline btn-xs" onclick="Admin.openBillingEditForm('${this._esc(it.id)}')">${this._esc(this._t('admin_btn_edit', 'Editar'))}</button>
           </div>
         </td>
       </tr>`;
     }).join('');
+  },
+
+  openBillingEditForm(instId) {
+    const it = this.billingItems.find(x => x.id === instId);
+    const card = document.getElementById('admin-billing-edit-card');
+    if (!it || !card) return;
+    this._clearFormErrors('admin-billing-edit-card', 'billing-edit-error');
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+    const titleEl = document.getElementById('billing-edit-title');
+    if (titleEl) titleEl.textContent = `${this._t('billing_edit_title', 'Editar Facturación del Servidor')}: ${it.name}`;
+    setVal('billing-edit-id', it.id);
+    setVal('billing-edit-plan-name', it.plan_name || '');
+    setVal('billing-edit-type', it.billing_type || 'recurring');
+    setVal('billing-edit-cycle', it.billing_cycle || 'monthly');
+    setVal('billing-edit-amount', it.billing_amount != null ? it.billing_amount : 0);
+    setVal('billing-edit-currency', it.billing_currency || 'USD');
+    setVal('billing-edit-next-date', it.next_billing_date || '');
+    setVal('billing-edit-status', it.billing_status || 'active');
+    card.style.display = 'block';
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  },
+
+  closeBillingEditForm() {
+    const card = document.getElementById('admin-billing-edit-card');
+    if (card) card.style.display = 'none';
+  },
+
+  async saveBillingEdit() {
+    this._clearFormErrors('admin-billing-edit-card', 'billing-edit-error');
+    const instId = document.getElementById('billing-edit-id')?.value || '';
+    if (!instId) return;
+    const btn = document.getElementById('billing-edit-save-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const payload = {
+        plan_name: (document.getElementById('billing-edit-plan-name')?.value || '').trim(),
+        billing_type: document.getElementById('billing-edit-type')?.value || 'recurring',
+        billing_cycle: document.getElementById('billing-edit-cycle')?.value || 'monthly',
+        billing_amount: Number(document.getElementById('billing-edit-amount')?.value || 0),
+        billing_currency: document.getElementById('billing-edit-currency')?.value || 'USD',
+        next_billing_date: (document.getElementById('billing-edit-next-date')?.value || '').trim(),
+        billing_status: document.getElementById('billing-edit-status')?.value || 'active'
+      };
+      const res = await fetch(`/api/admin/instances/${encodeURIComponent(instId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      await window.readApiJson(res);
+      this._toast(this._t('admin_saved_ok', 'Guardado correctamente'), 'success');
+      this.closeBillingEditForm();
+      await Promise.all([this.loadBilling(), this.loadHub()]);
+    } catch (e) {
+      const msg = e.message || 'Error guardando facturación';
+      this._showFormError('billing-edit-error', msg);
+      this._toast(msg, 'danger');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async toggleSuspendFromBilling(instId, suspend) {
+    try {
+      const res = await fetch(`/api/admin/instances/${encodeURIComponent(instId)}/suspend`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ suspended: suspend })
+      });
+      await window.readApiJson(res);
+      this._toast(
+        suspend ? this._t('admin_suspended_ok', 'Instancia suspendida') : this._t('admin_resumed_ok', 'Instancia reactivada'),
+        'info'
+      );
+      await Promise.all([this.loadBilling(), this.loadHub()]);
+    } catch (e) {
+      this._toast(e.message || 'Error', 'danger');
+    }
   },
 
   async renewInstanceBilling(instId) {
@@ -3094,12 +2555,18 @@ const Admin = {
     if (exEl) exEl.checked = cfg.notify_expirations !== false;
 
     if (badgeEl) {
-      if (cfg.enabled && cfg.chat_id) {
-        badgeEl.textContent = this._t('admin_smtp_badge_on', 'Activo');
-        badgeEl.className = 'badge badge-success';
-      } else {
+      if (!cfg.enabled) {
         badgeEl.textContent = this._t('admin_smtp_badge_off', 'Deshabilitado');
         badgeEl.className = 'badge badge-muted';
+      } else if (!cfg.has_token && !cfg.bot_token) {
+        badgeEl.textContent = this._t('admin_tg_badge_no_token', 'Falta Bot Token');
+        badgeEl.className = 'badge badge-warning';
+      } else if (!cfg.chat_id) {
+        badgeEl.textContent = this._t('admin_tg_badge_no_chat', 'Falta Chat ID');
+        badgeEl.className = 'badge badge-warning';
+      } else {
+        badgeEl.textContent = this._t('admin_smtp_badge_on', 'Activo');
+        badgeEl.className = 'badge badge-success';
       }
     }
   },
@@ -3236,6 +2703,103 @@ const Admin = {
     } finally {
       if (btn) btn.disabled = false;
     }
+  },
+
+  renderBillingPayments() {
+    const tbody = document.getElementById('admin-billing-payments-tbody');
+    if (!tbody) return;
+    if (!this.billingPayments.length) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">${this._esc(this._t('billing_payments_empty', 'Sin pagos registrados todavía.'))}</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = this.billingPayments.map(p => {
+      const dt = (p.created_at || '').replace('T', ' ').slice(0, 16);
+      const amt = `${Number(p.amount || 0).toFixed(2)} ${this._esc(p.currency || 'USD')}`;
+      const planStr = `${p.plan_name || this._t('create_srv_plan_custom', 'Personalizado')} · ${this._formatBillingCycle(p.billing_cycle)}`;
+      return `<tr>
+        <td style="font-size:0.8rem; color:var(--text-muted);">${this._esc(dt)}</td>
+        <td><strong>${this._esc(p.instance_name || p.instance_id)}</strong></td>
+        <td>${this._esc(p.owner_username || '-')}</td>
+        <td>${this._esc(planStr)}</td>
+        <td><strong>${amt}</strong></td>
+        <td><code>${this._esc(p.new_due_date || '-')}</code></td>
+      </tr>`;
+    }).join('');
+  },
+
+  async loadNotificationLogs() {
+    try {
+      const res = await fetch('/api/admin/notifications/logs');
+      if (!res.ok) return;
+      const data = await window.readApiJson(res);
+      this.notificationLogs = Array.isArray(data.logs) ? data.logs : [];
+      this.renderNotificationLogs();
+    } catch (_) {}
+  },
+
+  renderNotificationLogs() {
+    const tbody = document.getElementById('admin-notif-logs-tbody');
+    if (!tbody) return;
+    if (!this.notificationLogs.length) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">${this._esc(this._t('admin_notif_logs_empty', 'Sin envíos registrados todavía.'))}</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = this.notificationLogs.map(n => {
+      const dt = (n.created_at || '').replace('T', ' ').slice(0, 16);
+      const isOk = n.status === 'ok';
+      const badge = isOk
+        ? `<span class="badge badge-success">OK</span>`
+        : `<span class="badge badge-danger" title="${this._esc(n.detail || '')}">Error</span>`;
+      const chan = n.channel === 'telegram' ? 'Telegram' : 'SMTP';
+      return `<tr>
+        <td style="font-size:0.8rem; color:var(--text-muted);">${this._esc(dt)}</td>
+        <td><span class="badge badge-muted">${chan}</span></td>
+        <td style="font-size:0.82rem;">${this._esc(n.recipient || '-')}</td>
+        <td style="font-size:0.82rem;">${this._esc(n.subject || '-')}</td>
+        <td>${badge}</td>
+      </tr>`;
+    }).join('');
+  },
+
+  downloadDbBackup() {
+    window.open('/api/admin/db/backup', '_blank');
+  },
+
+  async resendWelcomeEmail(instId) {
+    try {
+      const res = await fetch(`/api/admin/instances/${encodeURIComponent(instId)}/resend-welcome`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await window.readApiJson(res);
+      this._toast(this._tf('admin_resend_welcome_ok', [data.to || ''], `Correo de bienvenida reenviado a ${data.to || ''}`), 'success');
+      this.loadNotificationLogs();
+    } catch (e) {
+      this._toast(e.message || 'Error reenviando correo', 'danger');
+    }
+  },
+
+  async openEmailPreview() {
+    const sel = document.getElementById('admin-smtp-preview-select');
+    const tpl = sel ? sel.value : 'welcome';
+    try {
+      const res = await fetch(`/api/admin/smtp/preview?template=${encodeURIComponent(tpl)}`);
+      const data = await window.readApiJson(res);
+      const subjEl = document.getElementById('admin-email-preview-subject');
+      const frame = document.getElementById('admin-email-preview-frame');
+      const modal = document.getElementById('admin-email-preview-modal');
+      if (subjEl) subjEl.textContent = data.subject || '--';
+      if (frame) frame.srcdoc = data.html || '';
+      if (modal) modal.classList.add('open');
+    } catch (e) {
+      this._toast(e.message || 'Error cargando vista previa', 'danger');
+    }
+  },
+
+  closeEmailPreview() {
+    const modal = document.getElementById('admin-email-preview-modal');
+    if (modal) modal.classList.remove('open');
   }
 };
 window.Admin = Admin;

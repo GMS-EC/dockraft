@@ -11,11 +11,90 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("dockraft.database")
 
 _PBKDF2_ITERATIONS = 260_000
+
+
+def _get_db_secret_key() -> str:
+    try:
+        from app.config import settings
+        return str(getattr(settings, "secret_key", "") or "")
+    except Exception:
+        return os.getenv("SECRET_KEY", "")
+
+
+def _derive_enc_keys(secret_key: str) -> Tuple[bytes, bytes]:
+    base = secret_key.encode("utf-8")
+    enc_key = hashlib.sha256(b"dockraft:db-enc:v1:" + base).digest()
+    mac_key = hashlib.sha256(b"dockraft:db-mac:v1:" + base).digest()
+    return enc_key, mac_key
+
+
+def _encrypt_secret(plain: str) -> str:
+    val = str(plain or "")
+    if not val:
+        return ""
+    if val.startswith("enc1$"):
+        return val
+    secret_key = _get_db_secret_key()
+    if not secret_key:
+        return val
+    enc_key, mac_key = _derive_enc_keys(secret_key)
+    nonce = secrets.token_bytes(16)
+    pt = val.encode("utf-8")
+    ct = bytearray(len(pt))
+    counter = 0
+    offset = 0
+    while offset < len(pt):
+        block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        take = min(len(block), len(pt) - offset)
+        for i in range(take):
+            ct[offset + i] = pt[offset + i] ^ block[i]
+        offset += take
+        counter += 1
+    ct_bytes = bytes(ct)
+    tag = hmac.new(mac_key, b"enc1:" + nonce + ct_bytes, hashlib.sha256).hexdigest()
+    return f"enc1${nonce.hex()}${ct_bytes.hex()}${tag}"
+
+
+def _decrypt_secret(stored: str) -> str:
+    val = str(stored or "")
+    if not val:
+        return ""
+    if not val.startswith("enc1$"):
+        return val
+    secret_key = _get_db_secret_key()
+    if not secret_key:
+        return ""
+    try:
+        parts = val.split("$")
+        if len(parts) != 4 or parts[0] != "enc1":
+            return ""
+        nonce = bytes.fromhex(parts[1])
+        ct_bytes = bytes.fromhex(parts[2])
+        tag = parts[3]
+        enc_key, mac_key = _derive_enc_keys(secret_key)
+        expected_tag = hmac.new(mac_key, b"enc1:" + nonce + ct_bytes, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(tag, expected_tag):
+            logger.warning("[Dockraft] Secret decryption MAC mismatch in kv_meta.")
+            return ""
+        pt = bytearray(len(ct_bytes))
+        counter = 0
+        offset = 0
+        while offset < len(ct_bytes):
+            block = hmac.new(enc_key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+            take = min(len(block), len(ct_bytes) - offset)
+            for i in range(take):
+                pt[offset + i] = ct_bytes[offset + i] ^ block[i]
+            offset += take
+            counter += 1
+        return bytes(pt).decode("utf-8")
+    except Exception:
+        logger.warning("[Dockraft] Failed to decrypt secret in kv_meta.")
+        return ""
 
 
 def _now_iso() -> str:
@@ -209,6 +288,35 @@ class DockraftDB:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS billing_payments (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        instance_id TEXT NOT NULL,
+                        instance_name TEXT NOT NULL DEFAULT '',
+                        owner_username TEXT NOT NULL DEFAULT '',
+                        plan_name TEXT NOT NULL DEFAULT '',
+                        billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+                        amount REAL NOT NULL DEFAULT 0.0,
+                        currency TEXT NOT NULL DEFAULT 'USD',
+                        previous_due_date TEXT NOT NULL DEFAULT '',
+                        new_due_date TEXT NOT NULL DEFAULT '',
+                        recorded_by TEXT NOT NULL DEFAULT 'admin',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_billing_payments_created
+                        ON billing_payments(created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS notification_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        channel TEXT NOT NULL,
+                        recipient TEXT NOT NULL DEFAULT '',
+                        subject TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'ok',
+                        detail TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_notif_logs_created
+                        ON notification_logs(created_at DESC);
                     """
                 )
                 existing_user_cols = {
@@ -1182,6 +1290,7 @@ class DockraftDB:
             "from_name": "Dockraft",
             "use_tls": True,
             "panel_url": "",
+            "support_contact": "",
         }
         if not raw:
             return defaults
@@ -1191,22 +1300,27 @@ class DockraftDB:
                 defaults.update(parsed)
         except Exception:
             pass
+        defaults["password"] = _decrypt_secret(str(defaults.get("password") or ""))
         return defaults
 
     def save_smtp_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         current = self.get_smtp_config()
+        plain_pwd = str(cfg.get("password", current.get("password", "")) or "")
         merged = {
             "enabled": bool(cfg.get("enabled", current.get("enabled", False))),
             "host": str(cfg.get("host", current.get("host", "")) or "").strip(),
             "port": int(cfg.get("port", current.get("port", 587)) or 587),
             "username": str(cfg.get("username", current.get("username", "")) or "").strip(),
-            "password": str(cfg.get("password", current.get("password", "")) or ""),
+            "password": plain_pwd,
             "from_addr": str(cfg.get("from_addr", current.get("from_addr", "")) or "").strip(),
             "from_name": str(cfg.get("from_name", current.get("from_name", "Dockraft")) or "Dockraft").strip() or "Dockraft",
             "use_tls": bool(cfg.get("use_tls", current.get("use_tls", True))),
             "panel_url": str(cfg.get("panel_url", current.get("panel_url", "")) or "").strip(),
+            "support_contact": str(cfg.get("support_contact", current.get("support_contact", "")) or "").strip(),
         }
-        self.set_meta("smtp_config", json.dumps(merged, ensure_ascii=False))
+        stored = dict(merged)
+        stored["password"] = _encrypt_secret(plain_pwd)
+        self.set_meta("smtp_config", json.dumps(stored, ensure_ascii=False))
         return merged
 
     # --- Global Admin Telegram Configuration ---
@@ -1229,20 +1343,24 @@ class DockraftDB:
                 defaults.update(parsed)
         except Exception:
             pass
+        defaults["bot_token"] = _decrypt_secret(str(defaults.get("bot_token") or ""))
         return defaults
 
     def save_telegram_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         current = self.get_telegram_config()
+        plain_tok = str(cfg.get("bot_token", current.get("bot_token", "")) or "").strip()
         merged = {
             "enabled": bool(cfg.get("enabled", current.get("enabled", False))),
-            "bot_token": str(cfg.get("bot_token", current.get("bot_token", "")) or "").strip(),
+            "bot_token": plain_tok,
             "chat_id": str(cfg.get("chat_id", current.get("chat_id", "")) or "").strip(),
             "notify_crashes": bool(cfg.get("notify_crashes", current.get("notify_crashes", True))),
             "notify_failures": bool(cfg.get("notify_failures", current.get("notify_failures", True))),
             "notify_renewals": bool(cfg.get("notify_renewals", current.get("notify_renewals", True))),
             "notify_expirations": bool(cfg.get("notify_expirations", current.get("notify_expirations", True))),
         }
-        self.set_meta("admin_telegram_config", json.dumps(merged, ensure_ascii=False))
+        stored = dict(merged)
+        stored["bot_token"] = _encrypt_secret(plain_tok)
+        self.set_meta("admin_telegram_config", json.dumps(stored, ensure_ascii=False))
         return merged
 
     # --- Billing Automation & Lifecycle State ---
@@ -1291,6 +1409,128 @@ class DockraftDB:
 
     def save_billing_lifecycle_state(self, state: Dict[str, Any]) -> None:
         self.set_meta("billing_lifecycle_state", json.dumps(state, ensure_ascii=False))
+
+    # --- Billing Payments History ---
+    def record_billing_payment(
+        self,
+        *,
+        instance_id: str,
+        instance_name: str = "",
+        owner_username: str = "",
+        plan_name: str = "",
+        billing_cycle: str = "monthly",
+        amount: float = 0.0,
+        currency: str = "USD",
+        previous_due_date: str = "",
+        new_due_date: str = "",
+        recorded_by: str = "admin",
+    ) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO billing_payments (
+                        instance_id, instance_name, owner_username, plan_name,
+                        billing_cycle, amount, currency, previous_due_date,
+                        new_due_date, recorded_by, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(instance_id),
+                        str(instance_name or ""),
+                        str(owner_username or ""),
+                        str(plan_name or ""),
+                        str(billing_cycle or "monthly"),
+                        float(amount or 0.0),
+                        str(currency or "USD"),
+                        str(previous_due_date or ""),
+                        str(new_due_date or ""),
+                        str(recorded_by or "admin"),
+                        _now_iso(),
+                    ),
+                )
+                conn.commit()
+                return int(cur.lastrowid or 0)
+            finally:
+                conn.close()
+
+    def list_billing_payments(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM billing_payments ORDER BY id DESC LIMIT ?",
+                    (max(1, min(200, int(limit))),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    # --- Notification Delivery Logs ---
+    def record_notification_log(
+        self,
+        channel: str,
+        recipient: str = "",
+        subject: str = "",
+        status: str = "ok",
+        detail: str = "",
+    ) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO notification_logs (channel, recipient, subject, status, detail, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(channel or ""),
+                        str(recipient or "")[:200],
+                        str(subject or "")[:240],
+                        str(status or "ok")[:32],
+                        str(detail or "")[:400],
+                        _now_iso(),
+                    ),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM notification_logs
+                    WHERE id NOT IN (
+                        SELECT id FROM notification_logs ORDER BY id DESC LIMIT 150
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_notification_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM notification_logs ORDER BY id DESC LIMIT ?",
+                    (max(1, min(150, int(limit))),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def create_backup_file(self, dest_path: Path) -> Path:
+        """Creates a consistent WAL-safe SQLite backup at dest_path."""
+        dest = Path(dest_path).resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            src_conn = self._connect()
+            dst_conn = sqlite3.connect(str(dest), timeout=10.0)
+            try:
+                src_conn.backup(dst_conn)
+                dst_conn.commit()
+            finally:
+                dst_conn.close()
+                src_conn.close()
+        return dest
 
 
 def _parse_ram_mb_safe(val: str) -> int:

@@ -10,6 +10,7 @@ from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, List
+from urllib.parse import urlparse
 import httpx
 
 from app.config import settings
@@ -18,6 +19,34 @@ from app.core.fs_utils import atomic_write_json
 from app.core.instance_context import ScopedManagerProxy, get_current_instance_id, run_in_thread_with_context
 
 logger = logging.getLogger("dockraft.webhooks")
+
+_ALLOWED_DISCORD_HOSTS = {
+    "discord.com",
+    "discordapp.com",
+    "ptb.discord.com",
+    "canary.discord.com",
+}
+
+
+def validate_discord_webhook_url(url: str) -> str:
+    """Validates that a Discord webhook URL uses HTTPS on an official Discord host."""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or host not in _ALLOWED_DISCORD_HOSTS
+        or parsed.username is not None
+        or parsed.password is not None
+        or not parsed.path.startswith("/api/webhooks/")
+        or len(parsed.path) <= len("/api/webhooks/")
+    ):
+        raise ValueError(
+            "URL de Webhook de Discord inválida. Debe usar https://discord.com/api/webhooks/..."
+        )
+    return cleaned
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "discord": {
@@ -81,19 +110,23 @@ class WebhookManager:
     SECRET_MASK = "••••••••••••"
 
     def save_config(self, new_config: Dict[str, Any]) -> Dict[str, Any]:
-        """Updates and persists webhook configuration to webhooks.json."""
-        secret_fields = {
-            "discord": ("webhook_url",),
-            "telegram": ("bot_token",),
-            "email": ("smtp_password",),
-        }
-        for section in ["discord", "telegram", "email", "events"]:
-            if section in new_config and isinstance(new_config[section], dict):
-                incoming = dict(new_config[section])
-                for field in secret_fields.get(section, ()):
-                    if incoming.get(field) == self.SECRET_MASK:
-                        incoming.pop(field, None)
-                self.config[section].update(incoming)
+        """Updates and persists server webhook configuration (Discord + events only)."""
+        if "discord" in new_config and isinstance(new_config["discord"], dict):
+            incoming = dict(new_config["discord"])
+            if incoming.get("webhook_url") == self.SECRET_MASK:
+                incoming.pop("webhook_url", None)
+            elif "webhook_url" in incoming:
+                incoming["webhook_url"] = validate_discord_webhook_url(incoming.get("webhook_url", ""))
+            self.config["discord"].update(incoming)
+
+        if "events" in new_config and isinstance(new_config["events"], dict):
+            self.config["events"].update(dict(new_config["events"]))
+
+        # Per-server Telegram and Email channels are disabled; global notifications live in Admin -> Notifications
+        if isinstance(self.config.get("telegram"), dict):
+            self.config["telegram"]["enabled"] = False
+        if isinstance(self.config.get("email"), dict):
+            self.config["email"]["enabled"] = False
         
         try:
             db.save_webhooks(self.instance_id, self.config)
@@ -171,6 +204,7 @@ class WebhookManager:
         url = cfg.get("webhook_url", "").strip()
         if not url:
             raise ValueError("URL de Discord Webhook no configurada")
+        url = validate_discord_webhook_url(url)
 
         info = self._get_server_info()
         server_name = info["name"]
@@ -447,10 +481,11 @@ class WebhookManager:
         try:
             if channel == "discord":
                 await self.send_discord(test_title, test_message, color=0x5865f2, fields=test_fields)
-            elif channel == "telegram":
-                await self.send_telegram(test_title, test_message, fields=test_fields)
-            elif channel == "email":
-                await self.send_email(test_title, test_message, color=0x5865f2, fields=test_fields)
+            elif channel in ("telegram", "email"):
+                return {
+                    "status": "error",
+                    "message": "Los canales Telegram y Correo solo se configuran desde Administración → Notificaciones.",
+                }
             else:
                 return {"status": "error", "message": f"Canal desconocido: '{channel}'"}
                 
@@ -464,17 +499,42 @@ class WebhookManager:
         # Ensure fields are populated if not provided
         effective_fields = fields if fields is not None else self._build_default_fields(event_type, color)
 
-        # Forward critical operational alerts (crashes / low TPS failures) to Admin Telegram
+        # Forward critical operational alerts (crashes / low TPS / failed tasks) to Admin Telegram
         if event_type == "server_crash":
             try:
                 from app.core.admin_notifications import dispatch_admin_telegram_bg
-                dispatch_admin_telegram_bg("crashes", title, message, effective_fields)
+                dispatch_admin_telegram_bg(
+                    "crashes",
+                    title,
+                    message,
+                    effective_fields,
+                    severity="critical",
+                    action_hint="Revisa la consola y los registros de caída del servidor.",
+                )
             except Exception:
                 pass
         elif event_type == "low_tps":
             try:
                 from app.core.admin_notifications import dispatch_admin_telegram_bg
-                dispatch_admin_telegram_bg("failures", title, message, effective_fields)
+                dispatch_admin_telegram_bg(
+                    "failures",
+                    title,
+                    message,
+                    effective_fields,
+                    severity="warning",
+                )
+            except Exception:
+                pass
+        elif event_type == "task_executed" and color in (0xda3633, 0xf85149):
+            try:
+                from app.core.admin_notifications import dispatch_admin_telegram_bg
+                dispatch_admin_telegram_bg(
+                    "failures",
+                    title,
+                    message,
+                    effective_fields,
+                    severity="warning",
+                )
             except Exception:
                 pass
 
@@ -500,17 +560,11 @@ class WebhookManager:
             )
 
     async def _async_dispatch_all(self, title: str, message: str, color: int, fields: Optional[List[Dict[str, Any]]]) -> None:
-        """Internal worker sending alerts to all enabled channels."""
+        """Internal worker sending per-server alerts to Discord."""
         tasks = []
 
         if self.config.get("discord", {}).get("enabled"):
             tasks.append(self._safe_call(self.send_discord, "Discord", title, message, color, fields))
-
-        if self.config.get("telegram", {}).get("enabled"):
-            tasks.append(self._safe_call(self.send_telegram, "Telegram", title, message, fields))
-
-        if self.config.get("email", {}).get("enabled"):
-            tasks.append(self._safe_call(self.send_email, "Email", title, message, color, fields))
 
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

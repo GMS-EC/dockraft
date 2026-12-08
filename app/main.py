@@ -445,6 +445,7 @@ async def login_page(request: Request):
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,
             "session_expired": session_expired,
+            "multi_user": bool(getattr(settings, "multi_user", False)),
         },
     )
     if session_expired:
@@ -487,6 +488,9 @@ async def root(request: Request):
                 "max_disk_gb": float(r.get("max_disk_gb", 10.0)),
                 "max_backups": int(r.get("max_backups", 5)),
                 "suspended": bool(r.get("suspended", 0)),
+                "billing_type": r.get("billing_type", "recurring") or "recurring",
+                "billing_status": r.get("billing_status", "active") or "active",
+                "next_billing_date": r.get("next_billing_date", "") or "",
             }
             for r in rows
         ]
@@ -541,6 +545,37 @@ async def root(request: Request):
         "instances": accessible_instances,
     }
 
+    billing_banner_info: Dict[str, Any] = {
+        "next_billing_date": "",
+        "days_remaining": None,
+        "delete_scheduled_date": "",
+        "show_expiring_warning": False,
+    }
+    if view_mode == "server" and active_inst_row:
+        b_type = active_inst_row.get("billing_type", "recurring")
+        b_status = active_inst_row.get("billing_status", "active")
+        raw_due = (active_inst_row.get("next_billing_date") or "").strip()
+        if b_type == "recurring" and b_status != "free" and raw_due:
+            try:
+                from datetime import date as _date, timedelta as _td
+                due_d = _date.fromisoformat(raw_due)
+                days_rem = (due_d - _date.today()).days
+                auto_cfg = db.get_billing_automation_config()
+                del_date_str = ""
+                if (active_inst_row.get("suspended") or b_status == "overdue") and auto_cfg.get("auto_delete", True):
+                    susp_d = due_d + _td(days=int(auto_cfg.get("suspend_after_days", 1) or 1))
+                    del_d = susp_d + _td(days=int(auto_cfg.get("grace_days_before_delete", 7) or 7))
+                    del_date_str = del_d.isoformat()
+                rem_days = int(auto_cfg.get("remind_days_before", 3) or 3)
+                billing_banner_info = {
+                    "next_billing_date": raw_due,
+                    "days_remaining": days_rem,
+                    "delete_scheduled_date": del_date_str,
+                    "show_expiring_warning": bool(not is_admin and not active_inst_row.get("suspended") and 0 <= days_rem <= rem_days),
+                }
+            except ValueError:
+                pass
+
     resp = templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -555,6 +590,7 @@ async def root(request: Request):
             "accessible_instances": accessible_instances,
             "display_address": dockraft_ctx["active_instance"].get("display_address", ""),
             "instance_suspended": bool(dockraft_ctx["active_instance"].get("suspended", False)),
+            "billing_banner_info": billing_banner_info,
             "app_name": "Dockraft",
             "app_version": APP_VERSION,
             "asset_v": START_TIME_TOKEN,

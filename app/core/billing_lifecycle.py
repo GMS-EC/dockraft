@@ -226,7 +226,7 @@ class BillingLifecycleManager:
                     summary["reminded_due"] += 1
 
                 # 3. Auto-suspend the day after due date (default D+1)
-                if ref_today >= suspend_day and ref_today < delete_date:
+                if ref_today >= suspend_day:
                     if auto_suspend and (not inst.get("suspended") or inst.get("billing_status") != "overdue"):
                         rt = instance_registry.get(inst_id)
                         try:

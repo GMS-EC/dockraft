@@ -21,7 +21,7 @@ services:
       - PGID=${PGID:-1000}
       # Modo Multi-Usuario con SQLite (false = multi-instancia bajo tu usuario admin; true = habilita crear cuentas de clientes)
       - MULTI_USER=${MULTI_USER:-false}
-      - INSTANCES_DIR=${INSTANCES_DIR:-/server_instances}
+      - INSTANCES_DIR=/server_instances
       # Si usas Playit.gg en el servidor base (host), asigna manualmente la IP/dominio de cada servidor desde el Hub.
       # Zona horaria del servidor (ej. America/Guayaquil, Europe/Madrid, America/Mexico_City)
       - TZ=${TZ:-America/Guayaquil}

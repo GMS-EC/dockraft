@@ -431,6 +431,17 @@ class BackupManager:
                     target_zip.unlink()
                 except Exception:
                     pass
+            try:
+                from app.core.admin_notifications import dispatch_admin_telegram_bg
+                dispatch_admin_telegram_bg(
+                    "failures",
+                    "⚠️ Error creando respaldo",
+                    f"Falló la creación del respaldo ({origin}): {e}",
+                    fields=[{"name": "Alcance", "value": clean_scope}],
+                    severity="critical",
+                )
+            except Exception:
+                pass
             raise HTTPException(status_code=500, detail=f"Failed to create backup: {str(e)}")
 
     def get_backup_path(self, filename: str) -> Path:

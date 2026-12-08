@@ -23,6 +23,13 @@ _EVENT_FLAG_MAP = {
     "expirations": "notify_expirations",
 }
 
+_SEVERITY_PREFIX = {
+    "critical": "🔴 CRÍTICO",
+    "warning": "🟡 AVISO",
+    "success": "🟢 OK",
+    "info": "ℹ️ INFO",
+}
+
 
 def sanitize_telegram_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Returns Admin Telegram configuration safe for API responses (masks bot_token)."""
@@ -45,6 +52,9 @@ async def send_telegram_message(
     title: str,
     message: str,
     fields: Optional[List[Dict[str, Any]]] = None,
+    *,
+    severity: str = "info",
+    action_hint: str = "",
 ) -> None:
     """Sends an HTML-formatted message via Telegram Bot API."""
     token = (bot_token or "").strip()
@@ -52,8 +62,9 @@ async def send_telegram_message(
     if not token or not cid:
         raise ValueError("Bot Token o Chat ID de Telegram no configurados.")
 
+    sev_label = _SEVERITY_PREFIX.get((severity or "info").lower(), "ℹ️ INFO")
     lines = [
-        f"<b>{html.escape(str(title))}</b>",
+        f"<b>[{html.escape(sev_label)}] {html.escape(str(title))}</b>",
         "",
         html.escape(str(message)).replace("**", ""),
         "",
@@ -65,6 +76,10 @@ async def send_telegram_message(
             lines.append(f"• <b>{fname}:</b> <code>{fval}</code>")
         lines.append("")
 
+    if action_hint:
+        lines.append(f"👉 <b>Acción sugerida:</b> {html.escape(action_hint)}")
+        lines.append("")
+
     now_str = datetime.now().strftime("%d/%m/%Y %H:%M")
     lines.append(f"<i>⏰ {now_str} • Dockraft Admin</i>")
 
@@ -74,10 +89,21 @@ async def send_telegram_message(
         "text": "\n".join(lines),
         "parse_mode": "HTML",
     }
-    async with httpx.AsyncClient(timeout=12.0) as client:
-        resp = await client.post(url, json=payload)
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Telegram API devolvió estado {resp.status_code}: {resp.text}")
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(url, json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Telegram API devolvió estado {resp.status_code}: {resp.text}")
+        try:
+            db.record_notification_log("telegram", cid, title, "ok", "Telegram OK")
+        except Exception:
+            pass
+    except Exception as exc:
+        try:
+            db.record_notification_log("telegram", cid, title, "error", str(exc)[:300])
+        except Exception:
+            pass
+        raise
 
 
 async def send_test_telegram(cfg: Dict[str, Any]) -> None:
@@ -85,12 +111,13 @@ async def send_test_telegram(cfg: Dict[str, Any]) -> None:
     await send_telegram_message(
         str(cfg.get("bot_token") or ""),
         str(cfg.get("chat_id") or ""),
-        "🔔 Prueba de Notificaciones Admin",
+        "Prueba de Notificaciones Admin",
         "La integración global de Telegram para alertas de caídas, fallas, renovaciones y vencimientos está funcionando correctamente.",
         fields=[
             {"name": "Panel", "value": "Dockraft Admin"},
             {"name": "Estado", "value": "✅ Conectado OK"},
         ],
+        severity="success",
     )
 
 
@@ -99,6 +126,9 @@ async def notify_admin_telegram(
     title: str,
     message: str,
     fields: Optional[List[Dict[str, Any]]] = None,
+    *,
+    severity: str = "info",
+    action_hint: str = "",
 ) -> bool:
     """Sends an Admin Telegram alert if enabled and subscribed to event_kind. Never raises."""
     try:
@@ -112,7 +142,15 @@ async def notify_admin_telegram(
         chat_id = str(cfg.get("chat_id") or "").strip()
         if not token or not chat_id:
             return False
-        await send_telegram_message(token, chat_id, title, message, fields=fields)
+        await send_telegram_message(
+            token,
+            chat_id,
+            title,
+            message,
+            fields=fields,
+            severity=severity,
+            action_hint=action_hint,
+        )
         return True
     except Exception as exc:
         logger.warning("[Dockraft Admin Telegram] Failed to send '%s' alert: %s", event_kind, exc)
@@ -124,15 +162,36 @@ def dispatch_admin_telegram_bg(
     title: str,
     message: str,
     fields: Optional[List[Dict[str, Any]]] = None,
+    *,
+    severity: str = "info",
+    action_hint: str = "",
 ) -> None:
     """Non-blocking dispatcher for Admin Telegram alerts from sync or async callers."""
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(notify_admin_telegram(event_kind, title, message, fields))
+        loop.create_task(
+            notify_admin_telegram(
+                event_kind,
+                title,
+                message,
+                fields,
+                severity=severity,
+                action_hint=action_hint,
+            )
+        )
     except RuntimeError:
         def _runner() -> None:
             try:
-                asyncio.run(notify_admin_telegram(event_kind, title, message, fields))
+                asyncio.run(
+                    notify_admin_telegram(
+                        event_kind,
+                        title,
+                        message,
+                        fields,
+                        severity=severity,
+                        action_hint=action_hint,
+                    )
+                )
             except Exception as exc:
                 logger.warning("[Dockraft Admin Telegram] Background dispatch error: %s", exc)
 

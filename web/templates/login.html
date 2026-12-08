@@ -101,9 +101,15 @@
       </button>
     </form>
 
+    {% if multi_user %}
+    <div class="login-footer-text" data-i18n="login_footer_note_multi">
+      Inicia sesión con tu cuenta de Dockraft para gestionar tus servidores.
+    </div>
+    {% else %}
     <div class="login-footer-text" data-i18n="login_footer_note">
       Acceso exclusivo para la administración del servidor Dockraft.
     </div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

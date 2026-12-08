@@ -1,16 +1,20 @@
 import calendar
 import json
+import os
 import re
 import secrets
 import shutil
+import tempfile
 import unicodedata
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from app.config import settings, build_default_runtime_config
 from app.core import admin_notifications, mailer
@@ -257,6 +261,12 @@ class UpdateUserRequest(BaseModel):
 
 class ResetUserPasswordRequest(BaseModel):
     new_password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    send_email: bool = False
+
+
+class ResendWelcomeRequest(BaseModel):
+    reset_password: bool = False
+    temporary_password: Optional[str] = Field(default=None, min_length=6, max_length=128)
 
 
 class CreateInstanceRequest(BaseModel):
@@ -345,6 +355,7 @@ class SmtpConfigRequest(BaseModel):
     from_name: str = "Dockraft"
     use_tls: bool = True
     panel_url: str = ""
+    support_contact: str = ""
 
 
 class SmtpTestRequest(BaseModel):
@@ -358,6 +369,7 @@ class SmtpTestRequest(BaseModel):
     from_name: Optional[str] = None
     use_tls: Optional[bool] = None
     panel_url: Optional[str] = None
+    support_contact: Optional[str] = None
 
 
 class SuspendRequest(BaseModel):
@@ -552,10 +564,33 @@ async def admin_reset_user_password(
         )
     final_pwd = (req.new_password if (req and req.new_password) else None) or f"Dk-{secrets.token_urlsafe(8)}"
     updated = db.update_user(user_id, password=final_pwd)
+    email_sent = False
+    email_error: Optional[str] = None
+    if req and req.send_email:
+        owner_email = (existing.get("email") or "").strip()
+        smtp_cfg = db.get_smtp_config()
+        if not owner_email:
+            email_error = "El usuario no tiene correo electrónico registrado."
+        elif not smtp_cfg.get("enabled") or not smtp_cfg.get("host"):
+            email_error = "El envío SMTP global no está habilitado o configurado."
+        else:
+            try:
+                await mailer.send_password_reset_email(
+                    smtp_cfg,
+                    to_addr=owner_email,
+                    username=existing["username"],
+                    full_name=existing.get("full_name") or "",
+                    password_plain=final_pwd,
+                )
+                email_sent = True
+            except Exception as exc:
+                email_error = str(exc)
     return {
         "status": "reset",
         "user": _sanitize_user(updated),  # type: ignore
         "temporary_password": final_pwd,
+        "email_sent": email_sent,
+        "email_error": email_error,
     }
 
 
@@ -781,7 +816,22 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
                         {"name": "Destinatario", "value": owner_email},
                         {"name": "Error", "value": email_error[:200]},
                     ],
+                    severity="warning",
                 )
+
+    await admin_notifications.notify_admin_telegram(
+        "renewals",
+        "🆕 Servidor Creado",
+        f"Se creó el servidor '{created['name']}'.",
+        fields=[
+            {"name": "Servidor", "value": created["name"]},
+            {"name": "Cliente", "value": (owner.get("full_name") or owner.get("username")) if owner else str(owner_id)},
+            {"name": "Plan", "value": created.get("plan_name") or "Personalizado"},
+            {"name": "Puerto / Conexión", "value": created.get("display_address") or f":{created.get('mc_port', 25565)}"},
+            {"name": "Vencimiento", "value": created.get("next_billing_date") or "Sin vencimiento"},
+        ],
+        severity="success",
+    )
 
     return {
         "status": "created",
@@ -913,6 +963,16 @@ async def admin_suspend_instance(
                     await rt.process_manager.stop_server()
         except Exception:
             pass
+    await admin_notifications.notify_admin_telegram(
+        "expirations",
+        "⛔ Servidor Suspendido" if new_state else "✅ Servidor Reactivado",
+        f"El administrador {'suspendió' if new_state else 'reactivó'} manualmente '{existing['name']}'.",
+        fields=[
+            {"name": "Servidor", "value": existing["name"]},
+            {"name": "Cliente", "value": existing.get("owner_username") or str(existing.get("owner_id", ""))},
+        ],
+        severity="warning" if new_state else "success",
+    )
     return {"status": "updated", "suspended": new_state, "instance": _format_instance_summary(updated)}  # type: ignore
 
 
@@ -1067,6 +1127,7 @@ async def admin_save_smtp(req: SmtpConfigRequest, admin: Dict[str, Any] = Depend
             "from_name": req.from_name.strip() or "Dockraft",
             "use_tls": req.use_tls,
             "panel_url": req.panel_url.strip(),
+            "support_contact": req.support_contact.strip(),
         }
     )
     return {"status": "saved", "smtp": mailer.sanitize_smtp_config(saved)}
@@ -1094,12 +1155,25 @@ async def admin_test_smtp(req: SmtpTestRequest, admin: Dict[str, Any] = Depends(
         cfg["use_tls"] = req.use_tls
     if req.panel_url is not None:
         cfg["panel_url"] = req.panel_url.strip()
+    if req.support_contact is not None:
+        cfg["support_contact"] = req.support_contact.strip()
 
     try:
         await mailer.send_test_email(cfg, to_addr)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Error enviando correo de prueba: {exc}")
     return {"status": "sent", "to_addr": to_addr}
+
+
+@router.get("/api/admin/smtp/preview")
+async def admin_preview_smtp(
+    template: str = Query(default="welcome"),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    try:
+        return mailer.render_email_preview(template, db.get_smtp_config())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # --- Billing Overview & Quick Renewal ---
@@ -1237,6 +1311,43 @@ async def admin_renew_billing(
 
     updated = db.update_instance(instance_id, **updates)
     billing_lifecycle.clear_instance_state(instance_id)
+
+    owner = db.get_user_by_id(int(existing["owner_id"])) if existing.get("owner_id") is not None else None
+    db.record_billing_payment(
+        instance_id=instance_id,
+        instance_name=existing["name"],
+        owner_username=(owner.get("username") if owner else existing.get("owner_username")) or "",
+        plan_name=existing.get("plan_name") or "",
+        billing_cycle=effective_cycle,
+        amount=float(existing.get("billing_amount") or 0.0),
+        currency=existing.get("billing_currency") or "USD",
+        previous_due_date=raw_due,
+        new_due_date=new_due.isoformat(),
+        recorded_by=str(admin.get("username") or "admin"),
+    )
+
+    email_sent = False
+    owner_email = (owner.get("email") or "").strip() if owner else ""
+    smtp_cfg = db.get_smtp_config()
+    if owner and owner_email and smtp_cfg.get("enabled") and smtp_cfg.get("host"):
+        try:
+            await mailer.send_billing_lifecycle_email(
+                smtp_cfg,
+                stage="renewed",
+                to_addr=owner_email,
+                username=owner.get("username") or "",
+                full_name=owner.get("full_name") or "",
+                server_name=existing["name"],
+                plan_name=existing.get("plan_name") or "",
+                billing_cycle=effective_cycle,
+                billing_amount=float(existing.get("billing_amount") or 0.0),
+                billing_currency=existing.get("billing_currency") or "USD",
+                due_date=new_due.isoformat(),
+            )
+            email_sent = True
+        except Exception:
+            email_sent = False
+
     await admin_notifications.notify_admin_telegram(
         "renewals",
         "💳 Servidor Renovado",
@@ -1244,13 +1355,17 @@ async def admin_renew_billing(
         fields=[
             {"name": "Servidor", "value": existing["name"]},
             {"name": "Cliente", "value": existing.get("owner_username") or str(existing.get("owner_id", ""))},
+            {"name": "Plan", "value": existing.get("plan_name") or "Personalizado"},
             {"name": "Ciclo", "value": effective_cycle},
+            {"name": "Monto", "value": f"{float(existing.get('billing_amount') or 0.0):.2f} {existing.get('billing_currency') or 'USD'}"},
             {"name": "Próximo cobro", "value": new_due.isoformat()},
         ],
+        severity="success",
     )
     return {
         "status": "renewed",
         "next_billing_date": new_due.isoformat(),
+        "email_sent": email_sent,
         "instance": _format_instance_summary(updated),  # type: ignore
     }
 
@@ -1378,3 +1493,90 @@ async def admin_save_billing_automation(
 async def admin_run_billing_lifecycle(admin: Dict[str, Any] = Depends(require_admin)):
     summary = await billing_lifecycle.run_check()
     return {"status": "ok", "summary": summary}
+
+
+@router.get("/api/admin/billing/payments")
+async def admin_list_billing_payments(
+    limit: int = Query(default=50, ge=1, le=200),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    return {"payments": db.list_billing_payments(limit=limit)}
+
+
+@router.get("/api/admin/notifications/logs")
+async def admin_list_notification_logs(
+    limit: int = Query(default=50, ge=1, le=150),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    return {"logs": db.list_notification_logs(limit=limit)}
+
+
+@router.post("/api/admin/instances/{instance_id}/resend-welcome")
+async def admin_resend_welcome_email(
+    instance_id: str,
+    req: Optional[ResendWelcomeRequest] = None,
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    inst = db.get_instance(instance_id)
+    if not inst:
+        raise HTTPException(status_code=404, detail="Instancia no encontrada.")
+    owner = db.get_user_by_id(int(inst["owner_id"])) if inst.get("owner_id") is not None else None
+    if not owner:
+        raise HTTPException(status_code=404, detail="Propietario no encontrado.")
+    owner_email = (owner.get("email") or "").strip()
+    if not owner_email:
+        raise HTTPException(status_code=400, detail="El propietario no tiene correo electrónico registrado.")
+    smtp_cfg = db.get_smtp_config()
+    if not smtp_cfg.get("enabled") or not smtp_cfg.get("host"):
+        raise HTTPException(status_code=400, detail="El envío SMTP global no está habilitado o configurado.")
+
+    temp_pwd: Optional[str] = None
+    if req and req.reset_password and owner.get("role") != "admin":
+        temp_pwd = req.temporary_password or f"Dk-{secrets.token_urlsafe(8)}"
+        db.update_user(int(owner["id"]), password=temp_pwd)
+
+    await mailer.send_server_welcome_email(
+        smtp_cfg,
+        to_addr=owner_email,
+        username=owner["username"],
+        full_name=owner.get("full_name", "") or "",
+        password_plain=temp_pwd,
+        server_name=inst["name"],
+        connect_address=inst.get("display_address", "") or "",
+        mc_port=int(inst.get("mc_port", 25565)),
+        plan_name=inst.get("plan_name", "") or "",
+        max_ram_mb=int(inst.get("max_ram_mb", 2048)),
+        max_cpu_cores=int(inst.get("max_cpu_cores", 2)),
+        max_disk_gb=float(inst.get("max_disk_gb", 10.0)),
+        billing_type=inst.get("billing_type", "recurring"),
+        billing_cycle=inst.get("billing_cycle", "monthly"),
+        billing_amount=float(inst.get("billing_amount") or 0.0),
+        billing_currency=inst.get("billing_currency", "USD"),
+        next_billing_date=inst.get("next_billing_date", "") or "",
+    )
+    return {"status": "sent", "to": owner_email}
+
+
+def _cleanup_temp_file(path_str: str) -> None:
+    try:
+        os.unlink(path_str)
+    except OSError:
+        pass
+
+
+@router.get("/api/admin/db/backup")
+async def admin_download_db_backup(admin: Dict[str, Any] = Depends(require_admin)):
+    fd, tmp_path = tempfile.mkstemp(prefix="dockraft_db_", suffix=".sqlite3")
+    os.close(fd)
+    try:
+        db.create_backup_file(Path(tmp_path))
+    except Exception as exc:
+        _cleanup_temp_file(tmp_path)
+        raise HTTPException(status_code=500, detail=f"No se pudo respaldar la base de datos: {exc}")
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return FileResponse(
+        tmp_path,
+        filename=f"dockraft-db-{ts}.sqlite3",
+        media_type="application/x-sqlite3",
+        background=BackgroundTask(_cleanup_temp_file, tmp_path),
+    )

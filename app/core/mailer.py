@@ -1,14 +1,17 @@
-"""Global SMTP mailer utilities for Dockraft (test emails and server welcome emails)."""
+"""Global SMTP mailer utilities for Dockraft (test, welcome, renewal, and billing lifecycle emails)."""
 from __future__ import annotations
 
 import asyncio
-import html
+import base64
 import logging
 import smtplib
+from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,7 @@ def sanitize_smtp_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "from_name": str(cfg.get("from_name") or "Dockraft"),
         "use_tls": bool(cfg.get("use_tls", True)),
         "panel_url": str(cfg.get("panel_url") or ""),
+        "support_contact": str(cfg.get("support_contact") or ""),
     }
 
 
@@ -55,172 +59,168 @@ def send_email_sync(
     if not from_addr:
         raise ValueError("El correo remitente (From) no está configurado.")
 
-    msg = MIMEMultipart("alternative")
+    alt_part = MIMEMultipart("alternative")
+    alt_part.attach(MIMEText(text_body, "plain", "utf-8"))
+    if html_body:
+        alt_part.attach(MIMEText(html_body, "html", "utf-8"))
+
+    logo_bytes = _get_logo_png_bytes() if (html_body and "cid:dockraft-logo" in html_body) else b""
+    if logo_bytes:
+        msg = MIMEMultipart("related")
+        msg.attach(alt_part)
+        img_part = MIMEImage(logo_bytes, _subtype="png")
+        img_part.add_header("Content-ID", "<dockraft-logo>")
+        img_part.add_header("Content-Disposition", "inline", filename="dockraft_logo.png")
+        msg.attach(img_part)
+    else:
+        msg = alt_part
+
     msg["Subject"] = subject
     msg["From"] = formataddr((from_name, from_addr)) if from_name else from_addr
     msg["To"] = to_addr.strip()
-    msg.attach(MIMEText(text_body, "plain", "utf-8"))
-    if html_body:
-        msg.attach(MIMEText(html_body, "html", "utf-8"))
 
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
-            if username:
-                server.login(username, password)
-            server.sendmail(from_addr, [to_addr.strip()], msg.as_string())
-    else:
-        with smtplib.SMTP(host, port, timeout=15) as server:
-            server.ehlo()
-            if use_tls:
-                server.starttls()
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+                if username:
+                    server.login(username, password)
+                server.sendmail(from_addr, [to_addr.strip()], msg.as_string())
+        else:
+            with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
-            if username:
-                server.login(username, password)
-            server.sendmail(from_addr, [to_addr.strip()], msg.as_string())
+                if use_tls:
+                    server.starttls()
+                    server.ehlo()
+                if username:
+                    server.login(username, password)
+                server.sendmail(from_addr, [to_addr.strip()], msg.as_string())
+        try:
+            from app.core.database import db
+            db.record_notification_log("email", to_addr.strip(), subject, "ok", "SMTP OK")
+        except Exception:
+            pass
+    except Exception as exc:
+        try:
+            from app.core.database import db
+            db.record_notification_log("email", to_addr.strip(), subject, "error", str(exc)[:300])
+        except Exception:
+            pass
+        raise
+
+
+_EMAIL_ENV: Optional[Environment] = None
+_LOGO_BYTES_CACHE: Optional[bytes] = None
+
+
+def _get_logo_png_bytes() -> bytes:
+    global _LOGO_BYTES_CACHE
+    if _LOGO_BYTES_CACHE is not None:
+        return _LOGO_BYTES_CACHE
+    candidates = []
+    try:
+        from app.config import BASE_DIR
+        candidates.append(BASE_DIR / "web" / "static" / "img" / "dockraft_logo.png")
+    except Exception:
+        pass
+    candidates.append(Path(__file__).resolve().parent.parent.parent / "web" / "static" / "img" / "dockraft_logo.png")
+    for path in candidates:
+        try:
+            if path.is_file():
+                _LOGO_BYTES_CACHE = path.read_bytes()
+                return _LOGO_BYTES_CACHE
+        except Exception:
+            pass
+    _LOGO_BYTES_CACHE = b""
+    return b""
+
+
+def _get_logo_data_uri() -> str:
+    raw = _get_logo_png_bytes()
+    if not raw:
+        return ""
+    return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+
+
+def _get_email_env() -> Environment:
+    global _EMAIL_ENV
+    if _EMAIL_ENV is not None:
+        return _EMAIL_ENV
+    try:
+        from app.config import BASE_DIR
+        tpl_dir = BASE_DIR / "web" / "templates" / "emails"
+    except Exception:
+        tpl_dir = Path(__file__).resolve().parent.parent.parent / "web" / "templates" / "emails"
+    if not tpl_dir.is_dir():
+        tpl_dir = Path(__file__).resolve().parent.parent.parent / "web" / "templates" / "emails"
+    _EMAIL_ENV = Environment(
+        loader=FileSystemLoader(str(tpl_dir)),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    return _EMAIL_ENV
+
+
+def _render_email_shell(
+    *,
+    title: str,
+    accent: str,
+    status_label: str = "",
+    cta_bg: str = "",
+    cta_color: str = "#101214",
+    logo_src: str = "cid:dockraft-logo",
+    intro_text: str = "",
+    greeting_name: str = "",
+    detail_text: str = "",
+    preheader: str = "",
+    rows: Optional[List[Tuple[str, str, bool]]] = None,
+    panel_url: str = "",
+    cta_label: str = "Ir al Panel",
+    support_contact: str = "",
+    footer_note: str = "",
+) -> str:
+    """Renders the unified Jinja2 HTML email template for all Dockraft SMTP messages."""
+    tpl = _get_email_env().get_template("base_email.html")
+    effective_logo = logo_src
+    if logo_src == "cid:dockraft-logo" and not _get_logo_png_bytes():
+        effective_logo = ""
+    return tpl.render(
+        title=title,
+        accent=accent,
+        status_label=status_label,
+        cta_bg=cta_bg or accent,
+        cta_color=cta_color,
+        logo_src=effective_logo,
+        preheader=preheader or intro_text or title,
+        greeting_name=greeting_name,
+        intro_text=intro_text,
+        detail_text=detail_text,
+        rows=rows or [],
+        panel_url=panel_url,
+        cta_label=cta_label,
+        support_contact=support_contact,
+        footer_note=footer_note,
+    )
 
 
 async def send_test_email(smtp_cfg: Dict[str, Any], to_addr: str) -> None:
     """Sends a verification test email using the given SMTP configuration."""
     subject = "[Dockraft] Correo de prueba SMTP"
+    panel_url = str(smtp_cfg.get("panel_url") or "").strip()
+    support_contact = str(smtp_cfg.get("support_contact") or "").strip()
     text_body = (
         "Hola,\n\n"
         "Este es un correo de prueba enviado desde la configuración global SMTP de Dockraft.\n"
         "Si recibiste este mensaje, el envío de correos funciona correctamente.\n"
     )
-    html_body = (
-        "<div style='font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;"
-        "background:#0f172a;color:#e2e8f0;border-radius:10px;border:1px solid #334155;'>"
-        "<h2 style='margin-top:0;color:#22c55e;'>Dockraft — Prueba SMTP exitosa</h2>"
-        "<p>Este es un correo de prueba enviado desde la configuración global SMTP de tu panel.</p>"
-        "<p style='color:#94a3b8;font-size:13px;'>Los correos de bienvenida y credenciales se enviarán usando este servidor.</p>"
-        "</div>"
-    )
-    await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
-
-
-async def send_billing_lifecycle_email(
-    smtp_cfg: Dict[str, Any],
-    *,
-    stage: str,
-    to_addr: str,
-    username: str,
-    full_name: str = "",
-    server_name: str = "",
-    plan_name: str = "",
-    billing_cycle: str = "monthly",
-    billing_amount: float = 0.0,
-    billing_currency: str = "USD",
-    due_date: str = "",
-    delete_date: str = "",
-    days_remaining: int = 0,
-    panel_url: str = "",
-) -> None:
-    """Sends automated client billing lifecycle emails (3d reminder, due today, suspended, 1d pre-delete, deleted)."""
-    effective_panel_url = (panel_url or smtp_cfg.get("panel_url") or "").strip()
-    display_name = (full_name or username).strip()
-    billing_summary = _format_billing_summary(
-        "recurring", billing_cycle, billing_amount, billing_currency, due_date
-    )
-
-    stage_specs = {
-        "remind_3d": (
-            f"[Dockraft] Tu servidor '{server_name}' vence en {days_remaining} día(s)",
-            "#f59e0b",
-            f"Recordatorio: tu servidor '{server_name}' vence el {due_date} (en {days_remaining} día(s)).",
-            "Por favor realiza tu renovación a tiempo para evitar la suspensión automática del servicio.",
-        ),
-        "due_today": (
-            f"[Dockraft] Tu servidor '{server_name}' vence HOY ({due_date})",
-            "#f97316",
-            f"Tu servidor '{server_name}' vence hoy ({due_date}).",
-            "Si no se registra la renovación hoy, el servicio se suspenderá automáticamente mañana.",
-        ),
-        "suspended": (
-            f"[Dockraft] Servidor '{server_name}' suspendido por falta de pago",
-            "#ef4444",
-            f"Tu servidor '{server_name}' ha sido suspendido automáticamente porque venció el {due_date}.",
-            f"Aún puedes iniciar sesión para descargar tus respaldos y archivos, o contactar al administrador para renovar. "
-            f"Si no se renueva, se eliminará el {delete_date}.",
-        ),
-        "delete_warn_1d": (
-            f"[Dockraft] AVISO FINAL: '{server_name}' se eliminará mañana ({delete_date})",
-            "#dc2626",
-            f"Tu servidor '{server_name}' lleva varios días suspendido y será eliminado permanentemente mañana ({delete_date}).",
-            "Si deseas conservar tu mundo, plugins o respaldos, inicia sesión en el panel HOY y descarga tus datos antes de que sean borrados definitivamente.",
-        ),
-        "deleted": (
-            f"[Dockraft] Servidor '{server_name}' eliminado tras finalizar el plazo de gracia",
-            "#64748b",
-            f"El plazo de gracia para '{server_name}' finalizó el {delete_date} y el servidor junto con sus archivos ha sido eliminado.",
-            "Si deseas contratar un nuevo servidor en el futuro, contáctanos.",
-        ),
-    }
-
-    subject, accent, lead, detail = stage_specs.get(
-        stage,
-        (
-            f"[Dockraft] Aviso de facturación para '{server_name}'",
-            "#38bdf8",
-            f"Actualización de facturación para tu servidor '{server_name}'.",
-            "",
-        ),
-    )
-
-    plan_line = f"Plan: {plan_name}\n" if plan_name else ""
-    url_line = f"Panel web: {effective_panel_url}\n" if effective_panel_url else ""
-    del_line = f"Fecha límite / eliminación: {delete_date}\n" if delete_date else ""
-
-    text_body = (
-        f"Hola {display_name},\n\n"
-        f"{lead}\n"
-        f"{detail}\n\n"
-        f"--- Resumen del Servicio ---\n"
-        f"Servidor: {server_name}\n"
-        f"Usuario: {username}\n"
-        f"{plan_line}"
-        f"Facturación: {billing_summary}\n"
-        f"{del_line}"
-        f"{url_line}\n"
-        f"Dockraft\n"
-    )
-
-    e = html.escape
-    plan_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Plan</td>"
-        f"<td style='padding:6px 0;color:#f8fafc;'>{e(plan_name)}</td></tr>"
-        if plan_name
-        else ""
-    )
-    del_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Eliminación programada</td>"
-        f"<td style='padding:6px 0;color:#fca5a5;'><strong>{e(delete_date)}</strong></td></tr>"
-        if delete_date
-        else ""
-    )
-    url_html = (
-        f"<p style='margin-top:16px;'><a href='{e(effective_panel_url)}' "
-        f"style='display:inline-block;padding:10px 16px;background:{accent};color:#ffffff;"
-        f"text-decoration:none;border-radius:6px;font-weight:bold;'>Ir al Panel</a></p>"
-        if effective_panel_url
-        else ""
-    )
-
-    html_body = (
-        f"<div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;"
-        f"background:#0f172a;color:#e2e8f0;border-radius:12px;border:1px solid #334155;border-top:4px solid {accent};'>"
-        f"<h2 style='margin-top:0;color:{accent};'>{e(subject.replace('[Dockraft] ', ''))}</h2>"
-        f"<p>Hola <strong>{e(display_name)}</strong>,</p>"
-        f"<p>{e(lead)}</p>"
-        f"<p style='color:#cbd5e1;'>{e(detail)}</p>"
-        "<table style='width:100%;border-collapse:collapse;font-size:14px;margin-top:14px;'>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Servidor</td><td style='padding:6px 0;color:#f8fafc;'><strong>{e(server_name)}</strong></td></tr>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Usuario</td><td style='padding:6px 0;font-family:monospace;color:#f8fafc;'>{e(username)}</td></tr>"
-        f"{plan_html}"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Facturación</td><td style='padding:6px 0;color:#f8fafc;'>{e(billing_summary)}</td></tr>"
-        f"{del_html}"
-        "</table>"
-        f"{url_html}"
-        "</div>"
+    html_body = _render_email_shell(
+        title="Prueba SMTP exitosa",
+        accent="#3ca374",
+        status_label="Prueba SMTP",
+        cta_bg="#3ca374",
+        cta_color="#101214",
+        intro_text="Este es un correo de prueba enviado desde la configuración global SMTP de tu panel.",
+        detail_text="Los correos de bienvenida, renovaciones y avisos de facturación se enviarán usando este servidor.",
+        panel_url=panel_url,
+        support_contact=support_contact,
     )
     await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
 
@@ -275,6 +275,7 @@ async def send_server_welcome_email(
 ) -> None:
     """Sends a welcome email to the client with server resources and login credentials."""
     effective_panel_url = (panel_url or smtp_cfg.get("panel_url") or "").strip()
+    support_contact = str(smtp_cfg.get("support_contact") or "").strip()
     display_name = (full_name or username).strip()
     connect_line = connect_address.strip() if connect_address.strip() else f"Puerto :{mc_port}"
     billing_summary = _format_billing_summary(
@@ -310,50 +311,29 @@ async def send_server_welcome_email(
         f"¡Disfruta tu servidor!\n"
     )
 
-    e = html.escape
-    pwd_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Contraseña temporal</td>"
-        f"<td style='padding:6px 0;font-family:monospace;color:#fde047;'><strong>{e(password_plain)}</strong></td></tr>"
-        if password_plain
-        else "<tr><td style='padding:6px 0;color:#94a3b8;'>Contraseña</td>"
-        "<td style='padding:6px 0;color:#cbd5e1;'>Tu contraseña actual de Dockraft</td></tr>"
-    )
-    url_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Panel web</td>"
-        f"<td style='padding:6px 0;'><a href='{e(effective_panel_url)}' style='color:#38bdf8;'>{e(effective_panel_url)}</a></td></tr>"
-        if effective_panel_url
-        else ""
-    )
-    plan_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Plan</td>"
-        f"<td style='padding:6px 0;color:#f8fafc;'>{e(plan_name)}</td></tr>"
-        if plan_name
-        else ""
-    )
+    rows: List[Tuple[str, str, bool]] = [("Usuario", username, True)]
+    if password_plain:
+        rows.append(("Contraseña temporal", password_plain, True))
+    rows.append(("Servidor", server_name, False))
+    if plan_name:
+        rows.append(("Plan", plan_name, False))
+    rows.append(("Conexión", connect_line, True))
+    rows.append(("Recursos", f"{ram_label} RAM · {max_cpu_cores} vCPU · {max_disk_gb:g} GB Disco", False))
+    rows.append(("Facturación", billing_summary, False))
 
-    html_body = (
-        "<div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;"
-        "background:#0f172a;color:#e2e8f0;border-radius:12px;border:1px solid #334155;'>"
-        f"<h2 style='margin-top:0;color:#22c55e;'>¡Tu servidor {e(server_name)} está listo!</h2>"
-        f"<p>Hola <strong>{e(display_name)}</strong>, estos son tus datos de acceso y recursos asignados:</p>"
-        "<h3 style='color:#cbd5e1;border-bottom:1px solid #1e293b;padding-bottom:6px;'>Acceso al Panel</h3>"
-        "<table style='width:100%;border-collapse:collapse;font-size:14px;'>"
-        f"{url_html}"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Usuario</td>"
-        f"<td style='padding:6px 0;font-family:monospace;color:#f8fafc;'><strong>{e(username)}</strong></td></tr>"
-        f"{pwd_html}"
-        "</table>"
-        "<h3 style='color:#cbd5e1;border-bottom:1px solid #1e293b;padding-bottom:6px;margin-top:18px;'>Datos del Servidor</h3>"
-        "<table style='width:100%;border-collapse:collapse;font-size:14px;'>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Servidor</td><td style='padding:6px 0;color:#f8fafc;'>{e(server_name)}</td></tr>"
-        f"{plan_html}"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Conexión</td><td style='padding:6px 0;font-family:monospace;color:#38bdf8;'>{e(connect_line)}</td></tr>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Recursos</td><td style='padding:6px 0;color:#f8fafc;'>{e(ram_label)} RAM · {max_cpu_cores} vCPU · {max_disk_gb:g} GB Disco</td></tr>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Facturación</td><td style='padding:6px 0;color:#f8fafc;'>{e(billing_summary)}</td></tr>"
-        "</table>"
-        "<p style='margin-top:20px;color:#94a3b8;font-size:12px;'>"
-        "Si recibiste una contraseña temporal, te recomendamos cambiarla desde <strong>Mi Cuenta</strong> al iniciar sesión."
-        "</p></div>"
+    html_body = _render_email_shell(
+        title=f"¡Tu servidor {server_name} está listo!",
+        accent="#3ca374",
+        status_label="Servidor listo",
+        cta_bg="#3ca374",
+        cta_color="#101214",
+        greeting_name=display_name,
+        intro_text="estos son tus datos de acceso y recursos asignados:",
+        rows=rows,
+        panel_url=effective_panel_url,
+        cta_label="Abrir Panel",
+        support_contact=support_contact,
+        footer_note="Si recibiste una contraseña temporal, te recomendamos cambiarla desde Mi Cuenta al iniciar sesión.",
     )
     await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
 
@@ -375,8 +355,9 @@ async def send_billing_lifecycle_email(
     days_remaining: int = 0,
     panel_url: str = "",
 ) -> None:
-    """Sends automated client billing lifecycle emails (3d reminder, due today, suspended, 1d pre-delete, deleted)."""
+    """Sends automated client billing emails (3d reminder, due today, suspended, 1d pre-delete, deleted, renewed)."""
     effective_panel_url = (panel_url or smtp_cfg.get("panel_url") or "").strip()
+    support_contact = str(smtp_cfg.get("support_contact") or "").strip()
     display_name = (full_name or username).strip()
     billing_summary = _format_billing_summary(
         "recurring", billing_cycle, billing_amount, billing_currency, due_date
@@ -385,50 +366,85 @@ async def send_billing_lifecycle_email(
     stage_specs = {
         "remind_3d": (
             f"[Dockraft] Tu servidor '{server_name}' vence en {days_remaining} día(s)",
-            "#f59e0b",
+            "#d99b38",
+            "Por vencer",
+            "#d99b38",
+            "#101214",
             f"Recordatorio: tu servidor '{server_name}' vence el {due_date} (en {days_remaining} día(s)).",
             "Por favor realiza tu renovación a tiempo para evitar la suspensión automática del servicio.",
+            "Abrir Panel",
         ),
         "due_today": (
             f"[Dockraft] Tu servidor '{server_name}' vence HOY ({due_date})",
-            "#f97316",
+            "#d99b38",
+            "Vence hoy",
+            "#d99b38",
+            "#101214",
             f"Tu servidor '{server_name}' vence hoy ({due_date}).",
             "Si no se registra la renovación hoy, el servicio se suspenderá automáticamente mañana.",
+            "Abrir Panel",
         ),
         "suspended": (
             f"[Dockraft] Servidor '{server_name}' suspendido por falta de pago",
-            "#ef4444",
+            "#d45b5b",
+            "Suspendido",
+            "#bd4848",
+            "#ffffff",
             f"Tu servidor '{server_name}' ha sido suspendido automáticamente porque venció el {due_date}.",
-            f"Aún puedes iniciar sesión para descargar tus respaldos y archivos, o contactar al administrador para renovar. "
+            f"Aún puedes entrar al panel (pestañas Respaldos y Archivos) para descargar tus datos o contactar al administrador para renovar. "
             f"Si no se renueva, se eliminará el {delete_date}.",
+            "Descargar Respaldos / Archivos",
         ),
         "delete_warn_1d": (
             f"[Dockraft] AVISO FINAL: '{server_name}' se eliminará mañana ({delete_date})",
-            "#dc2626",
+            "#d45b5b",
+            "Aviso final",
+            "#bd4848",
+            "#ffffff",
             f"Tu servidor '{server_name}' lleva varios días suspendido y será eliminado permanentemente mañana ({delete_date}).",
-            "Si deseas conservar tu mundo, plugins o respaldos, inicia sesión en el panel HOY y descarga tus datos antes de que sean borrados definitivamente.",
+            "Si deseas conservar tu mundo, plugins o respaldos, inicia sesión en el panel HOY (Respaldos -> Descargar / Archivos) y descarga tus datos antes del borrado definitivo.",
+            "Descargar mis Datos Ahora",
         ),
         "deleted": (
             f"[Dockraft] Servidor '{server_name}' eliminado tras finalizar el plazo de gracia",
-            "#64748b",
+            "#6b7280",
+            "Eliminado",
+            "#2c313a",
+            "#e5e7eb",
             f"El plazo de gracia para '{server_name}' finalizó el {delete_date} y el servidor junto con sus archivos ha sido eliminado.",
             "Si deseas contratar un nuevo servidor en el futuro, contáctanos.",
+            "Ir al Panel",
+        ),
+        "renewed": (
+            f"[Dockraft] Renovación confirmada para '{server_name}'",
+            "#3ca374",
+            "Renovado",
+            "#3ca374",
+            "#101214",
+            f"¡Gracias! Se ha registrado la renovación de tu servidor '{server_name}'.",
+            f"Tu servicio se encuentra activo y al día hasta el {due_date}.",
+            "Abrir Panel",
         ),
     }
 
-    subject, accent, lead, detail = stage_specs.get(
+    subject, accent, status_label, cta_bg, cta_color, lead, detail, cta_label = stage_specs.get(
         stage,
         (
             f"[Dockraft] Aviso de facturación para '{server_name}'",
-            "#38bdf8",
+            "#6ea8d8",
+            "Facturación",
+            "#6ea8d8",
+            "#101214",
             f"Actualización de facturación para tu servidor '{server_name}'.",
             "",
+            "Ir al Panel",
         ),
     )
 
     plan_line = f"Plan: {plan_name}\n" if plan_name else ""
     url_line = f"Panel web: {effective_panel_url}\n" if effective_panel_url else ""
     del_line = f"Fecha límite / eliminación: {delete_date}\n" if delete_date else ""
+    support_line = f"Soporte: {support_contact}\n" if support_contact else ""
 
     text_body = (
         f"Hola {display_name},\n\n"
@@ -440,46 +456,270 @@ async def send_billing_lifecycle_email(
         f"{plan_line}"
         f"Facturación: {billing_summary}\n"
         f"{del_line}"
-        f"{url_line}\n"
+        f"{url_line}"
+        f"{support_line}\n"
         f"Dockraft\n"
     )
 
-    e = html.escape
-    plan_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Plan</td>"
-        f"<td style='padding:6px 0;color:#f8fafc;'>{e(plan_name)}</td></tr>"
-        if plan_name
-        else ""
-    )
-    del_html = (
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Eliminación programada</td>"
-        f"<td style='padding:6px 0;color:#fca5a5;'><strong>{e(delete_date)}</strong></td></tr>"
-        if delete_date
-        else ""
-    )
-    url_html = (
-        f"<p style='margin-top:16px;'><a href='{e(effective_panel_url)}' "
-        f"style='display:inline-block;padding:10px 16px;background:{accent};color:#ffffff;"
-        f"text-decoration:none;border-radius:6px;font-weight:bold;'>Ir al Panel</a></p>"
-        if effective_panel_url
-        else ""
-    )
+    rows: List[Tuple[str, str, bool]] = [
+        ("Servidor", server_name, False),
+        ("Usuario", username, True),
+    ]
+    if plan_name:
+        rows.append(("Plan", plan_name, False))
+    rows.append(("Facturación", billing_summary, False))
+    if delete_date:
+        rows.append(("Eliminación programada", delete_date, True))
 
-    html_body = (
-        f"<div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;"
-        f"background:#0f172a;color:#e2e8f0;border-radius:12px;border:1px solid #334155;border-top:4px solid {accent};'>"
-        f"<h2 style='margin-top:0;color:{accent};'>{e(subject.replace('[Dockraft] ', ''))}</h2>"
-        f"<p>Hola <strong>{e(display_name)}</strong>,</p>"
-        f"<p>{e(lead)}</p>"
-        f"<p style='color:#cbd5e1;'>{e(detail)}</p>"
-        "<table style='width:100%;border-collapse:collapse;font-size:14px;margin-top:14px;'>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Servidor</td><td style='padding:6px 0;color:#f8fafc;'><strong>{e(server_name)}</strong></td></tr>"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Usuario</td><td style='padding:6px 0;font-family:monospace;color:#f8fafc;'>{e(username)}</td></tr>"
-        f"{plan_html}"
-        f"<tr><td style='padding:6px 0;color:#94a3b8;'>Facturación</td><td style='padding:6px 0;color:#f8fafc;'>{e(billing_summary)}</td></tr>"
-        f"{del_html}"
-        "</table>"
-        f"{url_html}"
-        "</div>"
+    html_body = _render_email_shell(
+        title=subject.replace("[Dockraft] ", ""),
+        accent=accent,
+        status_label=status_label,
+        cta_bg=cta_bg,
+        cta_color=cta_color,
+        greeting_name=display_name,
+        intro_text=lead,
+        detail_text=detail,
+        rows=rows,
+        panel_url=effective_panel_url,
+        cta_label=cta_label,
+        support_contact=support_contact,
     )
     await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
+
+
+async def send_password_reset_email(
+    smtp_cfg: Dict[str, Any],
+    *,
+    to_addr: str,
+    username: str,
+    full_name: str = "",
+    password_plain: str,
+) -> None:
+    """Sends a temporary password notification when an admin resets a user's password."""
+    display_name = full_name.strip() or username
+    panel_url = str(smtp_cfg.get("panel_url") or "").strip()
+    support_contact = str(smtp_cfg.get("support_contact") or "").strip()
+    subject = "[Dockraft] Tu contraseña ha sido restablecida"
+
+    text_body = (
+        f"Hola {display_name},\n\n"
+        f"Un administrador ha restablecido la contraseña de tu cuenta en Dockraft.\n\n"
+        f"Usuario: {username}\n"
+        f"Nueva contraseña temporal: {password_plain}\n"
+        + (f"\nAcceso al panel: {panel_url}\n" if panel_url else "")
+        + "\nPor seguridad, cambia esta contraseña desde tu perfil al iniciar sesión.\n"
+        + (f"Soporte: {support_contact}\n" if support_contact else "")
+    )
+
+    html_body = _render_email_shell(
+        title="Contraseña Restablecida",
+        accent="#6ea8d8",
+        status_label="Seguridad",
+        cta_bg="#6ea8d8",
+        cta_color="#101214",
+        greeting_name=display_name,
+        intro_text="se ha generado una nueva contraseña temporal para tu cuenta.",
+        detail_text="Inicia sesión con las credenciales abajo y cámbiala desde tu perfil por seguridad.",
+        rows=[
+            ("Usuario", username, True),
+            ("Contraseña temporal", password_plain, True),
+        ],
+        panel_url=panel_url,
+        cta_label="Iniciar Sesión",
+        support_contact=support_contact,
+    )
+    await asyncio.to_thread(send_email_sync, smtp_cfg, to_addr, subject, text_body, html_body)
+
+
+PREVIEW_TEMPLATES = (
+    "welcome",
+    "renewed",
+    "remind_3d",
+    "due_today",
+    "suspended",
+    "warn_delete",
+    "deleted",
+    "reset_password",
+    "test",
+)
+
+
+def render_email_preview(template_kind: str, smtp_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """Renders an HTML email preview with sample data without sending an email."""
+    kind = (template_kind or "").strip().lower()
+    if kind not in PREVIEW_TEMPLATES:
+        raise ValueError(f"Plantilla de correo desconocida: '{template_kind}'")
+
+    cfg = smtp_cfg or {}
+    panel_url = str(cfg.get("panel_url") or "https://panel.dockraft.local").strip()
+    support_contact = str(cfg.get("support_contact") or "Discord: @soporte").strip()
+    logo_uri = _get_logo_data_uri()
+    server_name = "Survival VIP"
+    username = "cliente_demo"
+    display_name = "Carlos Pérez"
+    plan_name = "Plan Diamante 4GB"
+    due_date = "2027-01-15"
+    delete_date = "2027-01-23"
+    billing_summary = _format_billing_summary("recurring", "monthly", 15.0, "USD", due_date)
+
+    if kind == "test":
+        subject = "[Dockraft] Correo de prueba SMTP"
+        html_body = _render_email_shell(
+            title="Prueba SMTP exitosa",
+            accent="#3ca374",
+            status_label="Prueba SMTP",
+            cta_bg="#3ca374",
+            cta_color="#101214",
+            logo_src=logo_uri,
+            intro_text="Este es un correo de prueba enviado desde la configuración global SMTP de tu panel.",
+            detail_text="Los correos de bienvenida, renovaciones y avisos de facturación se enviarán usando este servidor.",
+            panel_url=panel_url,
+            support_contact=support_contact,
+        )
+        return {"template": kind, "subject": subject, "html": html_body}
+
+    if kind == "welcome":
+        subject = f"[Dockraft] Tu servidor '{server_name}' está listo"
+        html_body = _render_email_shell(
+            title=f"¡Tu servidor {server_name} está listo!",
+            accent="#3ca374",
+            status_label="Servidor listo",
+            cta_bg="#3ca374",
+            cta_color="#101214",
+            logo_src=logo_uri,
+            greeting_name=display_name,
+            intro_text="estos son tus datos de acceso y recursos asignados:",
+            rows=[
+                ("Usuario", username, True),
+                ("Contraseña temporal", "Dk-Demo9x2Q", True),
+                ("Servidor", server_name, False),
+                ("Plan", plan_name, False),
+                ("Conexión", "play.tuservidor.com:25565", True),
+                ("Recursos", "4.0 GB (4096 MB) RAM · 2 vCPU · 20 GB Disco", False),
+                ("Facturación", billing_summary, False),
+            ],
+            panel_url=panel_url,
+            cta_label="Abrir Panel",
+            support_contact=support_contact,
+            footer_note="Si recibiste una contraseña temporal, te recomendamos cambiarla desde Mi Cuenta al iniciar sesión.",
+        )
+        return {"template": kind, "subject": subject, "html": html_body}
+
+    if kind == "reset_password":
+        subject = "[Dockraft] Tu contraseña ha sido restablecida"
+        html_body = _render_email_shell(
+            title="Contraseña Restablecida",
+            accent="#6ea8d8",
+            status_label="Seguridad",
+            cta_bg="#6ea8d8",
+            cta_color="#101214",
+            logo_src=logo_uri,
+            greeting_name=display_name,
+            intro_text="se ha generado una nueva contraseña temporal para tu cuenta.",
+            detail_text="Inicia sesión con las credenciales abajo y cámbiala desde tu perfil por seguridad.",
+            rows=[
+                ("Usuario", username, True),
+                ("Contraseña temporal", "Dk-Temp48Zr", True),
+            ],
+            panel_url=panel_url,
+            cta_label="Iniciar Sesión",
+            support_contact=support_contact,
+        )
+        return {"template": kind, "subject": subject, "html": html_body}
+
+    lifecycle_map = {
+        "remind_3d": (
+            f"[Dockraft] Tu servidor '{server_name}' vence en 3 día(s)",
+            "#d99b38",
+            "Por vencer",
+            "#d99b38",
+            "#101214",
+            f"Recordatorio: tu servidor '{server_name}' vence el {due_date} (en 3 día(s)).",
+            "Por favor realiza tu renovación a tiempo para evitar la suspensión automática del servicio.",
+            "Abrir Panel",
+            "",
+        ),
+        "due_today": (
+            f"[Dockraft] Tu servidor '{server_name}' vence HOY ({due_date})",
+            "#d99b38",
+            "Vence hoy",
+            "#d99b38",
+            "#101214",
+            f"Tu servidor '{server_name}' vence hoy ({due_date}).",
+            "Si no se registra la renovación hoy, el servicio se suspenderá automáticamente mañana.",
+            "Abrir Panel",
+            "",
+        ),
+        "suspended": (
+            f"[Dockraft] Servidor '{server_name}' suspendido por falta de pago",
+            "#d45b5b",
+            "Suspendido",
+            "#bd4848",
+            "#ffffff",
+            f"Tu servidor '{server_name}' ha sido suspendido automáticamente porque venció el {due_date}.",
+            f"Aún puedes entrar al panel (pestañas Respaldos y Archivos) para descargar tus datos o contactar al administrador para renovar. Si no se renueva, se eliminará el {delete_date}.",
+            "Descargar Respaldos / Archivos",
+            delete_date,
+        ),
+        "warn_delete": (
+            f"[Dockraft] AVISO FINAL: '{server_name}' se eliminará mañana ({delete_date})",
+            "#d45b5b",
+            "Aviso final",
+            "#bd4848",
+            "#ffffff",
+            f"Tu servidor '{server_name}' lleva varios días suspendido y será eliminado permanentemente mañana ({delete_date}).",
+            "Si deseas conservar tu mundo, plugins o respaldos, inicia sesión en el panel HOY (Respaldos -> Descargar / Archivos) y descarga tus datos antes del borrado definitivo.",
+            "Descargar mis Datos Ahora",
+            delete_date,
+        ),
+        "deleted": (
+            f"[Dockraft] Servidor '{server_name}' eliminado tras finalizar el plazo de gracia",
+            "#6b7280",
+            "Eliminado",
+            "#2c313a",
+            "#e5e7eb",
+            f"El plazo de gracia para '{server_name}' finalizó el {delete_date} y el servidor junto con sus archivos ha sido eliminado.",
+            "Si deseas contratar un nuevo servidor en el futuro, contáctanos.",
+            "Ir al Panel",
+            delete_date,
+        ),
+        "renewed": (
+            f"[Dockraft] Renovación confirmada para '{server_name}'",
+            "#3ca374",
+            "Renovado",
+            "#3ca374",
+            "#101214",
+            f"¡Gracias! Se ha registrado la renovación de tu servidor '{server_name}'.",
+            f"Tu servicio se encuentra activo y al día hasta el {due_date}.",
+            "Abrir Panel",
+            "",
+        ),
+    }
+
+    subject, accent, status_label, cta_bg, cta_color, lead, detail, cta_label, del_date = lifecycle_map[kind]
+    rows: List[Tuple[str, str, bool]] = [
+        ("Servidor", server_name, False),
+        ("Usuario", username, True),
+        ("Plan", plan_name, False),
+        ("Facturación", billing_summary, False),
+    ]
+    if del_date:
+        rows.append(("Eliminación programada", del_date, True))
+
+    html_body = _render_email_shell(
+        title=subject.replace("[Dockraft] ", ""),
+        accent=accent,
+        status_label=status_label,
+        cta_bg=cta_bg,
+        cta_color=cta_color,
+        logo_src=logo_uri,
+        greeting_name=display_name,
+        intro_text=lead,
+        detail_text=detail,
+        rows=rows,
+        panel_url=panel_url,
+        cta_label=cta_label,
+        support_contact=support_contact,
+    )
+    return {"template": kind, "subject": subject, "html": html_body}

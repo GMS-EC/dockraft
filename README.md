@@ -4,14 +4,14 @@
       <img src="web/static/img/dockraft_logo.svg" alt="Dockraft Logo" width="120" />
     </td>
     <td valign="middle">
-      <h2>🎮 Dockraft — Dedicated Minecraft Server (Docker, Windows & Linux)</h2>
-      <p><strong>Panel web ultra-ligero y automatizado para administrar servidores dedicados de Minecraft (Java & Bedrock) en Docker, Windows y Linux AppImage.</strong></p>
+      <h2>🎮 Dockraft — Dedicated Minecraft Server Hub (Docker, Windows & Linux)</h2>
+      <p><strong>Panel web ultra-ligero multi-instancia para administrar uno o múltiples servidores de Minecraft (Java & Bedrock) en un solo contenedor Docker, Windows o Linux AppImage.</strong></p>
       <p>
         <a href="https://hub.docker.com/r/marcusm99/dockraft"><img src="https://img.shields.io/badge/docker%20hub-marcusm99%2Fdockraft-0db7ed?style=flat-square&logo=docker" alt="Docker Hub" /></a>
         <a href="https://github.com/GMS-EC/dockraft/releases/latest"><img src="https://img.shields.io/badge/releases-Windows%20%7C%20AppImage-3ca374?style=flat-square&logo=github" alt="GitHub Releases" /></a>
-        <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL%20v3-007ec6?style=flat-square" alt="License" /></a>
+        <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL%20v3-007ec6?style=flat-square&logo=gnu" alt="License" /></a>
         <a href="https://fastapi.tiangolo.com"><img src="https://img.shields.io/badge/framework-fastapi-009688?style=flat-square&logo=fastapi" alt="FastAPI" /></a>
-        <a href="https://gmsec.cc"><img src="https://img.shields.io/badge/author-gmsec.cc-8a2be2?style=flat-square" alt="gmsec.cc" /></a>
+        <a href="https://gmsec.cc"><img src="https://img.shields.io/badge/author-gmsec.cc-8a2be2?style=flat-square&logo=globe" alt="gmsec.cc" /></a>
         <br />
         <img src="https://img.shields.io/badge/platform-Docker%20%7C%20Windows%20x64%20%7C%20Linux%20AppImage-black?style=flat-square&logo=linux" alt="Platform" />
       </p>
@@ -40,53 +40,70 @@
 
 ## 🇪🇸 Versión en Español
 
-### 💡 ¿Por qué Dockraft? (Panel Todo-en-Uno Ultra-Ligero con SQLite)
+### 💡 ¿Por qué Dockraft? (Hub Multi-Instancia Ultra-Ligero con SQLite)
 
-Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodactyl** suelen requerir bases de datos pesadas (MySQL/PostgreSQL), colas de procesos (Redis/Celery), demonios en segundo plano y múltiples servicios que consumen entre **350 MB y más de 1 GB de memoria RAM en reposo**, incluso antes de encender el juego.
+Los paneles tradicionales para Minecraft como **Crafty Controller** o **Pterodactyl** suelen requerir bases de datos pesadas (MySQL/PostgreSQL), colas de procesos (Redis/Celery), demonios separados y múltiples contenedores que consumen entre **350 MB y más de 1 GB de memoria RAM en reposo** antes de encender el primer servidor.
 
-**Dockraft mantiene una filosofía ultra-ligera: 1 o múltiples servidores en un solo contenedor sin servicios externos pesados.**
+**Dockraft sigue una arquitectura Hub Multi-Instancia (1 contenedor → múltiples servidores):** administras uno o varios servidores Java y Bedrock aislados desde un único contenedor ligero sin servicios externos pesados.
 
-- **SQLite embebido (modo WAL)**: Toda la configuración, usuarios, instancias, tareas, registros y webhooks se guardan en un único archivo local (`.dockraft_state/dockraft.db`) con migración automática desde v1.x.
-- **Multi-Instancia por defecto + Multi-Usuario opcional (`MULTI_USER=true`)**: Gestiona varios servidores desde el Hub principal bajo tu cuenta `admin` o habilita cuentas de clientes con cuotas de RAM, CPU, disco, backups e IP personalizada.
-- **IP/Dominio manual por servidor y Telemetría de Red en Vivo**: Asigna la IP de Playit.gg (instalado en el servidor base) o dominio propio en cada instancia y monitorea **bajada/subida en tiempo real (`KB/s`, `MB/s`, `Mbps`)**, picos, totales de sesión, conexiones y latencia con gráfica dedicada en **Métricas**.
-- **Aprovechamiento máximo del hardware**: El panel corre en un único proceso asíncrono en Python con FastAPI/Uvicorn consumiendo **~50–80 MB de RAM** y **~0 % de CPU en reposo**.
+- **SQLite embebido (modo WAL)**: Toda la configuración, usuarios, instancias, planes, pagos, tareas, logs de actividad, webhooks y registros de envío viven en un único archivo local (`.dockraft_state/dockraft.db`) con respaldo descargable en 1 clic desde el Hub.
+- **Multi-Instancia por defecto + Multi-Usuario opcional (`MULTI_USER=true`)**: Administra tus propios servidores desde el Hub o habilita cuentas de clientes (`client`) con cuotas de RAM, CPU, disco, backups, planes, ciclo de facturación y URL única por servidor.
+- **Monitor General y Telemetría de Red en Vivo**: Supervisa CPU, RAM, jugadores activos y tráfico de red (**bajada/subida en tiempo real `KB/s`, `MB/s`, `Mbps`**) de todo el host y de cada instancia en una gráfica unificada, además de asignar manualmente la IP de Playit.gg (en el host) o dominio por servidor.
+- **Consumo mínimo**: El panel corre en un único proceso asíncrono FastAPI/Uvicorn consumiendo **~50–80 MB de RAM** y **~0 % de CPU en reposo**.
 
 ---
 
 ### 📊 Comparativa de Consumo Real de Memoria RAM
 
-| Panel de Control  | Consumo en Reposo (Idle) | Tiempo de Arranque  | Enfoque de Servidores                                           |
+| Panel de Control  | Consumo en Reposo (Idle) | Tiempo de Arranque  | Modelo Multi-Servidor                                           |
 | :---------------- | :----------------------: | :-----------------: | :-------------------------------------------------------------- |
-| **Dockraft**      | **~50–80 MB** (~0 % CPU) |   **~1 segundo**    | **1 o múltiples servidores en 1 contenedor (FastAPI + SQLite)** |
-| Crafty Controller |     ~350 MB a 700 MB     |  ~20 a 30 segundos  | Multi-servidor pesado (Tornado, Flask, SQLite/Postgres)    |
-| Pterodactyl Panel |     ~800 MB a 1.2 GB     | Múltiples servicios | Infraestructura distribuida (PHP, Nginx, DB, Redis, Wings) |
+| **Dockraft**      | **~50–80 MB** (~0 % CPU) |   **~1 segundo**    | **Múltiples servidores aislados en 1 contenedor (FastAPI + SQLite)** |
+| Crafty Controller |     ~350 MB a 700 MB     |  ~20 a 30 segundos  | Multi-servidor pesado (Tornado, Flask, SQLite/Postgres)         |
+| Pterodactyl Panel |     ~800 MB a 1.2 GB     | Múltiples servicios | Infraestructura distribuida (PHP, Nginx, DB, Redis, Wings)      |
 
 ---
 
 ### ✨ Características Principales
 
-- 🕹️ **Instalador en 1 Clic**: Elige el tipo de servidor y la versión; Dockraft descarga los binarios oficiales, acepta el EULA automáticamente y configura los puertos y archivos iniciales:
-  - **PaperMC**: Rápido y optimizado. El más recomendado para jugar con amigos y usar plugins.
-  - **Purpur**: Variante de Paper con máxima personalización y gran rendimiento.
-  - **Mojang Vanilla**: El Minecraft clásico original, sin añadidos ni plugins.
-  - **Fabric**: Ligero y rápido para jugar con mods modernos.
-  - **Minecraft Forge**: El sistema tradicional y con mayor catálogo de mods.
-  - **Bedrock Dedicated**: Para jugar desde celulares, consolas (Xbox, PlayStation, Switch) y Windows.
-  - **Importar Servidor (.zip)**: Migra cualquier servidor previo subiendo un archivo comprimido.
-- 📟 **Consola en Vivo**: Transmisión de registros en tiempo real, envío de comandos con respuesta instantánea, historial con flechas del teclado y botones de comandos frecuentes.
-- 💾 **Respaldos Selectivos**: Elige si respaldar todo el servidor o únicamente carpetas clave (como los mundos o los plugins) para ahorrar espacio en disco.
-- ⏰ **Tareas Programadas**: Automatiza reinicios periódicos, encendido/apagado o copias de seguridad usando intervalos de tiempo o expresiones Cron.
-- 🔔 **Notificaciones Webhooks**: Recibe avisos automáticos en tu canal de **Discord**, grupo de **Telegram** o **Correo Electrónico** cuando el servidor inicie, se detenga o concluya una tarea.
-- 📁 **Gestor de Archivos Integrado**: Modifica archivos de texto (`server.properties`, `bukkit.yml`), sube archivos o descomprime paquetes `.zip` directamente desde el navegador.
-- 🔒 **Seguridad y Control de Acceso**:
-  - Autenticación por contraseña de administrador y sesiones seguras firmadas con HMAC.
-  - **Protección contra ataques de fuerza bruta**: Bloqueo temporal automático de 10 minutos tras 5 intentos fallidos de inicio de sesión.
+- 🕹️ **Instalador en 1 Clic + Modpacks Modrinth**: Descarga oficial, aceptación automática de EULA, detección de Java compatible (17, 21 y 25) y configuración inicial para:
+  - **PaperMC** / **Purpur**: Rendimiento optimizado y soporte completo de plugins.
+  - **Mojang Vanilla**: Servidor oficial clásico sin modificaciones.
+  - **Fabric**, **Minecraft Forge**, **NeoForge** y **Quilt**: Soporte completo de mods modernos e instalador de modpacks **`.mrpack`** / **Modrinth**.
+  - **Bedrock Dedicated**: Para móviles, consolas (Xbox, PlayStation, Switch) y Windows.
+  - **Importar Servidor (`.zip`)**: Migra servidores existentes subiendo un archivo comprimido.
+- 🏢 **Hub de Administración Centralizado**:
+  - **Servidores & Monitor**: Control rápido (*Iniciar / Detener / Suspender / Reactivar*), buscador y gráfica global de CPU, RAM, jugadores y red (`RX/TX`).
+  - **Planes y Facturación**: Plantillas reutilizables de recursos/precios, control de vencimientos, renovación en 1 clic, historial de pagos (`billing_payments`) y automatización de ciclo de vida (aviso 3 días antes, aviso el día del vencimiento, suspensión al día siguiente, aviso final 1 día antes de borrar y eliminación automática tras los días de gracia).
+  - **Usuarios (`MULTI_USER=true`)**: Cuentas con cuotas, restablecimiento de contraseña y reenvío de credenciales de bienvenida por correo.
+  - **Respaldo de BD**: Descarga consistente de `dockraft.db` desde el Hub Admin.
+- 🔔 **Notificaciones Separadas por Rol**:
+  - **Por servidor**: **Discord** en 1 clic (con validación HTTPS y protección SSRF).
+  - **Clientes (SMTP HTML)**: Correos estilizados con plantillas Jinja2 (bienvenida, renovación, recordatorios, suspensión, aviso final y restablecimiento de clave) con **vista previa en vivo** desde el panel.
+  - **Administrador (Telegram)**: Alertas operativas con severidad (`🔴`, `🟡`, `🟢`, `ℹ️`) para caídas, fallas de respaldos/tareas, creación de servidores, suspensiones, renovaciones y vencimientos, más registro visible de envíos recientes.
+- 📟 **Consola en Vivo, Tareas Cron, Respaldos Selectivos y Gestor de Archivos**:
+  - Transmisión en tiempo real por WebSocket, editor de archivos integrado, descompresión `.zip` y **descarga de carpetas completas en `.zip`** (disponible incluso si un servidor está suspendido para que el cliente rescate sus mundos).
+- 🔒 **Seguridad**:
+  - Contraseñas con `PBKDF2-HMAC-SHA256`, tokens HMAC `v2` revocables, bloqueo temporal tras 5 intentos fallidos de login y **cifrado en reposo (`enc1$`)** para credenciales SMTP y Bot Token de Telegram en SQLite.
+
+---
+
+### 🧭 Guía Rápida de Uso (Hub y Multi-Usuario)
+
+#### Modo Personal / Amigos (`MULTI_USER=false`, por defecto)
+1. Inicia sesión con tu usuario `admin` y entra al **Hub de Servidores**.
+2. Usa la instancia `default` o pulsa **+ Nueva Instancia** para crear servidores adicionales (cada uno recibe un puerto libre del rango expuesto y su propia carpeta en `/server_instances/<id>`).
+3. Si usas **Playit.gg** o un dominio propio, ejecútalo en el servidor host y pega la IP/dominio público en el campo de dirección de cada instancia para que aparezca con botón de copia rápida.
+
+#### Modo Hosting / Clientes (`MULTI_USER=true`)
+1. Activa `MULTI_USER=true` en tu `.env` o `docker-compose.yml` y reinicia el contenedor.
+2. En **Hub → Notificaciones**, configura **SMTP** (usa **Vista previa** y **Enviar prueba**), **Telegram Admin** y las reglas de **Automatización de Facturación**.
+3. En **Hub → Planes**, define tus planes de RAM/CPU/disco/precio.
+4. En **Hub → Usuarios**, crea las cuentas de tus clientes (con su correo para recibir credenciales y avisos).
+5. En **Hub → + Nueva Instancia**, selecciona al cliente y plan: Dockraft crea el servidor, envía el correo de bienvenida y comienza a vigilar vencimientos en **Facturación**.
 
 ---
 
 ### ⚡ Rendimiento y TPS (Ticks Per Second)
-
-El servidor corre en ciclos de **20 TPS** (ticks por segundo). Cada tick procesa IA de mobs, redstone, cultivos e interacciones de jugadores. Si los TPS caen, el juego se siente con lag.
 
 |       TPS       |     Estado      | Experiencia                              |
 | :-------------: | :-------------: | :--------------------------------------- |
@@ -99,287 +116,12 @@ El servidor corre en ciclos de **20 TPS** (ticks por segundo). Cada tick procesa
 
 ### 🖥️ Versiones de Escritorio (Windows y Linux AppImage — Sin Docker)
 
-Además de la versión clásica en contenedor Docker, **Dockraft** cuenta con versiones nativas de escritorio para **Windows (`.exe`)** y **Linux (`.AppImage`)** con soporte bilingüe (**Español `ES` / Inglés `EN`**). En escritorio, la interfaz nativa en segundo plano actúa como el gestor de contenedores (creación, encendido, detención, mapeo de puertos y eliminación de instancias), mientras toda la administración de Minecraft se realiza desde el mismo panel web.
+Además de la versión en contenedor Docker, **Dockraft** cuenta con ediciones nativas de escritorio para **Windows (`.exe`)** y **Linux (`.AppImage`)** en [**Releases**](https://github.com/GMS-EC/dockraft/releases/latest) (`Dockraft-Windows-Setup-<version>.exe`, `Dockraft-Windows-Portable-<version>.exe` y `Dockraft-Linux-<version>-x86_64.AppImage`).
 
-#### 📥 Descarga Directa (GitHub Releases)
-
-En la sección de [**Releases**](https://github.com/GMS-EC/dockraft/releases/latest) encontrarás junto al código fuente (`Source code`):
-
-- **`Dockraft-Windows-Setup-<version>.exe`**: Instalador para Windows (64 bits, inicio ultra-rápido y accesos directos).
-- **`Dockraft-Windows-Portable-<version>.exe`**: Ejecutable portable de un solo archivo para Windows (64 bits, sin instalación).
-- **`Dockraft-Linux-<version>-x86_64.AppImage`**: Ejecutable autocontenido para cualquier distribución Linux (`chmod +x Dockraft-Linux-*.AppImage && ./Dockraft-Linux-*.AppImage`).
-
-#### 🧰 Qué incluye la edición de Escritorio
-
-- **Icono en la Bandeja del Sistema (`Dockraft`)** con 5 opciones rápidas:
-  1. **Instancias**: Abre el Gestor de Instancias con estado en vivo (`● En línea` / `○ Detenida`), botones para **Iniciar y Abrir** (con inicio de sesión e idioma sincronizados automáticamente en el navegador), **Detener** (guardando el mundo limpiamente), **Puertos** (editor en vivo con validación de conflictos), **Archivos** y **Borrar**.
-  2. **Nueva instancia**: Asistente para crear servidores adicionales eligiendo nombre, carpeta principal y puertos libres sugeridos automáticamente.
-  3. **Editar configuraciones**: Se abre automáticamente en el **primer inicio** para configurar todo desde cero: selector de idioma (`🌐 ES` / `🌐 EN`), carpeta principal, usuario y contraseña global, tiempo de sesión, acceso en red local (`0.0.0.0`), creación en 1 clic de **Acceso directo en Escritorio / Menú Inicio** y apertura asistida de **puertos en el Firewall**.
-  4. **Acerca de**: Ventana con los créditos del proyecto, información de la licencia libre **GPLv3** y buscador integrado de actualizaciones contra GitHub Releases y `CHANGELOG.md`.
-  5. **Salir**: Cierra el panel ofreciendo guardar y apagar limpiamente todos los servidores de Minecraft activos.
-- **Descarga Automática de Java (17, 21 y 25)**: Si tu PC no tiene Java instalado, Dockraft descarga y configura automáticamente el runtime oficial de Eclipse Temurin requerido por la versión de Minecraft que elijas.
-- **Todo en una Sola Ubicación (Configuración, Instancias y Backups Protegidos)**:
-  ```text
-  Carpeta-principal/
-  ├── launcher_config.json
-  ├── instancias/
-  │   └── <nombre-instancia>/
-  │       ├── .env
-  │       └── data/
-  └── backups/
-      └── backup-<nombre-instancia>/
-  ```
-  Toda la configuración global (`launcher_config.json`), las instancias y los respaldos viven dentro de la carpeta principal que designes en la configuración inicial (por defecto `~/Dockraft`). Los respaldos se almacenan fuera de `instancias/` para conservar tus `.zip` si borras una instancia, y si deseas restablecer la aplicación por completo basta con borrar la carpeta principal.
+- **Icono en Bandeja del Sistema**: Gestor de instancias locales, puertos, creación rápida, configuración inicial (`ES` / `EN`), buscador de actualizaciones y apagado limpio.
+- **Descarga automática de Java (17, 21 y 25)** y almacenamiento unificado en `~/Dockraft` (o modo portable).
 
 #### 🛠️ Compilar desde el Código Fuente (Windows y Linux)
-
-- **En Windows (PowerShell)**:
-  ```powershell
-  pip install -r requirements.txt -r packaging/windows/requirements-windows.txt
-  powershell -ExecutionPolicy Bypass -File .\packaging\windows\build_windows.ps1
-  ```
-  _(Genera `dist\Dockraft-Windows-Portable-<version>.exe` y `dist\Dockraft-Windows-Setup-<version>.exe`)._
-- **En Linux (Bash)**:
-  ```bash
-  pip install -r requirements.txt -r packaging/linux/requirements-linux.txt
-  chmod +x packaging/linux/build_appimage.sh packaging/linux/AppRun
-  ./packaging/linux/build_appimage.sh
-  ```
-  _(Genera `dist/Dockraft-Linux-<version>-x86_64.AppImage`)._
-
----
-
-### 🚀 Despliegue con Docker Compose (Recomendado para Servidores/VPS)
-
-#### Opción 1: Copiar y Pegar (Más rápido, sin clonar repositorio)
-
-Crea una carpeta en tu servidor y un archivo `docker-compose.yml` con el siguiente contenido:
-
-```yaml
-services:
-  dockraft:
-    image: marcusm99/dockraft:latest
-    container_name: dockraft
-    restart: unless-stopped
-    ports:
-      - "8000:8000" # Panel Web
-      - "25565-25569:25565-25569" # 5 servidores Minecraft Java (TCP)
-      - "19132-19141:19132-19141/udp" # 5 servidores Minecraft Bedrock (UDP pares IPv4+IPv6)
-    environment:
-      - PUID=1000 # UID del usuario en el host para permisos de carpetas/volúmenes
-      - PGID=1000 # GID del grupo en el host para permisos de carpetas/volúmenes
-      - TZ=America/Guayaquil # Zona horaria para respaldos y tareas programadas
-      - ADMIN_USER=admin # Usuario del panel web
-      - ADMIN_PASSWORD=MiContraseñaSegura # Contraseña obligatoria (si está vacía, genera una aleatoria en logs)
-      - SECRET_KEY=genera_una_clave_secreta_con_openssl # Clave HMAC para firmar sesiones (genera con: openssl rand -hex 32)
-      - ALLOWED_ORIGINS= # Orígenes CORS permitidos separados por coma (vacío = sin restricción LAN)
-      - HTTPS_ENABLED=false # true si usas proxy HTTPS (Nginx/Caddy) para activar cookie Secure
-      - TRUST_PROXY_HEADERS=false # true solo detrás de un proxy inverso de confianza
-      - TRUSTED_PROXIES=127.0.0.1,::1 # IPs o subredes CIDR del proxy inverso de confianza
-      - LOGIN_MAX_ATTEMPTS=5 # Intentos fallidos antes de bloquear la IP
-      - LOGIN_COOLDOWN_SECONDS=600 # Segundos de bloqueo tras superar el límite (600 = 10 min)
-      - SESSION_TIMEOUT_MINUTES=60 # Minutos de inactividad antes de cerrar sesión
-    volumes:
-      - ./data:/server_data
-      - ./backups:/server_backups
-      - ./instances:/server_instances
-      - ./.dockraft_state:/app/.dockraft_state
-```
-
-Luego inicia el contenedor:
-
-```bash
-docker compose up -d
-```
-
-#### Opción 2: Clonando el repositorio oficial
-
-1. Clona el repositorio:
-
-   ```bash
-   git clone https://github.com/GMS-EC/dockraft.git
-   cd dockraft
-   ```
-
-2. Configura tus credenciales en un archivo `.env` (recomendado definir `ADMIN_PASSWORD` y `SECRET_KEY`):
-
-   ```bash
-   cp .env.example .env
-   ```
-
-3. Inicia el servidor:
-   ```bash
-   docker compose up -d
-   ```
-
-El panel estará disponible de inmediato en **`http://localhost:8000`** (o en la IP pública de tu servidor).
-
-#### Opción 3: Múltiples servidores en el mismo contenedor (Hub)
-
-Ya no necesitas levantar un contenedor por servidor: desde la vista principal (**Hub → + Nueva Instancia**) puedes crear y administrar múltiples servidores Java y Bedrock dentro del mismo contenedor `dockraft` usando los puertos preconfigurados (`25565-25569` para Java y `19132, 19134, 19136, 19138, 19140` para Bedrock). Si necesitas más puertos, solo amplía `MC_JAVA_PORTS` o `MC_BEDROCK_PORTS` en tu `.env`.
-
----
-
-### 🐳 Despliegue con Docker Run Directo
-
-```bash
-docker run -d \
-  --name dockraft \
-  -p 8000:8000 \
-  -p 25565:25565 \
-  -p 19132:19132/udp \
-  -v ./data:/server_data \
-  -v ./backups:/server_backups \
-  -e ADMIN_USER=admin \
-  -e ADMIN_PASSWORD=MiContraseñaSegura \
-  -e TZ=America/Guayaquil \
-  --restart unless-stopped \
-  marcusm99/dockraft:latest
-```
-
----
-
-### ⚙️ Variables de Entorno
-
-| Variable                 |  Valor por Defecto  | Descripción                                                                                                                                                                                                                |
-| :----------------------- | :-----------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`                   |       `8000`        | Puerto web de acceso al panel.                                                                                                                                                                                             |
-| `PUID` / `PGID`          |       `1000`        | UID/GID del propietario en el host para `/server_data` y `/server_backups`; el entrypoint ajusta permisos al iniciar y ejecuta la app sin `root`.                                                                           |
-| `ADMIN_USER`             |       `admin`       | Nombre de usuario de inicio de sesión.                                                                                                                                                                                     |
-| `ADMIN_PASSWORD`         |     _(efímera)_     | Contraseña del panel (obligatoria). Si se deja vacía, se genera una aleatoria efímera al arrancar y se imprime en los logs.                                                                                                |
-| `SECRET_KEY`             |     _(efímera)_     | Clave para firmar sesiones criptográficas HMAC. Si no se define, se guarda en `DOCKRAFT_STATE_DIR` (`/app/.dockraft_state`, fuera de `/server_data`); defínela en `.env` para conservar sesiones al recrear el contenedor. |
-| `TZ`                     | `America/Guayaquil` | Zona horaria del servidor para tareas programadas y respaldos.                                                                                                                                                             |
-| `LOGIN_MAX_ATTEMPTS`     |         `5`         | Intentos fallidos permitidos antes de aplicar rate limiting.                                                                                                                                                               |
-| `LOGIN_COOLDOWN_SECONDS` |        `600`        | Segundos de enfriamiento y bloqueo tras superar el límite de intentos (10 min).                                                                                                                                            |
-| `TRUST_PROXY_HEADERS`    |       `false`       | Actívalo (`true`) únicamente cuando Dockraft esté detrás de un proxy inverso de confianza (Nginx, Caddy, Traefik) para leer `X-Forwarded-For` / `X-Forwarded-Proto`.                                                       |
-| `TRUSTED_PROXIES`        |   `127.0.0.1,::1`   | Lista separada por comas de IPs o rangos CIDR del proxy inverso de confianza (por ejemplo, la subred bridge de Docker).                                                                                                    |
-| `MULTI_USER`             |       `false`       | Habilita cuentas de usuarios clientes (`client`) con cuotas de RAM/CPU/Disco/Backups, bloqueo de puertos e IP personalizada por servidor.                                                                                  |
-| `INSTANCES_DIR`          | `/server_instances` | Directorio base donde se almacenan los datos y respaldos de las instancias adicionales creadas desde el Hub.                                                                                                               |
-
----
-
-### 📂 Volúmenes Persistentes
-
-- **`/server_data`**: Aloja el servidor principal (`default`: mundos, plugins, mods, configuraciones y logs).
-- **`/server_backups`**: Carpeta aislada donde se guardan las copias de seguridad `.zip` del servidor principal.
-- **`/server_instances`**: Aloja los datos y respaldos de las instancias adicionales creadas desde el Hub de servidores.
-- **`/app/.dockraft_state`**: Estado interno del panel (incluye `dockraft.db` en SQLite WAL y `.secret_key`).
-
-> **Permisos en Linux (`PUID`/`PGID`)**: El contenedor nunca ejecuta Dockraft ni Minecraft como `root`. Desde `v1.8.0`, el script de entrada alinea automáticamente la propiedad de `./data` y `./backups` con `PUID`/`PGID` (por defecto `1000:1000`) al arrancar y baja privilegios inmediatamente mediante `setpriv` antes de iniciar el servicio.
-
----
-
-### 🧪 Pruebas Automatizadas
-
-```bash
-pytest tests/ -v
-```
-
----
-
-### 📄 Licencia y Autoría
-
-Distribuido bajo la licencia **GNU General Public License v3.0 (GPLv3)**. Consulta el archivo [`LICENSE`](LICENSE) para más detalles.
-
-Desarrollado por **Marcus Mayorga** ([**@GMS-EC**](https://github.com/GMS-EC) • [**gmsec.cc**](https://gmsec.cc)).
-
----
-
-## 🇬🇧 English Version
-
-### 💡 Why Dockraft? (Ultra-Lightweight All-in-One Panel with SQLite)
-
-Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl** often bundle heavy relational databases (MySQL/PostgreSQL), background worker queues (Redis/Celery), and multiple background daemons that consume between **350 MB and over 1 GB of idle RAM** before any game is even started.
-
-**Dockraft keeps an ultra-lightweight philosophy: 1 or multiple servers in a single container with zero heavy external services.**
-
-- **Embedded SQLite (WAL mode)**: Configuration, users, server instances, scheduled tasks, logs, and webhooks live in a single local file (`.dockraft_state/dockraft.db`) with automatic migration from v1.x.
-- **Multi-Instance by default + Optional Multi-User (`MULTI_USER=true`)**: Manage multiple servers from the Hub directory under your `admin` account, or enable client accounts with RAM/CPU/disk/backup quotas and custom addresses.
-- **Manual Per-Server Connect IP & Live Network Telemetry**: Assign each instance's Playit.gg address (running on the host) or custom domain manually and monitor **live download/upload throughput (`KB/s`, `MB/s`, `Mbps`)**, peaks, session totals, active connections, and endpoint latency with a dedicated chart in **Metrics**.
-- **Maximum hardware efficiency**: Runs as a single async FastAPI/Uvicorn process consuming **~50–80 MB of RAM** and **~0% CPU at idle**.
-
----
-
-### 📊 Real RAM Consumption Benchmark
-
-| Panel             |     Idle RAM Usage      |   Startup Time    | Multi-server Model                                           |
-| :---------------- | :---------------------: | :---------------: | :----------------------------------------------------------- |
-| **Dockraft**      | **~50–80 MB** (~0% CPU) |   **~1 second**   | **1 or multiple servers in 1 container (FastAPI + SQLite)**  |
-| Crafty Controller |    ~350 MB to 700 MB    | ~20 to 30 seconds | Heavy multi-instance stack (Tornado, Flask, SQLite/Postgres) |
-| Pterodactyl Panel |    ~800 MB to 1.2 GB    | Multiple services | Distributed infrastructure (PHP, Nginx, DB, Redis, Wings)    |
-
----
-
-### ✨ Key Features
-
-- 🕹️ **1-Click Server Installer**: Select your desired engine and Minecraft version; Dockraft downloads official builds, automatically accepts the Mojang EULA, and generates initial configuration files:
-  - **PaperMC**: Fast and optimized. The top choice for playing with friends and plugins.
-  - **Purpur**: Enhanced Paper fork with high performance and deep gameplay customization.
-  - **Mojang Vanilla**: Pure, unmodified official Minecraft server.
-  - **Fabric**: Lightweight and fast for modern modpacks.
-  - **Minecraft Forge**: The classic, battle-tested modding ecosystem.
-  - **Bedrock Dedicated**: For mobile devices, consoles (Xbox, PlayStation, Switch), and Windows.
-  - **Import Server (.zip)**: Easily migrate any existing server by uploading a `.zip` archive.
-- 📟 **Live Web Console**: Real-time log streaming, instant command input, keyboard arrow command history, and quick-action buttons.
-- 💾 **Selective Backups**: Choose whether to back up the entire server or just crucial directories (such as worlds or plugins) to save storage space.
-- ⏰ **Automated Scheduled Tasks**: Schedule automated restarts, power on/off times, or recurring backups using custom intervals or Cron expressions.
-- 🔔 **Webhook Alerts**: Receive automatic notifications in your **Discord** channel, **Telegram** group, or **Email** when the server starts, stops, or finishes a scheduled task.
-- 📁 **Built-in Web File Manager**: Browse server directories, edit configuration files (`server.properties`, `bukkit.yml`) right in your browser, upload files, or extract `.zip` archives safely.
-- 🔒 **Security & Access Control**:
-  - Password authentication with tamper-proof HMAC session cookies.
-  - **Brute-force protection**: Automatic 10-minute cooldown lockout after 5 consecutive failed login attempts.
-
----
-
-### ⚡ Performance & TPS (Ticks Per Second)
-
-The server runs at **20 TPS** (ticks per second). Each tick processes mob AI, redstone, crop growth, and player interactions. Dropping below 20 TPS causes in-game lag.
-
-|       TPS       |     Status      | Experience                                   |
-| :-------------: | :-------------: | :------------------------------------------- |
-|    **20.0**     |   🟢 Optimal    | No delays.                                   |
-| **18.0 – 19.9** |  🟡 Light Load  | Virtually imperceptible.                     |
-| **15.0 – 17.9** | 🟠 Moderate Lag | Slight delays on chests, redstone, and mobs. |
-|   **< 15.0**    |  🔴 Overloaded  | Rubberbanding and blocks reappearing.        |
-
----
-
-### 🖥️ Native Desktop Editions (Windows & Linux AppImage — No Docker Required)
-
-Alongside the classic Docker container, **Dockraft** provides native desktop builds for **Windows (`.exe`)** and **Linux (`.AppImage`)** with full bilingual support (**Spanish `ES` / English `EN`**). On desktop, the lightweight system-tray app and Tkinter windows act as your local container manager (creating, starting, stopping, port-mapping, and deleting instances), while all Minecraft administration happens inside the same web panel.
-
-#### 📥 Direct Downloads (GitHub Releases)
-
-Available on the [**Releases**](https://github.com/GMS-EC/dockraft/releases/latest) page alongside the source code archives:
-
-- **`Dockraft-Windows-Setup-<version>.exe`**: Windows x64 installer (instant startup & shortcuts).
-- **`Dockraft-Windows-Portable-<version>.exe`**: Portable single-file executable for Windows x64 (no installation required).
-- **`Dockraft-Linux-<version>-x86_64.AppImage`**: Self-contained Linux x86_64 AppImage (`chmod +x Dockraft-Linux-*.AppImage && ./Dockraft-Linux-*.AppImage`).
-
-#### 🧰 Desktop Features
-
-- **System Tray Icon (`Dockraft`)** with 5 actions (dynamically localized in `ES` / `EN`):
-  1. **Instances (`Instancias`)**: View all instances with live status (`● Online` / `○ Stopped`), 1-click **Open Web** with automatic login & language auto-fill, **Stop** (gracefully saves the Minecraft world and stops the instance), **Ports** (live-validated port editor), **Files**, and **Delete** (with confirmation).
-  2. **New instance (`Nueva instancia`)**: Wizard to create additional server instances with automatic free-port suggestions.
-  3. **Edit settings (`Editar configuraciones`)**: Automatically opens on **first launch** so you can configure everything upfront: language switcher (`🌐 ES` / `🌐 EN`), main folder, global credentials, session timeout, LAN toggle (`0.0.0.0`), 1-click **Desktop / Start Menu shortcut creator**, and **Firewall port helper**.
-  4. **About (`Acerca de`)**: Project credits, **GPLv3** license details, and integrated update checker against GitHub Releases and `CHANGELOG.md`.
-  5. **Quit (`Salir`)**: Gracefully saves and stops active Minecraft servers before exiting.
-- **Automatic Java Provisioning (Java 17, 21 & 25)**: Automatically downloads the required Eclipse Temurin JRE on demand if Java is not installed on the host.
-- **Unified Single-Folder Hierarchy (Config, Instances & Protected Backups)**:
-  ```text
-  Main-Folder/
-  ├── launcher_config.json
-  ├── instancias/
-  │   └── <instance-name>/
-  │       ├── .env
-  │       └── data/
-  └── backups/
-      └── backup-<instance-name>/
-  ```
-  Global settings (`launcher_config.json`), server instances, and backups all live inside the single main folder you choose during initial configuration (`~/Dockraft` by default). Backups live outside `instancias/` so deleting an instance never deletes its backups, and deleting the main folder cleanly resets the entire app.
-
-#### 🛠️ Building from Source (Windows & Linux)
-
 - **Windows (PowerShell)**:
   ```powershell
   pip install -r requirements.txt -r packaging/windows/requirements-windows.txt
@@ -394,11 +136,216 @@ Available on the [**Releases**](https://github.com/GMS-EC/dockraft/releases/late
 
 ---
 
-### 🚀 Quick Start with Docker Compose (Recommended for VPS/Servers)
+### 🚀 Despliegue con Docker Compose (Recomendado para Servidores/VPS)
 
-#### Option 1: Copy & Paste (Fastest, no git clone needed)
+#### Opción 1: Copiar y Pegar (Recomendado)
 
-Create a new directory and save the following as `docker-compose.yml`:
+Crea una carpeta en tu servidor y guarda este `docker-compose.yml`:
+
+```yaml
+services:
+  dockraft:
+    image: marcusm99/dockraft:latest
+    container_name: dockraft
+    restart: unless-stopped
+    ports:
+      - "8000:8000" # Panel Web
+      - "25565-25569:25565-25569" # 5 servidores Minecraft Java (TCP)
+      - "19132-19141:19132-19141/udp" # 5 servidores Minecraft Bedrock (UDP pares IPv4+IPv6)
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/Guayaquil
+      - MULTI_USER=false # true para habilitar cuentas de clientes, planes y facturación
+      - INSTANCES_DIR=/server_instances # Ruta fija dentro del contenedor (persistida en volumen)
+      - ADMIN_USER=admin
+      - ADMIN_PASSWORD=MiContraseñaSegura
+      - SECRET_KEY=genera_una_clave_secreta_con_openssl # openssl rand -hex 32
+      - ALLOWED_ORIGINS=
+      - HTTPS_ENABLED=false # true detrás de proxy HTTPS (Nginx/Caddy)
+      - TRUST_PROXY_HEADERS=false
+      - TRUSTED_PROXIES=127.0.0.1,::1
+      - LOGIN_MAX_ATTEMPTS=5
+      - LOGIN_COOLDOWN_SECONDS=600
+      - SESSION_TIMEOUT_MINUTES=60
+    volumes:
+      - ./data:/server_data
+      - ./backups:/server_backups
+      - ./instances:/server_instances
+      - ./.dockraft_state:/app/.dockraft_state
+```
+
+Inicia el contenedor:
+
+```bash
+docker compose up -d
+```
+
+#### Opción 2: Clonando el repositorio oficial
+
+```bash
+git clone https://github.com/GMS-EC/dockraft.git
+cd dockraft
+cp .env.example .env
+# Edita ADMIN_PASSWORD y SECRET_KEY en .env
+docker compose up -d
+```
+
+El panel estará disponible en **`http://localhost:8000`**. Si necesitas más de 5 servidores simultáneos, amplía `MC_JAVA_PORTS` o `MC_BEDROCK_PORTS` en `.env` (para Bedrock usa pares de puertos consecutivos IPv4 + IPv6: `19132/19133`, `19134/19135`, etc.).
+
+---
+
+### 🐳 Despliegue con Docker Run Directo
+
+```bash
+docker run -d \
+  --name dockraft \
+  -p 8000:8000 \
+  -p 25565-25569:25565-25569 \
+  -p 19132-19141:19132-19141/udp \
+  -v ./data:/server_data \
+  -v ./backups:/server_backups \
+  -v ./instances:/server_instances \
+  -v ./.dockraft_state:/app/.dockraft_state \
+  -e PUID=1000 \
+  -e PGID=1000 \
+  -e MULTI_USER=false \
+  -e INSTANCES_DIR=/server_instances \
+  -e ADMIN_USER=admin \
+  -e ADMIN_PASSWORD=MiContraseñaSegura \
+  -e SECRET_KEY=cambia_esta_clave_secreta \
+  -e TZ=America/Guayaquil \
+  --restart unless-stopped \
+  marcusm99/dockraft:latest
+```
+
+---
+
+### ⚙️ Variables de Entorno
+
+| Variable                  |  Valor por Defecto  | Descripción                                                                                                                       |
+| :------------------------ | :-----------------: | :-------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT` / `PANEL_PORT`     |       `8000`        | Puerto web de acceso al panel.                                                                                                    |
+| `MC_JAVA_PORTS`           |    `25565-25569`    | Rango TCP expuesto en Docker Compose para múltiples servidores Java.                                                              |
+| `MC_BEDROCK_PORTS`        |    `19132-19141`    | Rango UDP expuesto en Docker Compose para servidores Bedrock (pares IPv4 + IPv6).                                                 |
+| `PUID` / `PGID`           |       `1000`        | UID/GID del propietario en el host; el entrypoint ajusta permisos y baja privilegios con `setpriv`.                               |
+| `MULTI_USER`              |       `false`       | Activa cuentas `client`, planes, cuotas y facturación automatizada.                                                               |
+| `INSTANCES_DIR`           | `/server_instances` | En Docker debe mantenerse como `/server_instances` (en `.env` define la carpeta del host montada en el volumen).                  |
+| `ADMIN_USER`              |       `admin`       | Usuario administrador principal.                                                                                                  |
+| `ADMIN_PASSWORD`          |     _(efímera)_     | Contraseña del panel (si queda vacía se genera una aleatoria en logs).                                                            |
+| `SECRET_KEY`              |     _(efímera)_     | Clave para firmar sesiones HMAC y cifrar secretos SMTP/Telegram en SQLite; fíjala en `.env` para conservar sesiones y secretos.   |
+| `TZ`                      | `America/Guayaquil` | Zona horaria para respaldos, tareas y fechas de cobro.                                                                            |
+| `HTTPS_ENABLED`           |       `false`       | Activa el flag `Secure` en cookies detrás de proxy HTTPS (Nginx/Caddy/Traefik).                                                   |
+| `TRUST_PROXY_HEADERS`     |       `false`       | Confiar en `X-Forwarded-For` / `X-Forwarded-Proto` solo desde `TRUSTED_PROXIES`.                                                  |
+| `TRUSTED_PROXIES`         |   `127.0.0.1,::1`   | IPs o subredes CIDR de proxies confiables.                                                                                        |
+| `LOGIN_MAX_ATTEMPTS`      |         `5`         | Intentos fallidos antes de bloquear temporalmente la IP.                                                                          |
+| `LOGIN_COOLDOWN_SECONDS`  |        `600`        | Duración del bloqueo en segundos (10 minutos).                                                                                    |
+| `SESSION_TIMEOUT_MINUTES` |        `60`         | Minutos de inactividad antes de cerrar sesión (`0` desactiva expiración por inactividad).                                         |
+
+---
+
+### 📂 Volúmenes Persistentes y Actualización (`v1.8.x / v2.0.0 → v2.1.0`)
+
+- **`/server_data`**: Servidor principal (`default`).
+- **`/server_backups`**: Respaldos `.zip` del servidor principal.
+- **`/server_instances`**: Datos y respaldos de las instancias adicionales creadas desde el Hub.
+- **`/app/.dockraft_state`**: Base de datos SQLite WAL (`dockraft.db`) y `.secret_key`.
+
+> **Notas de actualización**: Al actualizar desde `v1.8.x` o `v2.0.0` a `v2.1.0`, `dockraft.db` aplica las migraciones de esquema automáticamente sin perder datos, conserva configuraciones y secretos existentes, e ignora variables antiguas de Playit en `.env`. Antes de recrear tu contenedor, verifica que tu `docker-compose.yml` monte los 4 volúmenes (especialmente `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`) y tenga `INSTANCES_DIR=/server_instances`.
+
+---
+
+### 🧪 Pruebas Automatizadas
+
+```bash
+pytest tests/ -v
+```
+
+### 📄 Licencia y Autoría
+
+Distribuido bajo la licencia **GNU General Public License v3.0 (GPLv3)**. Consulta [`LICENSE`](LICENSE).  
+Desarrollado por **Marcus Mayorga** ([**@GMS-EC**](https://github.com/GMS-EC) • [**gmsec.cc**](https://gmsec.cc)).
+
+---
+
+## 🇬🇧 English Version
+
+### 💡 Why Dockraft? (Ultra-Lightweight Multi-Instance Hub with SQLite)
+
+Traditional Minecraft control panels like **Crafty Controller** or **Pterodactyl** often require heavy databases (MySQL/PostgreSQL), worker queues (Redis/Celery), and separate daemons that consume **350 MB to over 1 GB of idle RAM** before a single server starts.
+
+**Dockraft uses a Multi-Instance Hub architecture (1 container → multiple servers):** run one or many isolated Java and Bedrock servers inside a single lightweight container with zero external services.
+
+- **Embedded SQLite (WAL mode)**: Settings, users, server instances, plans, payments, scheduled tasks, logs, webhooks, and notification history live in `.dockraft_state/dockraft.db` with 1-click downloadable DB backups from the Hub.
+- **Multi-Instance by default + Optional Multi-User (`MULTI_USER=true`)**: Manage all servers from the Hub under `admin`, or enable `client` accounts with RAM/CPU/disk/backup quotas, plans, billing lifecycle automation, and unique per-server URLs.
+- **Unified Hub Monitor & Live Network Telemetry**: Track host & per-server CPU, RAM, active players, and live **RX/TX throughput (`KB/s`, `MB/s`, `Mbps`)** on one chart, and assign Playit.gg host addresses or custom domains per instance.
+- **Minimal footprint**: Runs in a single async FastAPI/Uvicorn process using **~50–80 MB RAM** and **~0% CPU at idle**.
+
+---
+
+### 📊 Real RAM Consumption Benchmark
+
+| Panel             |     Idle RAM Usage      |   Startup Time    | Multi-server Model                                                     |
+| :---------------- | :---------------------: | :---------------: | :--------------------------------------------------------------------- |
+| **Dockraft**      | **~50–80 MB** (~0% CPU) |   **~1 second**   | **Multiple isolated servers in 1 container (FastAPI + SQLite)**        |
+| Crafty Controller |    ~350 MB to 700 MB    | ~20 to 30 seconds | Heavy multi-instance stack (Tornado, Flask, SQLite/Postgres)           |
+| Pterodactyl Panel |    ~800 MB to 1.2 GB    | Multiple services | Distributed infrastructure (PHP, Nginx, DB, Redis, Wings)              |
+
+---
+
+### ✨ Key Features
+
+- 🕹️ **1-Click Installer + Modrinth Modpacks**: Official downloads, automatic EULA, automatic Java runtime selection (17, 21 & 25) for **PaperMC, Purpur, Mojang Vanilla, Fabric, Forge, NeoForge, Quilt, Bedrock Dedicated**, `.mrpack` modpacks, and `.zip` server imports.
+- 🏢 **Centralized Admin Hub**:
+  - **Servers & Monitor**: Quick power/suspend actions, search, and unified CPU/RAM/player/network charts.
+  - **Plans & Billing**: Reusable resource/price templates, due-date tracking, 1-click renewals, payment history (`billing_payments`), and automated lifecycle (3-day warning, due-today notice, next-day auto-suspend, 1-day pre-deletion warning, and auto-cleanup).
+  - **Users (`MULTI_USER=true`)**: Client accounts with quotas, password reset via email, and welcome-email resend.
+  - **SQLite DB Backup**: Consistent 1-click download of `dockraft.db` from the Hub.
+- 🔔 **Role-Separated Notifications**:
+  - **Per-server**: **Discord-only** 1-click webhooks with HTTPS & SSRF validation.
+  - **Clients (SMTP HTML)**: Jinja2 HTML emails (welcome, renewal, billing reminders, suspension, final download warning, password reset) with **live in-panel preview**.
+  - **Admin (Telegram)**: Severity-tagged operational alerts (`🔴`, `🟡`, `🟢`, `ℹ️`) for crashes, task/backup failures, server creation, manual suspend/resume, renewals, and expirations, plus a recent delivery log.
+- 📟 **Live Console, Cron Tasks, Selective Backups & File Manager**:
+  - WebSocket console, built-in file editor, `.zip` extraction, and **on-the-fly folder `.zip` downloads** (accessible even when a server is suspended so clients can rescue worlds).
+- 🔒 **Security**:
+  - `PBKDF2-HMAC-SHA256` password hashing, revocable `v2` HMAC tokens, login rate-limiting, and **at-rest encryption (`enc1$`)** for SMTP passwords and Telegram Bot Tokens in SQLite.
+
+---
+
+### 🧭 Quick Usage Guide (Hub & Multi-User)
+
+#### Personal / Friends Mode (`MULTI_USER=false`, default)
+1. Sign in as `admin` to open the **Servers Hub**.
+2. Use the `default` instance or click **+ New Instance** to add more servers (each gets an available port from the exposed range and its own directory under `/server_instances/<id>`).
+3. If using **Playit.gg** on the host or a custom domain, set each server's public address in the Hub for 1-click copying.
+
+#### Hosting / Client Mode (`MULTI_USER=true`)
+1. Set `MULTI_USER=true` in `.env` or `docker-compose.yml` and restart the container.
+2. In **Hub → Notifications**, configure **SMTP** (use **Preview** and **Send test**), **Admin Telegram**, and **Billing Automation**.
+3. In **Hub → Plans**, create your resource/pricing plans.
+4. In **Hub → Users**, create client accounts with their email addresses.
+5. In **Hub → + New Instance**, pick the client and plan: Dockraft provisions the server, emails credentials, and tracks renewals in **Billing**.
+
+---
+
+### ⚡ Performance & TPS (Ticks Per Second)
+
+|       TPS       |     Status      | Experience                                   |
+| :-------------: | :-------------: | :------------------------------------------- |
+|    **20.0**     |   🟢 Optimal    | No delays.                                   |
+| **18.0 – 19.9** |  🟡 Light Load  | Virtually imperceptible.                     |
+| **15.0 – 17.9** | 🟠 Moderate Lag | Slight delays on chests, redstone, and mobs. |
+|   **< 15.0**    |  🔴 Overloaded  | Rubberbanding and blocks reappearing.        |
+
+---
+
+### 🖥️ Native Desktop Editions (Windows & Linux AppImage — No Docker)
+
+Download ready-to-run builds from [**Releases**](https://github.com/GMS-EC/dockraft/releases/latest) (`Dockraft-Windows-Setup-<version>.exe`, `Dockraft-Windows-Portable-<version>.exe`, `Dockraft-Linux-<version>-x86_64.AppImage`) with system-tray instance management, bilingual `ES`/`EN` UI, automatic Java (17/21/25) provisioning, and unified `~/Dockraft` storage.
+
+---
+
+### 🚀 Quick Start with Docker Compose
 
 ```yaml
 services:
@@ -409,21 +356,23 @@ services:
     ports:
       - "8000:8000" # Web Panel
       - "25565-25569:25565-25569" # 5 Minecraft Java servers (TCP)
-      - "19132-19141:19132-19141/udp" # 5 Minecraft Bedrock server pairs (IPv4+IPv6 UDP)
+      - "19132-19141:19132-19141/udp" # 5 Minecraft Bedrock server pairs (UDP IPv4+IPv6)
     environment:
-      - PUID=1000 # Host user UID for folder/volume permissions
-      - PGID=1000 # Host group GID for folder/volume permissions
-      - TZ=America/Guayaquil # Timezone for backups and scheduled tasks
-      - ADMIN_USER=admin # Web panel administrator username
-      - ADMIN_PASSWORD=MySecurePassword # Mandatory password (if empty, a random one is printed in startup logs)
-      - SECRET_KEY=generate_a_secret_key_with_openssl # HMAC key for session signing (generate with: openssl rand -hex 32)
-      - ALLOWED_ORIGINS= # Comma-separated allowed CORS origins (empty = unrestricted for LAN)
-      - HTTPS_ENABLED=false # Set to true behind an HTTPS reverse proxy (Nginx/Caddy) for Secure cookies
-      - TRUST_PROXY_HEADERS=false # Set to true only behind a trusted reverse proxy
-      - TRUSTED_PROXIES=127.0.0.1,::1 # Trusted reverse proxy IPs or CIDR subnets
-      - LOGIN_MAX_ATTEMPTS=5 # Failed login attempts allowed before IP cooldown
-      - LOGIN_COOLDOWN_SECONDS=600 # Lockout duration in seconds after max attempts (600 = 10 min)
-      - SESSION_TIMEOUT_MINUTES=60 # Minutes of inactivity before session expires
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/Guayaquil
+      - MULTI_USER=false
+      - INSTANCES_DIR=/server_instances
+      - ADMIN_USER=admin
+      - ADMIN_PASSWORD=MySecurePassword
+      - SECRET_KEY=generate_a_secret_key_with_openssl # openssl rand -hex 32
+      - ALLOWED_ORIGINS=
+      - HTTPS_ENABLED=false
+      - TRUST_PROXY_HEADERS=false
+      - TRUSTED_PROXIES=127.0.0.1,::1
+      - LOGIN_MAX_ATTEMPTS=5
+      - LOGIN_COOLDOWN_SECONDS=600
+      - SESSION_TIMEOUT_MINUTES=60
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
@@ -431,37 +380,9 @@ services:
       - ./.dockraft_state:/app/.dockraft_state
 ```
 
-Then launch the container:
-
 ```bash
 docker compose up -d
 ```
-
-#### Option 2: Clone the Repository
-
-1. Clone the repository:
-
-   ```bash
-   git clone https://github.com/GMS-EC/dockraft.git
-   cd dockraft
-   ```
-
-2. Configure your environment variables (recommended to set `ADMIN_PASSWORD` and `SECRET_KEY`):
-
-   ```bash
-   cp .env.example .env
-   ```
-
-3. Launch Dockraft:
-   ```bash
-   docker compose up -d
-   ```
-
-Open your browser at **`http://localhost:8000`** (or your server's public IP).
-
-#### Option 3: Multiple Servers in a Single Container (Hub)
-
-You no longer need one container per server: from the main Hub (**Servers → + New Instance**) you can create and manage multiple Java and Bedrock servers inside the single `dockraft` container using the pre-mapped port ranges (`25565-25569` for Java and `19132, 19134, 19136, 19138, 19140` for Bedrock). Expand `MC_JAVA_PORTS` or `MC_BEDROCK_PORTS` in `.env` if you need more.
 
 ---
 
@@ -471,12 +392,19 @@ You no longer need one container per server: from the main Hub (**Servers → + 
 docker run -d \
   --name dockraft \
   -p 8000:8000 \
-  -p 25565:25565 \
-  -p 19132:19132/udp \
+  -p 25565-25569:25565-25569 \
+  -p 19132-19141:19132-19141/udp \
   -v ./data:/server_data \
   -v ./backups:/server_backups \
+  -v ./instances:/server_instances \
+  -v ./.dockraft_state:/app/.dockraft_state \
+  -e PUID=1000 \
+  -e PGID=1000 \
+  -e MULTI_USER=false \
+  -e INSTANCES_DIR=/server_instances \
   -e ADMIN_USER=admin \
   -e ADMIN_PASSWORD=MySecurePassword \
+  -e SECRET_KEY=change_this_secret_key \
   -e TZ=America/Guayaquil \
   --restart unless-stopped \
   marcusm99/dockraft:latest
@@ -486,31 +414,35 @@ docker run -d \
 
 ### ⚙️ Environment Variables
 
-| Variable                 |    Default Value    | Description                                                                                                                                                                                                    |
-| :----------------------- | :-----------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`                   |       `8000`        | Web panel port.                                                                                                                                                                                                |
-| `PUID` / `PGID`          |       `1000`        | Host UID/GID used for `/server_data` and `/server_backups`; the entrypoint aligns ownership on startup and drops privileges via `setpriv` before starting the app.                                             |
-| `ADMIN_USER`             |       `admin`       | Administrator username for login.                                                                                                                                                                              |
-| `ADMIN_PASSWORD`         |    _(ephemeral)_    | Web panel password (mandatory). If left empty, a random ephemeral password is generated on startup and printed to the container logs.                                                                          |
-| `SECRET_KEY`             |    _(ephemeral)_    | Cryptographic key used to sign HMAC session tokens. Stored in `DOCKRAFT_STATE_DIR` (`/app/.dockraft_state`, outside `/server_data`) when unset; define it in `.env` so sessions survive container recreations. |
-| `TZ`                     | `America/Guayaquil` | Server timezone for scheduled tasks and backup timestamps.                                                                                                                                                     |
-| `LOGIN_MAX_ATTEMPTS`     |         `5`         | Maximum failed login attempts allowed before IP cooldown.                                                                                                                                                      |
-| `LOGIN_COOLDOWN_SECONDS` |        `600`        | Duration of lockout in seconds (10 minutes).                                                                                                                                                                   |
-| `TRUST_PROXY_HEADERS`    |       `false`       | Set to `true` only when Dockraft sits behind a trusted reverse proxy (Nginx, Caddy, Traefik) to honor `X-Forwarded-For` / `X-Forwarded-Proto`.                                                                 |
-| `TRUSTED_PROXIES`        |   `127.0.0.1,::1`   | Comma-separated list of trusted reverse proxy IPs or CIDR ranges (e.g., your Docker bridge subnet).                                                                                                            |
-| `MULTI_USER`             |       `false`       | Enables client user accounts (`client`) with RAM/CPU/Disk/Backup quotas, locked ports, and custom per-server addresses.                                                                                        |
-| `INSTANCES_DIR`          | `/server_instances` | Base directory storing data and backups for additional server instances created from the Hub.                                                                                                                  |
+| Variable                  |    Default Value    | Description                                                                                                                   |
+| :------------------------ | :-----------------: | :---------------------------------------------------------------------------------------------------------------------------- |
+| `PORT` / `PANEL_PORT`     |       `8000`        | Web panel port.                                                                                                               |
+| `MC_JAVA_PORTS`           |    `25565-25569`    | Exposed TCP port range in Docker Compose for multiple Java servers.                                                           |
+| `MC_BEDROCK_PORTS`        |    `19132-19141`    | Exposed UDP port range in Docker Compose for Bedrock servers (IPv4 + IPv6 pairs).                                             |
+| `PUID` / `PGID`           |       `1000`        | Host UID/GID; the entrypoint aligns volume permissions and drops privileges via `setpriv`.                                    |
+| `MULTI_USER`              |       `false`       | Enables `client` accounts, plans, resource quotas, and automated billing.                                                     |
+| `INSTANCES_DIR`           | `/server_instances` | Keep as `/server_instances` inside the container (in `.env`, sets the host directory mounted to the volume).                  |
+| `ADMIN_USER`              |       `admin`       | Primary administrator username.                                                                                               |
+| `ADMIN_PASSWORD`          |    _(ephemeral)_    | Web panel password (a random password is printed to startup logs if left empty).                                              |
+| `SECRET_KEY`              |    _(ephemeral)_    | Key for HMAC session signing and encrypting SMTP/Telegram secrets in SQLite; set it in `.env` for persistence across rebuilds. |
+| `TZ`                      | `America/Guayaquil` | Server timezone for backups, tasks, and billing dates.                                                                        |
+| `HTTPS_ENABLED`           |       `false`       | Sets the `Secure` cookie flag behind an HTTPS reverse proxy.                                                                  |
+| `TRUST_PROXY_HEADERS`     |       `false`       | Trust `X-Forwarded-For` / `X-Forwarded-Proto` only from `TRUSTED_PROXIES`.                                                    |
+| `TRUSTED_PROXIES`         |   `127.0.0.1,::1`   | Comma-separated trusted reverse proxy IPs or CIDR ranges.                                                                   |
+| `LOGIN_MAX_ATTEMPTS`      |         `5`         | Failed login attempts allowed before IP cooldown.                                                                             |
+| `LOGIN_COOLDOWN_SECONDS`  |        `600`        | Lockout duration in seconds (10 minutes).                                                                                     |
+| `SESSION_TIMEOUT_MINUTES` |        `60`         | Idle session timeout in minutes (`0` disables idle expiration).                                                               |
 
 ---
 
-### 📂 Storage Volumes
+### 📂 Storage Volumes & Upgrading (`v1.8.x / v2.0.0 → v2.1.0`)
 
-- **`/server_data`**: Holds the primary (`default`) Minecraft server (worlds, plugins, mods, configs, and logs).
-- **`/server_backups`**: Isolated directory storing compressed `.zip` backup archives for the primary server.
-- **`/server_instances`**: Holds data and backups for additional server instances created from the Hub.
+- **`/server_data`**: Primary (`default`) Minecraft server.
+- **`/server_backups`**: Isolated `.zip` backups for the primary server.
+- **`/server_instances`**: Data and backups for additional server instances created from the Hub.
 - **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db` and `.secret_key`).
 
-> **Linux Volume Permissions (`PUID`/`PGID`)**: Dockraft and Minecraft never run as `root`. Since `v1.8.0`, the entrypoint automatically aligns ownership of `./data` and `./backups` with `PUID`/`PGID` (default `1000:1000`) on startup and drops privileges via `setpriv` before launching the service.
+> **Upgrade Notes**: Upgrading from `v1.8.x` or `v2.0.0` to `v2.1.0` automatically migrates `dockraft.db` in place without losing users, servers, or existing credentials, and safely ignores legacy Playit env vars. Before recreating your container, ensure all 4 volumes are mounted (including `./instances:/server_instances` and `./.dockraft_state:/app/.dockraft_state`) and `INSTANCES_DIR=/server_instances` is set inside the container.
 
 ---
 
@@ -520,10 +452,7 @@ docker run -d \
 pytest tests/ -v
 ```
 
----
+### 📄 License & Authorship
 
-## 📄 License & Authorship
-
-Distributed under the **GNU General Public License v3.0 (GPLv3)**. See [`LICENSE`](LICENSE) for details.
-
+Distributed under the **GNU General Public License v3.0 (GPLv3)**. See [`LICENSE`](LICENSE).  
 Developed by **Marcus Mayorga** ([**@GMS-EC**](https://github.com/GMS-EC) • [**gmsec.cc**](https://gmsec.cc)).

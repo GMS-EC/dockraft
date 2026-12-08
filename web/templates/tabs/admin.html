@@ -11,6 +11,7 @@
       <input type="search" class="form-input" id="hub-server-search" placeholder="Buscar servidor..." data-i18n-placeholder="hub_search_placeholder" oninput="Admin.filterServers(this.value)" style="width:200px; padding:6px 10px; font-size:0.84rem;">
       <button type="button" class="btn btn-outline btn-sm" onclick="Admin.loadHub()" data-i18n="admin_refresh_btn">Actualizar</button>
       {% if is_admin %}
+      <button type="button" class="btn btn-outline btn-sm" id="admin-db-backup-btn" onclick="Admin.downloadDbBackup()" data-i18n="admin_db_backup_btn">Respaldar BD</button>
       <button type="button" class="btn btn-primary btn-sm" onclick="App.switchTab('hub-create-server')" data-i18n="admin_new_instance_btn">+ Nueva Instancia</button>
       {% endif %}
     </div>
@@ -301,16 +302,34 @@
           <label class="form-label" data-i18n="admin_smtp_from_addr">Correo remitente (From)</label>
           <input type="email" class="form-input" id="admin-smtp-from-addr" placeholder="panel@tudominio.com">
         </div>
-        <div class="form-group" style="grid-column: 1 / -1;">
+        <div class="form-group">
           <label class="form-label" data-i18n="admin_smtp_panel_url">URL pública del panel (para el correo de bienvenida)</label>
           <input type="url" class="form-input" id="admin-smtp-panel-url" placeholder="https://panel.tudominio.com">
+        </div>
+        <div class="form-group">
+          <label class="form-label" data-i18n="admin_smtp_support">Contacto / Firma de soporte (opcional)</label>
+          <input type="text" class="form-input" id="admin-smtp-support" placeholder="Discord: @soporte · WhatsApp: +593...">
         </div>
       </div>
 
       <div class="admin-form-error" id="admin-smtp-error" role="alert" style="display:none;"></div>
 
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
-        <button type="button" class="btn btn-primary btn-sm" id="admin-smtp-save-btn" onclick="Admin.saveSmtpConfig()" data-i18n="admin_smtp_save_btn">Guardar SMTP</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn btn-primary btn-sm" id="admin-smtp-save-btn" onclick="Admin.saveSmtpConfig()" data-i18n="admin_smtp_save_btn">Guardar SMTP</button>
+          <select class="form-select" id="admin-smtp-preview-select" style="width:190px; padding:5px 10px; font-size:0.82rem;">
+            <option value="welcome" data-i18n="admin_tpl_welcome">Bienvenida</option>
+            <option value="renewed" data-i18n="admin_tpl_renewed">Renovación</option>
+            <option value="remind_3d" data-i18n="admin_tpl_remind_3d">Aviso 3 días antes</option>
+            <option value="due_today" data-i18n="admin_tpl_due_today">Vence hoy</option>
+            <option value="suspended" data-i18n="admin_tpl_suspended">Suspendido</option>
+            <option value="warn_delete" data-i18n="admin_tpl_warn_delete">Aviso eliminación 1d</option>
+            <option value="deleted" data-i18n="admin_tpl_deleted">Eliminado</option>
+            <option value="reset_password" data-i18n="admin_tpl_reset_pwd">Restablecer clave</option>
+            <option value="test" data-i18n="admin_tpl_test">Prueba SMTP</option>
+          </select>
+          <button type="button" class="btn btn-outline btn-sm" id="admin-smtp-preview-btn" onclick="Admin.openEmailPreview()" data-i18n="admin_smtp_preview_btn">Vista previa</button>
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <input type="email" class="form-input" id="admin-smtp-test-to" placeholder="prueba@correo.com" style="width:220px; padding:6px 10px; font-size:0.84rem;">
           <button type="button" class="btn btn-outline btn-sm" id="admin-smtp-test-btn" onclick="Admin.sendSmtpTest()" data-i18n="admin_smtp_test_btn">Enviar prueba</button>
@@ -419,6 +438,37 @@
       </div>
     </div>
   </details>
+
+  <!-- Collapsible Recent Notification Delivery Logs -->
+  <details class="card admin-collapsible-card" id="admin-notif-logs-details" style="margin-top:16px;">
+    <summary class="admin-collapsible-summary">
+      <div>
+        <strong data-i18n="admin_notif_logs_title">Registro de Envíos Recientes (SMTP / Telegram)</strong>
+      </div>
+      <span class="admin-collapsible-chevron" aria-hidden="true">▾</span>
+    </summary>
+    <div class="admin-collapsible-body">
+      <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+        <button type="button" class="btn btn-outline btn-xs" onclick="Admin.loadNotificationLogs()" data-i18n="admin_refresh_btn">Actualizar</button>
+      </div>
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="admin_notif_col_date">Fecha</th>
+              <th data-i18n="admin_notif_col_channel">Canal</th>
+              <th data-i18n="admin_notif_col_target">Destino</th>
+              <th data-i18n="admin_notif_col_subject">Asunto / Evento</th>
+              <th data-i18n="admin_notif_col_status">Estado</th>
+            </tr>
+          </thead>
+          <tbody id="admin-notif-logs-tbody">
+            <tr><td colspan="5" style="text-align:center; color:var(--text-muted);" data-i18n="admin_notif_logs_empty">Sin envíos registrados todavía.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
 </section>
 {% endif %}
 
@@ -512,10 +562,12 @@
       </p>
     </div>
     <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <input type="search" class="form-input" id="billing-search-input" placeholder="Buscar servidor o cliente..." data-i18n-placeholder="billing_search_ph" oninput="Admin.setBillingSearch(this.value)" style="width:200px; padding:5px 10px; font-size:0.82rem;">
       <div class="billing-filter-bar">
         <button type="button" class="btn btn-outline btn-xs billing-filter-btn active" id="billing-filter-all" onclick="Admin.setBillingFilter('all')" data-i18n="billing_filter_all">Todos</button>
         <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-overdue" onclick="Admin.setBillingFilter('overdue')" data-i18n="billing_filter_overdue">Vencidos</button>
         <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-expiring" onclick="Admin.setBillingFilter('expiring_soon')" data-i18n="billing_filter_expiring">Por vencer</button>
+        <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-suspended" onclick="Admin.setBillingFilter('suspended')" data-i18n="billing_filter_suspended">Suspendidos</button>
         <button type="button" class="btn btn-outline btn-xs billing-filter-btn" id="billing-filter-ok" onclick="Admin.setBillingFilter('ok')" data-i18n="billing_filter_ok">Al día</button>
       </div>
       <button type="button" class="btn btn-outline btn-sm" id="billing-notify-tg-btn" onclick="Admin.sendBillingExpirationAlert()" data-i18n="billing_notify_tg_btn">Alertar en Telegram</button>
@@ -560,6 +612,98 @@
       </table>
     </div>
   </div>
+
+  <!-- Inline Billing Edit Form -->
+  <div class="card admin-form-panel" id="admin-billing-edit-card" style="display:none; margin-top:16px;">
+    <div class="card-title" id="billing-edit-title" data-i18n="billing_edit_title">Editar Facturación del Servidor</div>
+    <input type="hidden" id="billing-edit-id" value="">
+    <div class="admin-form-grid">
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_plan_col_name">Plan</label>
+        <input type="text" class="form-input" id="billing-edit-plan-name" placeholder="Plan Diamante 4GB">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_type">Tipo de cobro</label>
+        <select class="form-select" id="billing-edit-type">
+          <option value="recurring" data-i18n="admin_btype_recurring">Recurrente</option>
+          <option value="one_time" data-i18n="admin_btype_one_time">Pago único</option>
+          <option value="free" data-i18n="admin_btype_free">Gratuito / Cortesía</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_cycle">Ciclo de facturación</label>
+        <select class="form-select" id="billing-edit-cycle">
+          <option value="monthly" data-i18n="admin_cycle_monthly">Mensual</option>
+          <option value="quarterly" data-i18n="admin_cycle_quarterly">Trimestral</option>
+          <option value="semiannual" data-i18n="admin_cycle_semiannual">Semestral</option>
+          <option value="annual" data-i18n="admin_cycle_annual">Anual</option>
+          <option value="none" data-i18n="admin_cycle_none">Sin cobro</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_amount">Monto y Moneda</label>
+        <div style="display:flex; gap:8px;">
+          <input type="number" class="form-input" id="billing-edit-amount" value="0" min="0" step="0.01" style="flex:1;">
+          <select class="form-select" id="billing-edit-currency" style="width:92px;">
+            <option value="USD">USD</option>
+            <option value="EUR">EUR</option>
+            <option value="MXN">MXN</option>
+            <option value="COP">COP</option>
+            <option value="PEN">PEN</option>
+            <option value="ARS">ARS</option>
+            <option value="CLP">CLP</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_next_billing">Próximo cobro</label>
+        <input type="date" class="form-input" id="billing-edit-next-date">
+      </div>
+      <div class="form-group">
+        <label class="form-label" data-i18n="admin_field_billing_status">Estado de pago</label>
+        <select class="form-select" id="billing-edit-status">
+          <option value="active" data-i18n="admin_bstatus_active">Al día</option>
+          <option value="pending" data-i18n="admin_bstatus_pending">Pendiente</option>
+          <option value="overdue" data-i18n="admin_bstatus_overdue">Vencido</option>
+          <option value="free" data-i18n="admin_bstatus_free">Cortesía</option>
+        </select>
+      </div>
+    </div>
+    <div class="admin-form-error" id="billing-edit-error" role="alert" style="display:none;"></div>
+    <div class="admin-form-actions" style="display:flex; gap:10px; margin-top:14px;">
+      <button type="button" class="btn btn-primary btn-sm" id="billing-edit-save-btn" onclick="Admin.saveBillingEdit()" data-i18n="admin_save_btn">Guardar</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="Admin.closeBillingEditForm()" data-i18n="t_modal_cancel">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Collapsible Payment & Renewal History -->
+  <details class="card admin-collapsible-card" id="admin-billing-payments-details" style="margin-top:16px;">
+    <summary class="admin-collapsible-summary">
+      <div>
+        <strong data-i18n="billing_payments_title">Historial de Pagos y Renovaciones</strong>
+      </div>
+      <span class="admin-collapsible-chevron" aria-hidden="true">▾</span>
+    </summary>
+    <div class="admin-collapsible-body">
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="billing_pay_col_date">Fecha</th>
+              <th data-i18n="billing_pay_col_server">Servidor</th>
+              <th data-i18n="billing_pay_col_client">Cliente</th>
+              <th data-i18n="billing_pay_col_plan">Plan / Ciclo</th>
+              <th data-i18n="billing_pay_col_amount">Monto</th>
+              <th data-i18n="billing_pay_col_next">Próximo cobro</th>
+            </tr>
+          </thead>
+          <tbody id="admin-billing-payments-tbody">
+            <tr><td colspan="6" style="text-align:center; color:var(--text-muted);" data-i18n="billing_payments_empty">Sin pagos registrados todavía.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </details>
 </section>
 
 <!-- HUB TAB 3: PLANS -->

@@ -1261,8 +1261,8 @@ def test_admin_telegram_config_test_renewals_expirations_and_crashes(multi_env, 
 
         r_ren = admin_client.post(f"/api/admin/billing/{srv_id}/renew", json={})
         assert r_ren.status_code == 200
-        assert len(tg_calls) == 2
-        assert "TG Alert Srv" in tg_calls[1]["json"]["text"]
+        assert len(tg_calls) == 3
+        assert "TG Alert Srv" in tg_calls[2]["json"]["text"]
 
         # 4. Expiration summary triggers Admin Telegram alert when overdue/expiring
         yesterday = (date.today() - timedelta(days=1)).isoformat()
@@ -1273,14 +1273,14 @@ def test_admin_telegram_config_test_renewals_expirations_and_crashes(multi_env, 
         r_exp = admin_client.post("/api/admin/billing/notify-expirations")
         assert r_exp.status_code == 200
         assert r_exp.json()["notified"] >= 1
-        assert len(tg_calls) == 3
-        assert "VENCIDO" in tg_calls[2]["json"]["text"]
+        assert len(tg_calls) == 4
+        assert "VENCIDO" in tg_calls[3]["json"]["text"]
 
         # 5. Server crash dispatch forwards to Admin Telegram even if server Discord is disabled
         webhook_manager.dispatch("server_crash", "Crash Test", "Server crashed unexpectedly")
         import time
         time.sleep(0.15)
-        assert len(tg_calls) >= 4
+        assert len(tg_calls) >= 5
         assert any("Crash Test" in c["json"].get("text", "") for c in tg_calls)
 
         # 6. Client RBAC blocked on /api/admin/telegram*
@@ -1492,14 +1492,14 @@ async def test_billing_lifecycle_reminders_suspend_warn_and_delete(multi_env, mo
         # D-3 (2027-01-07): 3-day reminder sent once (idempotent)
         res_d3 = await billing_lifecycle.run_check(today=date(2027, 1, 7))
         assert res_d3["reminded_3d"] == 1
-        assert len(sent_emails) == 1 and len(tg_calls) == 1
+        assert len(sent_emails) == 1 and len(tg_calls) == 2
         assert (await billing_lifecycle.run_check(today=date(2027, 1, 7)))["reminded_3d"] == 0
         assert len(sent_emails) == 1
 
         # D (2027-01-10): Due-today reminder
         res_d0 = await billing_lifecycle.run_check(today=date(2027, 1, 10))
         assert res_d0["reminded_due"] == 1
-        assert len(sent_emails) == 2 and len(tg_calls) == 2
+        assert len(sent_emails) == 2 and len(tg_calls) == 3
 
         # D+1 (2027-01-11): Auto-suspend + notice, client can still download files
         res_d1 = await billing_lifecycle.run_check(today=date(2027, 1, 11))
@@ -1507,7 +1507,7 @@ async def test_billing_lifecycle_reminders_suspend_warn_and_delete(multi_env, mo
         inst_row = db.get_instance(srv_id)
         assert inst_row["suspended"] == 1
         assert inst_row["billing_status"] == "overdue"
-        assert len(sent_emails) == 3 and len(tg_calls) == 3
+        assert len(sent_emails) == 3 and len(tg_calls) == 4
 
         with TestClient(app) as c_cli:
             assert c_cli.post("/api/auth/login", json={"username": "lifecli", "password": "Password123!"}).status_code == 200
@@ -1522,14 +1522,14 @@ async def test_billing_lifecycle_reminders_suspend_warn_and_delete(multi_env, mo
         assert res_d7["deleted"] == 0
         assert db.get_instance(srv_id) is not None
         assert "descarga tus datos" in sent_emails[-1]["body"].lower()
-        assert len(sent_emails) == 4 and len(tg_calls) == 4
+        assert len(sent_emails) == 4 and len(tg_calls) == 5
 
         # D+8 (2027-01-18): Auto-deleted from DB and disk + final notice
         res_d8 = await billing_lifecycle.run_check(today=date(2027, 1, 18))
         assert res_d8["deleted"] == 1
         assert db.get_instance(srv_id) is None
         assert not data_file.exists()
-        assert len(sent_emails) == 5 and len(tg_calls) == 5
+        assert len(sent_emails) == 5 and len(tg_calls) == 6
 
         # Admin-owned 'default' server is never auto-suspended or auto-deleted
         admin_client.put(
@@ -1539,3 +1539,341 @@ async def test_billing_lifecycle_reminders_suspend_warn_and_delete(multi_env, mo
         res_adm = await billing_lifecycle.run_check(today=date(2027, 1, 20))
         assert res_adm["suspended"] == 0 and res_adm["deleted"] == 0
         assert db.get_instance("default") is not None
+
+
+@pytest.mark.asyncio
+async def test_renewal_email_telegram_suspend_banners_and_discord_1click(multi_env, monkeypatch):
+    from datetime import date, timedelta
+    from app.core import mailer, admin_notifications
+    from app.core.billing_lifecycle import billing_lifecycle
+
+    sent_emails = []
+    tg_calls = []
+
+    def fake_send_email(smtp_cfg, to_addr, subject, text_body, html_body=""):
+        sent_emails.append({"to": to_addr, "subject": subject, "body": html_body or text_body})
+
+    async def fake_tg(event_type, title, description="", fields=None, severity="info", action_hint="", **kwargs):
+        tg_calls.append({
+            "event_type": event_type,
+            "title": title,
+            "description": description,
+            "fields": fields or [],
+            "severity": severity,
+            "action_hint": action_hint,
+        })
+        return True, "ok"
+
+    monkeypatch.setattr(mailer, "send_email_sync", fake_send_email)
+    monkeypatch.setattr(admin_notifications, "notify_admin_telegram", fake_tg)
+    monkeypatch.setattr(
+        db,
+        "get_smtp_config",
+        lambda: {"enabled": True, "host": "smtp.test", "port": 587, "from_email": "noreply@test.com", "support_contact": "soporte@test.com"},
+    )
+    monkeypatch.setattr(db, "get_telegram_config", lambda: {"enabled": True, "bot_token": "tok", "chat_id": "123"})
+
+    with TestClient(app) as admin_client:
+        assert admin_client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+        r_u = admin_client.post(
+            "/api/admin/users",
+            json={
+                "username": "cliente_ren",
+                "password": "userpass123",
+                "role": "client",
+                "email": "ren@example.com",
+            },
+        )
+        assert r_u.status_code == 201
+        owner_id = r_u.json()["user"]["id"]
+        due_soon = (date.today() + timedelta(days=2)).isoformat()
+        r_crt = admin_client.post(
+            "/api/admin/instances",
+            json={
+                "name": "Srv Renew",
+                "owner_id": owner_id,
+                "mc_port": 25597,
+                "billing_type": "recurring",
+                "billing_cycle": "monthly",
+                "billing_amount": 15.0,
+                "billing_currency": "USD",
+                "billing_status": "active",
+                "next_billing_date": due_soon,
+            },
+        )
+        assert r_crt.status_code == 201
+        srv_id = r_crt.json()["instance"]["id"]
+
+        # 1. Client expiring banner renders when expiring within 3 days
+        with TestClient(app) as c_cli:
+            assert c_cli.post("/api/auth/login", json={"username": "cliente_ren", "password": "userpass123"}).status_code == 200
+            r_page = c_cli.get(f"/?server={srv_id}")
+            assert r_page.status_code == 200
+            assert "banner-expiring-alert" in r_page.text
+            assert "webhooks-channels-modal" not in r_page.text
+
+        # 2. Renew sends BOTH client renewal email and Admin Telegram (success)
+        r_ren = admin_client.post(f"/api/admin/billing/{srv_id}/renew")
+        assert r_ren.status_code == 200
+        assert r_ren.json()["email_sent"] is True
+        assert len(sent_emails) == 1
+        assert "renovación" in sent_emails[0]["subject"].lower()
+        assert "soporte@test.com" in sent_emails[0]["body"]
+        assert any(c["severity"] == "success" and "renov" in c["title"].lower() for c in tg_calls)
+
+        # 3. Manual suspend sends Admin Telegram alert and client banner shows delete_scheduled_date
+        r_susp = admin_client.post(f"/api/admin/instances/{srv_id}/suspend", json={"suspended": True})
+        assert r_susp.status_code == 200
+        assert any("suspendido" in c["title"].lower() for c in tg_calls)
+        with TestClient(app) as c_cli:
+            assert c_cli.post("/api/auth/login", json={"username": "cliente_ren", "password": "userpass123"}).status_code == 200
+            r_page_susp = c_cli.get(f"/?server={srv_id}")
+            assert r_page_susp.status_code == 200
+            assert "banner-suspended-alert" in r_page_susp.text
+
+        # 4. Edge case: server still active on delete_date (was offline during suspend_day)
+        r_crt2 = admin_client.post(
+            "/api/admin/instances",
+            json={
+                "name": "Srv Offline",
+                "owner_id": owner_id,
+                "mc_port": 25598,
+                "billing_type": "recurring",
+                "billing_cycle": "monthly",
+                "billing_amount": 10.0,
+                "billing_status": "active",
+                "next_billing_date": "2027-01-10",
+            },
+        )
+        assert r_crt2.status_code == 201
+        srv2_id = r_crt2.json()["instance"]["id"]
+        res_edge = await billing_lifecycle.run_check(today=date(2027, 1, 18))
+        assert res_edge["suspended"] >= 1
+        assert res_edge["deleted"] == 0
+        srv2 = db.get_instance(srv2_id)
+        assert srv2 is not None and srv2["suspended"] == 1
+
+
+def test_upgrade_from_v200_database_and_legacy_env_is_seamless(multi_env, monkeypatch):
+    import json
+    import sqlite3
+    from app.core.database import hash_password
+
+    legacy_db = multi_env / "v200_upgrade.db"
+    data_def = multi_env / "v200_default_data"
+    bk_def = multi_env / "v200_default_bk"
+    data_sec = multi_env / "v200_sec_data"
+    bk_sec = multi_env / "v200_sec_bk"
+    for d in (data_def, bk_def, data_sec, bk_sec):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # Create exact v2.0.0 SQLite schema (without plan_id/billing_* columns, plans, billing_payments, notification_logs)
+    conn = sqlite3.connect(str(legacy_db))
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'client',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            token_version INTEGER NOT NULL DEFAULT 1,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE instances (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            owner_id INTEGER NOT NULL,
+            data_dir TEXT NOT NULL,
+            backups_dir TEXT NOT NULL,
+            mc_port INTEGER NOT NULL DEFAULT 25565,
+            display_address TEXT NOT NULL DEFAULT '',
+            web_url TEXT NOT NULL DEFAULT '',
+            max_ram_mb INTEGER NOT NULL DEFAULT 2048,
+            max_cpu_cores INTEGER NOT NULL DEFAULT 2,
+            max_disk_gb REAL NOT NULL DEFAULT 10.0,
+            max_backups INTEGER NOT NULL DEFAULT 5,
+            suspended INTEGER NOT NULL DEFAULT 0,
+            runtime_config_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """
+    )
+    now = "2026-12-06T00:00:00+00:00"
+    conn.execute(
+        "INSERT INTO users(id, username, password_hash, role, is_active, token_version, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (1, "admin", hash_password("AdminSecretPassword123!"), "admin", 1, 1, "", now, now),
+    )
+    conn.execute(
+        "INSERT INTO users(id, username, password_hash, role, is_active, token_version, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (2, "legacycli", hash_password("ClientPass123!"), "client", 1, 1, "v2.0.0 user", now, now),
+    )
+    conn.execute(
+        "INSERT INTO instances(id, name, owner_id, data_dir, backups_dir, mc_port, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("default", "Principal", 1, str(data_def), str(bk_def), 25565, now, now),
+    )
+    conn.execute(
+        "INSERT INTO instances(id, name, owner_id, data_dir, backups_dir, mc_port, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("legacy-srv", "Legacy Survival", 2, str(data_sec), str(bk_sec), 25577, now, now),
+    )
+    # Plaintext secrets as stored in v2.0.0/v2.0.1
+    conn.execute(
+        "INSERT INTO kv_meta(key, value) VALUES (?, ?)",
+        ("smtp_config", json.dumps({"enabled": True, "host": "smtp.legacy.test", "port": 587, "password": "plain-smtp-password", "from_addr": "noreply@legacy.test"})),
+    )
+    conn.execute(
+        "INSERT INTO kv_meta(key, value) VALUES (?, ?)",
+        ("admin_telegram_config", json.dumps({"enabled": True, "bot_token": "12345:PlainToken", "chat_id": "-100999"})),
+    )
+    conn.commit()
+    conn.close()
+
+    # Legacy Playit env vars must be ignored cleanly
+    monkeypatch.setenv("PLAYIT_ENABLED", "true")
+    monkeypatch.setenv("PLAYIT_SECRET_KEY", "legacy-playit-secret")
+
+    db.rebind(legacy_db)
+    db.bootstrap_and_migrate(settings)
+
+    # Verify existing data preserved and new schema present
+    assert db.get_instance("default") is not None
+    sec_inst = db.get_instance("legacy-srv")
+    assert sec_inst is not None and sec_inst["name"] == "Legacy Survival"
+    assert db.get_user_by_username("legacycli") is not None
+
+    # Plaintext secrets remain readable
+    assert db.get_smtp_config()["password"] == "plain-smtp-password"
+    assert db.get_telegram_config()["bot_token"] == "12345:PlainToken"
+
+    # Re-saving encrypts secrets at rest with enc1$ prefix
+    db.save_smtp_config({"password": "plain-smtp-password"})
+    db.save_telegram_config({"bot_token": "12345:PlainToken"})
+    raw_smtp = json.loads(db.get_meta("smtp_config") or "{}")
+    raw_tg = json.loads(db.get_meta("admin_telegram_config") or "{}")
+    assert str(raw_smtp["password"]).startswith("enc1$")
+    assert str(raw_tg["bot_token"]).startswith("enc1$")
+    assert db.get_smtp_config()["password"] == "plain-smtp-password"
+    assert db.get_telegram_config()["bot_token"] == "12345:PlainToken"
+
+    with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+        assert client.get("/api/admin/billing").status_code == 200
+        assert client.get("/api/admin/billing/payments").status_code == 200
+        assert client.get("/api/admin/notifications/logs").status_code == 200
+
+
+def test_v210_folder_zip_db_backup_payments_notif_logs_and_reset_email(multi_env, monkeypatch):
+    import io
+    import zipfile
+    from app.core import mailer
+
+    sent_emails = []
+
+    def fake_send_email(smtp_cfg, to_addr, subject, text_body, html_body=""):
+        sent_emails.append({"to": to_addr, "subject": subject, "body": html_body or text_body})
+        db.record_notification_log("email", to_addr, subject, "ok", "SMTP OK")
+
+    monkeypatch.setattr(mailer, "send_email_sync", fake_send_email)
+
+    with TestClient(app) as admin_client:
+        assert admin_client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+        db.save_smtp_config({"enabled": True, "host": "smtp.test", "port": 587, "from_addr": "noreply@test.com"})
+
+        r_u = admin_client.post(
+            "/api/admin/users",
+            json={"username": "zipcli", "password": "ClientPass123!", "role": "client", "email": "zipcli@example.com"},
+        )
+        assert r_u.status_code == 201
+        uid = r_u.json()["user"]["id"]
+
+        r_srv = admin_client.post(
+            "/api/admin/instances",
+            json={"name": "Zip Test Srv", "owner_id": uid, "mc_port": 25596, "billing_amount": 12.5, "billing_currency": "USD"},
+        )
+        assert r_srv.status_code == 201
+        srv_id = r_srv.json()["instance"]["id"]
+
+        # Create a world folder with file inside
+        world_dir = Path(db.get_instance(srv_id)["data_dir"]) / "world"
+        world_dir.mkdir(parents=True, exist_ok=True)
+        (world_dir / "level.dat").write_bytes(b"MC-WORLD-DATA")
+
+        # Suspend server and verify client can still download world folder as .zip while POST is blocked
+        assert admin_client.post(f"/api/admin/instances/{srv_id}/suspend", json={"suspended": True}).status_code == 200
+        with TestClient(app) as c_cli:
+            assert c_cli.post("/api/auth/login", json={"username": "zipcli", "password": "ClientPass123!"}).status_code == 200
+            assert c_cli.post("/api/backups/create", headers={"X-Dockraft-Instance": srv_id}).status_code == 403
+            r_zip = c_cli.get("/api/files/download?path=world", headers={"X-Dockraft-Instance": srv_id})
+            assert r_zip.status_code == 200
+            assert "application/zip" in r_zip.headers.get("content-type", "")
+            with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+                assert "level.dat" in zf.namelist()
+                assert zf.read("level.dat") == b"MC-WORLD-DATA"
+            # Client cannot download admin DB backup
+            assert c_cli.get("/api/admin/db/backup").status_code == 403
+
+        # Admin DB backup returns valid SQLite file
+        r_bk = admin_client.get("/api/admin/db/backup")
+        assert r_bk.status_code == 200
+        assert r_bk.content.startswith(b"SQLite format 3\x00")
+
+        # Renew records billing payment and logs email notification
+        r_ren = admin_client.post(f"/api/admin/billing/{srv_id}/renew")
+        assert r_ren.status_code == 200
+        payments = admin_client.get("/api/admin/billing/payments").json()["payments"]
+        assert any(p["instance_id"] == srv_id and p["amount"] == 12.5 for p in payments)
+        logs = admin_client.get("/api/admin/notifications/logs").json()["logs"]
+        assert any(l["channel"] == "email" and l["recipient"] == "zipcli@example.com" for l in logs)
+
+        # Reset password with send_email=True & resend welcome email
+        r_rst = admin_client.post(f"/api/admin/users/{uid}/reset-password", json={"send_email": True})
+        assert r_rst.status_code == 200
+        assert r_rst.json()["email_sent"] is True
+        r_wel = admin_client.post(f"/api/admin/instances/{srv_id}/resend-welcome", json={})
+        assert r_wel.status_code == 200
+        assert len(sent_emails) >= 3
+
+        # Verify docker-compose.yml pins INSTANCES_DIR=/server_instances inside container
+        compose_txt = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text(encoding="utf-8")
+        assert "- INSTANCES_DIR=/server_instances" in compose_txt
+
+
+def test_smtp_email_templates_jinja_preview_and_rbac(multi_env):
+    from app.core import mailer
+
+    with TestClient(app) as admin_client:
+        assert admin_client.post("/api/auth/login", json={"username": "admin", "password": "AdminSecretPassword123!"}).status_code == 200
+        db.save_smtp_config({"support_contact": "<script>alert(1)</script>Soporte"})
+
+        for tpl_key in mailer.PREVIEW_TEMPLATES:
+            r = admin_client.get(f"/api/admin/smtp/preview?template={tpl_key}")
+            assert r.status_code == 200
+            data = r.json()
+            assert data["template"] == tpl_key
+            assert data["subject"]
+            assert "<table" in data["html"]
+            assert "data:image/png;base64," in data["html"]
+            assert "#141619" in data["html"]
+            assert "#1b1e23" in data["html"]
+            assert "#0f172a" not in data["html"]
+            assert "DOCKRAFT · MINECRAFT PANEL" not in data["html"]
+            assert "<script>alert(1)</script>" not in data["html"]
+            assert "&lt;script&gt;alert(1)&lt;/script&gt;" in data["html"]
+
+        assert admin_client.get("/api/admin/smtp/preview?template=invalid_tpl").status_code == 400
+
+        # Client RBAC blocked on preview endpoint
+        assert admin_client.post(
+            "/api/admin/users",
+            json={"username": "prevcli", "password": "ClientPass123!", "role": "client"},
+        ).status_code == 201
+        with TestClient(app) as c_cli:
+            assert c_cli.post("/api/auth/login", json={"username": "prevcli", "password": "ClientPass123!"}).status_code == 200
+            assert c_cli.get("/api/admin/smtp/preview?template=welcome").status_code == 403
+
+
+

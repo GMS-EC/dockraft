@@ -5,14 +5,33 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
-## [2.0.1] - 2026-12-07
+## [2.1.0] - 2026-12-07
 
-### Cambiado / Mejorado (Changed & Improved)
-- **Control Manual de IPs/Túneles por Servidor (`docker-compose.yml`, `Dockerfile`, `.env.example`, `app/config.py`, `web/templates/tabs/admin.html`):**
-  - Se retiró el agente integrado de Playit.gg dentro del contenedor (`playit_manager.py`, pestaña `Playit.gg & Red`, variables `PLAYIT_ENABLED`/`PLAYIT_SECRET_KEY` y paquete `playit` en Docker) para evitar cuellos de botella de red dentro del contenedor. Ahora el administrador ejecuta Playit.gg directamente en el servidor base (host) y configura manualmente la IP o dominio público de cada servidor desde el Hub.
-- **Monitor de Red Dedicado y Gráfica de Bajada/Subida en Vivo (`app/core/network_monitor.py`, `app/core/metrics_manager.py`, `app/routers/admin.py`, `web/templates/tabs/metrics.html`, `web/static/js/metrics.js`):**
-  - Nuevo `NetworkMonitor` con muestreo continuo cada `2s` mediante reloj monotónico (`time.monotonic()`), agregando únicamente interfaces reales (excluyendo `loopback`/`lo`/`isatap`/`teredo`) para medir con precisión tasas de **bajada (`RX`) y subida (`TX`)** en `KB/s`, `MB/s` y `Mbps`, picos de sesión, promedio móvil, totales transferidos, descartes de paquetes (`dropin`/`dropout`) y conexiones activas por puerto.
-  - Nuevos endpoints `GET /api/network/status` y `POST /api/network/ping`, y nueva gráfica interactiva **Tráfico de Red (Bajada ↓ / Subida ↑)** en la pestaña **Métricas**.
+### Añadido (Added)
+- **Hub Admin Unificado, Monitor General y Catálogo de Planes (`app/core/network_monitor.py`, `app/core/database.py`, `app/routers/admin.py`, `web/templates/tabs/admin.html`, `web/static/js/admin.js`):**
+  - Nueva pestaña **Monitor** con gráfica histórica global de CPU, RAM, jugadores y tráfico de red (`RX/TX`) de todas las instancias (admin y clientes), además de prueba de latencia TCP.
+  - Catálogo de **Planes** reutilizables (RAM, CPU, disco, backups, ciclo y precio) con cálculo automático de monto según ciclo en **Crear servidor** y ocultamiento inteligente de campos de facturación/contraseña cuando el propietario es `admin`.
+  - Nueva pestaña **Notificaciones** en el Hub con configuración global **SMTP** (para clientes, con firma/soporte configurable), alertas **Telegram** para el administrador (con severidad `🔴/🟡/🟢/ℹ️` y contexto operativo en creación, suspensión/reactivación, caídas, fallos de respaldo y tareas), automatización del ciclo de vida y registro visible de últimos envíos (`notification_logs`).
+  - Nueva pestaña **Facturación** con KPIs, buscador, filtros (`Todos`, `Vencidos`, `Por vencer`, `Suspendidos`, `Al día`), edición inline, botón rápido **Suspender / Reactivar**, historial de pagos (`billing_payments`) y renovación en 1 clic con correo automático al cliente.
+  - Automatización del ciclo de vencimientos (`app/core/billing_lifecycle.py`): avisos 3 días antes y el día del vencimiento, suspensión automática al día siguiente, aviso final 1 día antes de eliminar y borrado automático tras el plazo de gracia.
+  - Descarga directa de respaldo consistente de `dockraft.db` (`GET /api/admin/db/backup`), reenvío de correo de bienvenida (`POST /api/admin/instances/{id}/resend-welcome`), envío de contraseña temporal por SMTP al restablecer clave y descarga de carpetas en `.zip` (`GET /api/files/download`) para que clientes suspendidos rescaten sus mundos.
+
+### Seguridad (Security)
+- **Webhooks por Servidor Solo Discord con Protección SSRF (`app/core/webhook_manager.py`, `app/routers/webhooks.py`, `web/templates/tabs/webhooks.html`, `web/static/js/webhooks.js`):**
+  - Se restringieron los webhooks por servidor únicamente a Discord (1 clic, sin modal intermedio) validando esquema `https://` y dominios oficiales de Discord para prevenir SSRF.
+- **Cifrado en Reposo en SQLite (`app/core/database.py`):**
+  - La contraseña SMTP y el Bot Token de Telegram se almacenan cifrados (`enc1$`) con clave derivada de `SECRET_KEY`, manteniendo lectura transparente de valores previos en texto plano.
+
+### Cambiado / Corregido (Changed & Fixed)
+- **Control Manual de IPs/Túneles por Servidor y Persistencia Docker (`docker-compose.yml`, `Dockerfile`, `.env.example`, `app/config.py`):**
+  - Se retiró el agente integrado de Playit.gg dentro del contenedor (`playit_manager.py`, variables `PLAYIT_*`) para evitar cuellos de botella; ahora Playit se ejecuta en el host y la IP/dominio se asigna por servidor desde el Hub.
+  - Se fijó `INSTANCES_DIR=/server_instances` en `docker-compose.yml` para garantizar la persistencia de instancias adicionales al recrear el contenedor aunque `.env` defina `INSTANCES_DIR=./instances`.
+- **Estabilidad, Identidad, UX y PWA (`app/core/mailer.py`, `app/main.py`, `web/templates/login.html`, `web/templates/components/banner.html`, `web/static/sw.js`):**
+  - Eliminación de código duplicado en `admin.js` y `mailer.py`, corrección de caso borde de suspensión en `billing_lifecycle.py`, banners informativos de suspensión/vencimiento con accesos directos a Archivos/Respaldos, pie de login adaptado a `MULTI_USER`, paridad completa i18n `ES/EN` y actualización de caché PWA a `dockraft-v18`.
+
+### Notas de actualización desde v2.0.0 / v1.8.x
+- **Migración SQLite 100% automática y no destructiva:** Al iniciar `v2.1.0`, `dockraft.db` agrega automáticamente las columnas nuevas en `users`/`instances` y crea las tablas `plans`, `billing_payments` y `notification_logs` sin perder usuarios, servidores ni credenciales SMTP/Telegram existentes.
+- **Variables `.env` heredadas:** Las variables antiguas de Playit (`PLAYIT_ENABLED`, `PLAYIT_SECRET_KEY`) son ignoradas sin error. Si usas Docker Compose, asegúrate de mantener montado `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`.
 
 ---
 

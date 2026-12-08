@@ -893,6 +893,12 @@
           <button type="button" class="btn btn-outline btn-sm" onclick="Admin.generateRandomPassword()" data-i18n="admin_reset_pwd_gen">Generar</button>
         </div>
       </div>
+      <div id="admin-reset-pwd-send-email-wrap" style="margin-top:10px; display:none;">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.84rem;">
+          <input type="checkbox" id="admin-reset-pwd-send-email">
+          <span data-i18n="admin_reset_pwd_send_email">Enviar nueva contraseña por correo al cliente (SMTP)</span>
+        </label>
+      </div>
       <div class="admin-form-error" id="admin-reset-pwd-error" role="alert" style="display:none;"></div>
       <div id="admin-reset-pwd-result" style="display:none; margin-top:12px; padding:10px 12px; border-radius:6px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35);">
         <div style="font-size:0.76rem; color:#6ee7b7; margin-bottom:4px;" data-i18n="admin_reset_pwd_result_label">Contraseña temporal asignada (se cerró la sesión anterior del cliente):</div>
@@ -905,6 +911,28 @@
     <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:10px;">
       <button type="button" class="btn btn-outline" onclick="Admin.closeResetPasswordModal()" data-i18n="t_modal_cancel">Cancelar</button>
       <button type="button" class="btn btn-primary" id="btn-admin-reset-pwd-submit" onclick="Admin.submitResetPassword()" data-i18n="admin_reset_pwd_submit">Restablecer Contraseña</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Admin SMTP HTML Email Preview -->
+<div class="modal-backdrop" id="admin-email-preview-modal">
+  <div class="modal-box" style="max-width: 720px; width: 95vw;">
+    <div class="modal-header">
+      <h3 style="display:flex; align-items:center; gap:8px;" data-i18n="admin_smtp_preview_title">Vista Previa de Correo HTML</h3>
+      <button type="button" class="action-icon-btn" onclick="Admin.closeEmailPreview()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:10px;">
+        <span data-i18n="admin_smtp_preview_subject">Asunto:</span>
+        <strong id="admin-email-preview-subject" style="color:var(--text-main);">--</strong>
+      </div>
+      <iframe id="admin-email-preview-frame" sandbox="" title="SMTP Email Preview" style="width:100%; height:520px; border:1px solid var(--border); border-radius:8px; background:#101214;"></iframe>
+    </div>
+    <div class="modal-footer" style="display:flex; justify-content:flex-end;">
+      <button type="button" class="btn btn-outline" onclick="Admin.closeEmailPreview()" data-i18n="t_modal_close">Cerrar</button>
     </div>
   </div>
 </div>

@@ -86,61 +86,16 @@ const Webhooks = {
         dText.textContent = I18n.t('t_webhook_status_unconfigured');
       }
     }
-
-    // Telegram Status
-    const tgTok = (this.config.telegram?.bot_token || '').trim();
-    const tgChat = (this.config.telegram?.chat_id || '').trim();
-    const tgBadge = document.getElementById('webhook-telegram-status');
-    const tgText = document.getElementById('webhook-telegram-status-text');
-    if (tgBadge && tgText) {
-      if (tgTok && tgChat) {
-        tgBadge.className = 'webhook-status-badge configured';
-        tgText.textContent = I18n.fmt('t_webhook_status_configured_chat', [tgChat]);
-      } else {
-        tgBadge.className = 'webhook-status-badge unconfigured';
-        tgText.textContent = I18n.t('t_webhook_status_unconfigured');
-      }
-    }
-
-    // Email Status
-    const emHost = (this.config.email?.smtp_host || '').trim();
-    const emTo = (this.config.email?.to_emails || '').trim();
-    const emBadge = document.getElementById('webhook-email-status');
-    const emText = document.getElementById('webhook-email-status-text');
-    if (emBadge && emText) {
-      if (emHost && emTo) {
-        emBadge.className = 'webhook-status-badge configured';
-        emText.textContent = I18n.fmt('t_webhook_status_configured_host', [emHost]);
-      } else {
-        emBadge.className = 'webhook-status-badge unconfigured';
-        emText.textContent = I18n.t('t_webhook_status_unconfigured');
-      }
-    }
-  },
-
-  openChannelsModal() {
-    const modal = document.getElementById('webhooks-channels-modal');
-    if (modal) modal.classList.add('open');
-  },
-
-  closeChannelsModal() {
-    const modal = document.getElementById('webhooks-channels-modal');
-    if (modal) modal.classList.remove('open');
   },
 
   openModal(channel) {
-    this.currentModalChannel = channel;
+    this.currentModalChannel = channel || 'discord';
     const modal = document.getElementById('webhook-config-modal');
     const secDiscord = document.getElementById('modal-section-discord');
-    const secTg = document.getElementById('modal-section-telegram');
-    const secEmail = document.getElementById('modal-section-email');
+    if (secDiscord) secDiscord.style.display = 'block';
 
-    if (secDiscord) secDiscord.style.display = channel === 'discord' ? 'block' : 'none';
-    if (secTg) secTg.style.display = channel === 'telegram' ? 'block' : 'none';
-    if (secEmail) secEmail.style.display = channel === 'email' ? 'block' : 'none';
-
-    this.renderModalTitle(channel);
-    this.renderModalTestBtn(channel);
+    this.renderModalTitle(this.currentModalChannel);
+    this.renderModalTestBtn(this.currentModalChannel);
 
     if (modal) modal.classList.add('open');
   },
@@ -149,10 +104,7 @@ const Webhooks = {
     const titleEl = document.getElementById('webhook-modal-title');
     if (!titleEl) return;
     const cogSvg = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:8px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
-    let titleKey = 't_webhook_modal_title_discord';
-    if (channel === 'telegram') titleKey = 't_webhook_modal_title_telegram';
-    else if (channel === 'email') titleKey = 't_webhook_modal_title_email';
-    titleEl.innerHTML = `${cogSvg} ${I18n.t(titleKey)}`;
+    titleEl.innerHTML = `${cogSvg} ${I18n.t('t_webhook_modal_title_discord')}`;
   },
 
   renderModalTestBtn(channel) {
