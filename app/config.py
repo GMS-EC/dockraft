@@ -203,10 +203,8 @@ class Settings:
         env_instances_dir = os.getenv("INSTANCES_DIR", "").strip()
         if env_instances_dir:
             self.instances_dir: Path = Path(env_instances_dir).expanduser().resolve()
-        elif str(self._default_data_dir) == "/server_data":
-            self.instances_dir = Path("/server_instances")
         else:
-            self.instances_dir = (inst_dir / "instances").resolve()
+            self.instances_dir = (self._default_data_dir / "instances").resolve()
 
         self.admin_user: str = os.getenv("ADMIN_USER", os.getenv("ADMIN_USERNAME", "admin"))
         self.admin_password: str = os.getenv("ADMIN_PASSWORD", "").strip()
@@ -219,10 +217,11 @@ class Settings:
                 self.admin_password,
             )
 
-        # Ensure directories exist
+        # Ensure directories exist (all internal folders live inside DATA_DIR / BACKUPS_DIR)
         self._default_data_dir.mkdir(parents=True, exist_ok=True)
         self._default_backups_dir.mkdir(parents=True, exist_ok=True)
-        default_state_dir = inst_dir / ".dockraft_state"
+        self.instances_dir.mkdir(parents=True, exist_ok=True)
+        default_state_dir = self._default_data_dir / ".dockraft_state"
         self.panel_state_dir: Path = Path(os.getenv("DOCKRAFT_STATE_DIR", str(default_state_dir))).resolve()
         self.panel_state_dir.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":

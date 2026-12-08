@@ -158,7 +158,6 @@ services:
     environment:
       - TZ=America/Guayaquil
       - MULTI_USER=false # true para habilitar cuentas de clientes, planes y facturación
-      - INSTANCES_DIR=/server_instances
       - ADMIN_USER=admin
       - ADMIN_PASSWORD=MiContraseñaSegura
       - SECRET_KEY=genera_una_clave_secreta_con_openssl # openssl rand -hex 32
@@ -171,8 +170,6 @@ services:
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
-      - ./instances:/server_instances
-      - ./.dockraft_state:/app/.dockraft_state
 ```
 
 Inicia el contenedor:
@@ -205,12 +202,9 @@ docker run -d \
   -p 19132-19141:19132-19141/udp \
   -v ./data:/server_data \
   -v ./backups:/server_backups \
-  -v ./instances:/server_instances \
-  -v ./.dockraft_state:/app/.dockraft_state \
   -e PUID=1000 \
   -e PGID=1000 \
   -e MULTI_USER=false \
-  -e INSTANCES_DIR=/server_instances \
   -e ADMIN_USER=admin \
   -e ADMIN_PASSWORD=MiContraseñaSegura \
   -e SECRET_KEY=cambia_esta_clave_secreta \
@@ -244,14 +238,12 @@ docker run -d \
 
 ---
 
-### 📂 Volúmenes Persistentes y Actualización (`v1.8.x – v2.1.0 → v2.2.0`)
+### 📂 Volúmenes Persistentes
 
-- **`/server_data`**: Servidor principal (`default`).
-- **`/server_backups`**: Respaldos `.zip` del servidor principal.
-- **`/server_instances`**: Datos y respaldos de las instancias adicionales creadas desde el Hub.
-- **`/app/.dockraft_state`**: Base de datos SQLite WAL (`dockraft.db`) y `.secret_key`.
+Dockraft solo requiere **2 volúmenes**; la propia aplicación crea y organiza automáticamente sus carpetas internas:
 
-> **Notas de actualización**: Al actualizar desde `v1.8.x`, `v2.0.0` o `v2.1.0` a `v2.2.0`, `dockraft.db` aplica las migraciones de esquema automáticamente sin perder datos (añadiendo soporte para tareas con espera previa, `instance_members` RBAC, `user_passkeys` / 2FA y `user_sessions`), conserva configuraciones y secretos existentes, e ignora variables antiguas de Playit en `.env`. En instalaciones completamente nuevas el Hub inicia limpio con 0 servidores. Antes de recrear tu contenedor, verifica que tu `docker-compose.yml` monte los 4 volúmenes (especialmente `./instances:/server_instances` y `./.dockraft_state:/app/.dockraft_state`) y tenga `INSTANCES_DIR=/server_instances`.
+- **`/server_data`** (volumen principal): Dockraft crea aquí `.dockraft_state/` (base de datos SQLite `dockraft.db` y `.secret_key`) e `instances/<id>/data/` para cada servidor creado desde el Hub.
+- **`/server_backups`** (volumen de backups): respaldos `.zip` organizados automáticamente por servidor en `/server_backups/<id>/`.
 
 ---
 
@@ -362,7 +354,6 @@ services:
     environment:
       - TZ=America/Guayaquil
       - MULTI_USER=false
-      - INSTANCES_DIR=/server_instances
       - ADMIN_USER=admin
       - ADMIN_PASSWORD=MySecurePassword
       - SECRET_KEY=generate_a_secret_key_with_openssl # openssl rand -hex 32
@@ -375,8 +366,6 @@ services:
     volumes:
       - ./data:/server_data
       - ./backups:/server_backups
-      - ./instances:/server_instances
-      - ./.dockraft_state:/app/.dockraft_state
 ```
 
 ```bash
@@ -395,12 +384,9 @@ docker run -d \
   -p 19132-19141:19132-19141/udp \
   -v ./data:/server_data \
   -v ./backups:/server_backups \
-  -v ./instances:/server_instances \
-  -v ./.dockraft_state:/app/.dockraft_state \
   -e PUID=1000 \
   -e PGID=1000 \
   -e MULTI_USER=false \
-  -e INSTANCES_DIR=/server_instances \
   -e ADMIN_USER=admin \
   -e ADMIN_PASSWORD=MySecurePassword \
   -e SECRET_KEY=change_this_secret_key \
@@ -434,14 +420,12 @@ docker run -d \
 
 ---
 
-### 📂 Storage Volumes & Upgrading (`v1.8.x – v2.1.0 → v2.2.0`)
+### 📂 Storage Volumes
 
-- **`/server_data`**: Primary (`default`) Minecraft server.
-- **`/server_backups`**: Isolated `.zip` backups for the primary server.
-- **`/server_instances`**: Data and backups for additional server instances created from the Hub.
-- **`/app/.dockraft_state`**: Internal panel state (SQLite WAL `dockraft.db` and `.secret_key`).
+Dockraft only needs **2 volumes**; the application automatically creates and manages its internal folders inside them:
 
-> **Upgrade Notes**: Upgrading from `v1.8.x`, `v2.0.0`, or `v2.1.0` to `v2.2.0` automatically migrates `dockraft.db` in place without losing users, servers, or existing credentials (adding pre-command delay fields, `instance_members` RBAC, `user_passkeys` / 2FA, and `user_sessions`), and safely ignores legacy Playit env vars. Fresh installations start cleanly with 0 auto-created servers. Before recreating your container, ensure all 4 volumes are mounted (including `./instances:/server_instances` and `./.dockraft_state:/app/.dockraft_state`) and `INSTANCES_DIR=/server_instances` is set inside the container.
+- **`/server_data`** (main volume): Dockraft stores `.dockraft_state/` (SQLite WAL `dockraft.db` and `.secret_key`) and `instances/<id>/data/` for each server created from the Hub.
+- **`/server_backups`** (backups volume): isolated `.zip` backups organized automatically per server under `/server_backups/<id>/`.
 
 ---
 

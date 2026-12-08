@@ -369,12 +369,26 @@ def test_chunked_server_import_with_wrapper_folder(tmp_path, monkeypatch):
     )
     assert r2.status_code == 200
 
-    fin = client.post("/api/server/import/finalize", json={"upload_id": upload_id, "accept_eula": True})
+    fin = client.post("/api/server/import/finalize", json={"upload_id": upload_id, "accept_eula": True, "background": True})
     assert fin.status_code == 200
-    res_data = fin.json()
-    assert res_data["status"] == "success"
-    assert res_data["server_type"] == "fabric"
-    assert res_data["server_file"] == "fabric-server-launch.jar"
+    assert fin.json()["status"] == "started"
+
+    # Poll /api/server/import/status until background extraction finishes
+    import time as _time
+    final_st = None
+    for _ in range(100):
+        st_res = client.get("/api/server/import/status")
+        assert st_res.status_code == 200
+        st = st_res.json()
+        if not st.get("is_running") and st.get("stage") in ("completed", "error"):
+            final_st = st
+            break
+        _time.sleep(0.05)
+
+    assert final_st is not None
+    assert final_st["stage"] == "completed", final_st
+    assert final_st["server_type"] == "fabric"
+    assert final_st["server_file"] == "fabric-server-launch.jar"
     assert (data_dir / "fabric-server-launch.jar").exists()
     assert (data_dir / "mods" / "cobblemon.jar").exists()
     assert (data_dir / "eula.txt").exists()

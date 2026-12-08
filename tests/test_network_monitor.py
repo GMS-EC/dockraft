@@ -116,7 +116,16 @@ def test_unified_admin_network_monitor_rbac_and_ui_isolation(tmp_path: Path):
         settings.admin_user = "admin"
         settings.admin_password = "AdminPassword123!"
         db.bootstrap_and_migrate(settings)
-        db.update_instance("default", display_address="play.example.com:25565")
+        admin_u = db.get_user_by_username("admin")
+        db.create_instance(
+            instance_id="default",
+            name="Default Test",
+            owner_id=admin_u["id"],
+            data_dir=str(settings._default_data_dir),
+            backups_dir=str(settings._default_backups_dir),
+            mc_port=25565,
+            display_address="play.example.com:25565",
+        )
         instance_registry.ensure_all_loaded()
 
         # Direct unit check of unified history payload

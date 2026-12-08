@@ -1,3 +1,4 @@
+import asyncio
 import os
 import stat
 import re
@@ -5,7 +6,7 @@ import shutil
 import time
 import zipfile
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Callable, List, Dict, Any, Optional
 from fastapi import HTTPException, UploadFile
 from app.config import settings
 from app.core.database import db
@@ -68,6 +69,11 @@ class FileManager:
     def _is_protected_root_file(self, path: Path) -> bool:
         resolved_base = self.base_dir.resolve()
         resolved_path = path.resolve()
+        state_dir = settings.panel_state_dir.resolve()
+        if resolved_path == state_dir or resolved_path.is_relative_to(state_dir):
+            return True
+        if ".dockraft_state" in resolved_path.parts:
+            return True
         return resolved_path.parent == resolved_base and resolved_path.name.lower() in self.PROTECTED_FILES
 
     def _resolve_safe_path(self, relative_path: str = "") -> Path:
@@ -151,7 +157,7 @@ class FileManager:
             for entry in os.scandir(target_dir):
                 if is_root and entry.name.lower() in self.PROTECTED_FILES:
                     continue
-                if entry.name.startswith(".dockraft_upload_") or entry.name.startswith(".dockraft_import_"):
+                if entry.name == ".dockraft_state" or entry.name.startswith(".dockraft_upload_") or entry.name.startswith(".dockraft_import_"):
                     continue
                 stat = entry.stat()
                 items.append({
@@ -384,7 +390,8 @@ class FileManager:
         limit_bytes = int(disk_limit_gb * 1024 * 1024 * 1024) if disk_limit_gb > 0 else 0
 
         if chunk_index == 0 and limit_bytes > 0 and total_size > 0:
-            base_used = max(0, self._get_used_bytes() - old_dest_size - old_part_size)
+            cur_used = await asyncio.to_thread(self._get_used_bytes)
+            base_used = max(0, cur_used - old_dest_size - old_part_size)
             if (base_used + total_size) > limit_bytes:
                 used_gb = round(base_used / (1024 * 1024 * 1024), 2)
                 await file.close()
@@ -397,7 +404,8 @@ class FileManager:
             await file.close()
             raise HTTPException(status_code=409, detail="La subida temporal no existe o fue cancelada; vuelve a intentarlo.")
 
-        base_used = max(0, self._get_used_bytes() - old_dest_size - (old_part_size if chunk_index == 0 else 0))
+        cur_used_now = await asyncio.to_thread(self._get_used_bytes) if limit_bytes > 0 else 0
+        base_used = max(0, cur_used_now - old_dest_size - (old_part_size if chunk_index == 0 else 0))
         chunk_written = 0
         mode = "wb" if chunk_index == 0 else "ab"
         try:
@@ -448,7 +456,12 @@ class FileManager:
             self.invalidate_quota_cache()
         return {"status": "cancelled", "upload_id": clean_id}
 
-    def extract_zip(self, relative_zip_path: str, target_relative_dir: str = "") -> Dict[str, Any]:
+    def extract_zip(
+        self,
+        relative_zip_path: str,
+        target_relative_dir: str = "",
+        progress_callback: Optional[Callable[[int, int, int, int], None]] = None,
+    ) -> Dict[str, Any]:
         """Extracts a zip file securely into the given directory."""
         zip_path = self._resolve_safe_path(relative_zip_path)
         dest_dir = self._resolve_safe_path(target_relative_dir)
@@ -472,7 +485,10 @@ class FileManager:
                 dest_dir,
                 skip_member_fn=(lambda m: Path(m.filename).name.lower() in self.PROTECTED_FILES and len(Path(m.filename).parts) == 1) if is_root_dest else None,
                 max_total_bytes=max_extract_bytes,
+                max_ratio=500.0,
+                progress_callback=progress_callback,
             )
+            self.invalidate_quota_cache()
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
@@ -553,7 +569,7 @@ class FileManager:
 
         return {"status": "duplicated", "new_name": dest.name}
 
-    def compress_item(self, relative_path: str) -> Dict[str, Any]:
+    def compress_item(self, relative_path: str, progress_callback=None) -> Dict[str, Any]:
         """Compresses a file or directory into a .zip archive."""
         target = self._resolve_safe_path(relative_path)
         if not target.exists():
@@ -574,21 +590,39 @@ class FileManager:
 
         self._check_disk_quota(extra_bytes=1024 * 1024)
 
+        entries: List[tuple[Path, str, int]] = []
+        if target.is_file():
+            entries.append((target, target.name, target.stat().st_size))
+        else:
+            for root, dirs, files in os.walk(target, followlinks=False):
+                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+                for file in files:
+                    file_path = Path(root) / file
+                    if file_path.is_symlink() or file.lower() in PROTECTED_INTERNAL_FILES:
+                        continue
+                    if not file_path.resolve().is_relative_to(base_resolved):
+                        continue
+                    try:
+                        fsize = file_path.stat().st_size
+                    except OSError:
+                        fsize = 0
+                    arcname = str(file_path.relative_to(parent)).replace("\\", "/")
+                    entries.append((file_path, arcname, fsize))
+
+        total_files = len(entries)
+        total_bytes = sum(sz for _, _, sz in entries)
+        files_done = 0
+        bytes_done = 0
+
         try:
             with zipfile.ZipFile(dest_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
-                if target.is_file():
-                    zf.write(target, arcname=target.name)
-                else:
-                    for root, dirs, files in os.walk(target, followlinks=False):
-                        dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-                        for file in files:
-                            file_path = Path(root) / file
-                            if file_path.is_symlink() or file.lower() in PROTECTED_INTERNAL_FILES:
-                                continue
-                            if not file_path.resolve().is_relative_to(base_resolved):
-                                continue
-                            arcname = file_path.relative_to(parent)
-                            zf.write(file_path, arcname=str(arcname))
+                for file_path, arcname, fsize in entries:
+                    zf.write(file_path, arcname=arcname)
+                    files_done += 1
+                    bytes_done += fsize
+                    if progress_callback and (files_done % 10 == 0 or files_done == total_files):
+                        progress_callback(files_done, total_files, bytes_done, total_bytes)
+            self.invalidate_quota_cache()
             return {"status": "compressed", "archive_name": dest_zip.name}
         except Exception as e:
             if dest_zip.exists():
@@ -625,7 +659,7 @@ class FileManager:
 
         return {"status": "ok", "deleted": deleted, "errors": errors, "count": len(deleted), "deleted_count": len(deleted)}
 
-    def bulk_compress(self, paths: List[str], target_dir: str = "", archive_name: str = "") -> Dict[str, Any]:
+    def bulk_compress(self, paths: List[str], target_dir: str = "", archive_name: str = "", progress_callback=None) -> Dict[str, Any]:
         """Compresses multiple selected files or folders into a single .zip archive."""
         dest_dir = self._resolve_safe_path(target_dir)
         if not dest_dir.exists() or not dest_dir.is_dir():
@@ -644,28 +678,50 @@ class FileManager:
         self._check_disk_quota(extra_bytes=1024 * 1024)
 
         base_resolved = self.base_dir.resolve()
+        entries: List[tuple[Path, str, int]] = []
+        for p in paths:
+            target = self._resolve_safe_path(p)
+            if not target.exists() or target.is_symlink() or target.resolve() == base_resolved:
+                continue
+            if target.is_file():
+                if target.name.lower() in PROTECTED_INTERNAL_FILES:
+                    continue
+                try:
+                    fsize = target.stat().st_size
+                except OSError:
+                    fsize = 0
+                entries.append((target, target.name, fsize))
+            else:
+                for root, dirs, files in os.walk(target, followlinks=False):
+                    dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+                    for file in files:
+                        file_path = Path(root) / file
+                        if file_path.is_symlink() or file.lower() in PROTECTED_INTERNAL_FILES:
+                            continue
+                        if not file_path.resolve().is_relative_to(base_resolved):
+                            continue
+                        try:
+                            fsize = file_path.stat().st_size
+                        except OSError:
+                            fsize = 0
+                        arcname = str(Path(target.name) / file_path.relative_to(target)).replace("\\", "/")
+                        entries.append((file_path, arcname, fsize))
+
+        total_files = len(entries)
+        total_bytes = sum(sz for _, _, sz in entries)
+        files_done = 0
+        bytes_done = 0
+
         try:
             with zipfile.ZipFile(dest_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
-                for p in paths:
-                    target = self._resolve_safe_path(p)
-                    if not target.exists() or target.is_symlink() or target.resolve() == base_resolved:
-                        continue
-                    if target.is_file():
-                        if target.name.lower() in PROTECTED_INTERNAL_FILES:
-                            continue
-                        zf.write(target, arcname=target.name)
-                    else:
-                        for root, dirs, files in os.walk(target, followlinks=False):
-                            dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
-                            for file in files:
-                                file_path = Path(root) / file
-                                if file_path.is_symlink() or file.lower() in PROTECTED_INTERNAL_FILES:
-                                    continue
-                                if not file_path.resolve().is_relative_to(base_resolved):
-                                    continue
-                                arcname = Path(target.name) / file_path.relative_to(target)
-                                zf.write(file_path, arcname=str(arcname).replace("\\", "/"))
+                for file_path, arcname, fsize in entries:
+                    zf.write(file_path, arcname=arcname)
+                    files_done += 1
+                    bytes_done += fsize
+                    if progress_callback and (files_done % 10 == 0 or files_done == total_files):
+                        progress_callback(files_done, total_files, bytes_done, total_bytes)
 
+            self.invalidate_quota_cache()
             rel_zip = str(dest_zip.relative_to(self.base_dir.resolve())).replace("\\", "/")
             return {"status": "compressed", "archive_name": dest_zip.name, "path": rel_zip}
         except Exception as e:

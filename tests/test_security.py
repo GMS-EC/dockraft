@@ -267,8 +267,14 @@ def test_build_sanitized_subprocess_env_strips_panel_secrets(monkeypatch):
 
 
 def test_secret_key_stored_outside_data_dir():
-    assert settings._secret_key_file.parent.resolve() != settings.data_dir.resolve()
-    assert not settings._secret_key_file.is_relative_to(settings.data_dir.resolve())
+    from app.core.file_manager import file_manager
+    from fastapi import HTTPException
+
+    assert settings._secret_key_file.parent.resolve() == settings.panel_state_dir.resolve()
+    assert not settings._secret_key_file.is_relative_to(settings.instances_dir.resolve())
+    with pytest.raises(HTTPException) as exc:
+        file_manager._resolve_safe_path(".dockraft_state/.secret_key")
+    assert exc.value.status_code == 403
 
 
 def test_token_invalidated_on_admin_password_rotation():

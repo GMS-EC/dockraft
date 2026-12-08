@@ -12,10 +12,9 @@ services:
       # Puertos Minecraft Bedrock (5 pares UDP IPv4+IPv6: 19132/19133 ... 19140/19141)
       - "${MC_BEDROCK_PORTS:-19132-19141}:19132-19141/udp"
     environment:
-      # Rutas internas fijas dentro del contenedor (persistidas en los volúmenes)
+      # Rutas internas fijas dentro del contenedor (persistidas en los 2 volúmenes)
       - DATA_DIR=/server_data
       - BACKUPS_DIR=/server_backups
-      - INSTANCES_DIR=/server_instances
       # Acceso y seguridad
       - ADMIN_USER=${ADMIN_USER:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
@@ -35,7 +34,7 @@ services:
       - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-false}   # true detrás de Nginx/Caddy/Cloudflare para detectar la IP real del cliente
       - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-60}
     volumes:
+      # Volumen principal: Dockraft crea aquí .dockraft_state/ (SQLite) e instances/<id>/
       - ${DATA_DIR:-./data}:/server_data
+      # Volumen de copias de seguridad: respaldos organizados por servidor (<id>/)
       - ${BACKUPS_DIR:-./backups}:/server_backups
-      - ${INSTANCES_DIR:-./instances}:/server_instances
-      - ${DOCKRAFT_STATE_DIR:-./.dockraft_state}:/app/.dockraft_state

@@ -9,6 +9,7 @@ const Files = {
   selectedPaths: new Set(),
   dragTargetCounter: 0,
   editorInitDone: false,
+  _archiveJobPolling: false,
 
   tr(key, fallback) {
     return (typeof I18n !== 'undefined' && I18n.t) ? I18n.t(key, fallback) : fallback;
@@ -178,6 +179,8 @@ const Files = {
       if (isSilent) {
         window.scrollTo({ top: scrollY, behavior: 'instant' });
         if (tableContainer) tableContainer.scrollTop = tableScrollTop;
+      } else {
+        this.checkActiveArchiveJob();
       }
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:20px; color:var(--status-danger);">${this.escapeHtml(e.message)}</td></tr>`;
@@ -490,8 +493,10 @@ const Files = {
     });
     if (!archiveName || !archiveName.trim()) return;
 
+    const cleanArchive = archiveName.trim();
+    const label = this.trf('t_file_bulk_compressing', [count], `Comprimiendo ${count} elementos...`);
     if (typeof App !== 'undefined' && App.showToast) {
-      App.showToast(this.trf('t_file_bulk_compressing', [count], `Comprimiendo ${count} elementos...`), 'info');
+      App.showToast(label, 'info');
     }
 
     const paths = Array.from(this.selectedPaths);
@@ -502,20 +507,35 @@ const Files = {
         body: JSON.stringify({
           paths,
           target_dir: this.currentPath,
-          archive_name: archiveName.trim()
+          archive_name: cleanArchive,
+          background: true
         })
       });
       const data = await res.json();
-      if (res.ok) {
-        if (typeof App !== 'undefined' && App.showToast) {
-          App.showToast(this.trf('t_file_bulk_compressed', [data.archive_name], `Archivo ZIP creado: "${data.archive_name}"`), 'success');
-        }
-        this.clearSelection();
-        await this.loadDirectory(this.currentPath, { silent: true });
-      } else {
+      if (!res.ok) {
         if (typeof App !== 'undefined' && App.showToast) {
           App.showToast(data.detail || this.tr('t_file_bulk_err_compress', 'Error al comprimir elementos'), 'danger');
         }
+        return;
+      }
+
+      this.clearSelection();
+      if (data.status === 'started' && data.job_id) {
+        const jobRes = await this._pollFileArchiveJob(data.job_id, label);
+        if (jobRes.ok) {
+          const outName = (jobRes.data && jobRes.data.archive_name) || cleanArchive;
+          if (typeof App !== 'undefined' && App.showToast) {
+            App.showToast(this.trf('t_file_bulk_compressed', [outName], `Archivo ZIP creado: "${outName}"`), 'success');
+          }
+          await this.loadDirectory(this.currentPath, { silent: true });
+        } else if (typeof App !== 'undefined' && App.showToast) {
+          App.showToast(jobRes.error || this.tr('t_file_bulk_err_compress', 'Error al comprimir elementos'), 'danger');
+        }
+      } else {
+        if (typeof App !== 'undefined' && App.showToast) {
+          App.showToast(this.trf('t_file_bulk_compressed', [data.archive_name], `Archivo ZIP creado: "${data.archive_name}"`), 'success');
+        }
+        await this.loadDirectory(this.currentPath, { silent: true });
       }
     } catch (e) {
       if (typeof App !== 'undefined' && App.showToast) App.showToast(e.message, 'danger');
@@ -834,23 +854,38 @@ const Files = {
 
   async compressItem(filePath, name) {
     this.hideContextMenu();
-    if (typeof App !== 'undefined' && App.showToast) App.showToast(this.trf('t_file_compressing', [name], `Comprimiendo "${name}" a .zip...`), 'info');
+    const label = this.trf('t_file_compressing', [name], `Comprimiendo "${name}" a .zip...`);
+    if (typeof App !== 'undefined' && App.showToast) App.showToast(label, 'info');
     try {
       const res = await fetch('/api/files/compress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: filePath })
+        body: JSON.stringify({ path: filePath, background: true })
       });
       const data = await res.json();
-      if (res.ok) {
+      if (!res.ok) {
+        if (typeof App !== 'undefined' && App.showToast) {
+          App.showToast(data.detail || this.tr('t_file_err_compress', 'Error al comprimir'), 'danger');
+        }
+        return;
+      }
+
+      if (data.status === 'started' && data.job_id) {
+        const jobRes = await this._pollFileArchiveJob(data.job_id, label);
+        if (jobRes.ok) {
+          const outName = (jobRes.data && jobRes.data.archive_name) || `${name}.zip`;
+          if (typeof App !== 'undefined' && App.showToast) {
+            App.showToast(this.trf('t_file_compressed', [outName], `Archivo comprimido: "${outName}"`), 'success');
+          }
+          await this.loadDirectory(this.currentPath, { silent: true });
+        } else if (typeof App !== 'undefined' && App.showToast) {
+          App.showToast(jobRes.error || this.tr('t_file_err_compress', 'Error al comprimir'), 'danger');
+        }
+      } else {
         if (typeof App !== 'undefined' && App.showToast) {
           App.showToast(this.trf('t_file_compressed', [data.archive_name], `Archivo comprimido: "${data.archive_name}"`), 'success');
         }
         await this.loadDirectory(this.currentPath, { silent: true });
-      } else {
-        if (typeof App !== 'undefined' && App.showToast) {
-          App.showToast(data.detail || this.tr('t_file_err_compress', 'Error al comprimir'), 'danger');
-        }
       }
     } catch (e) {
       if (typeof App !== 'undefined' && App.showToast) App.showToast(e.message, 'danger');
@@ -1050,20 +1085,156 @@ const Files = {
     }
   },
 
+  _renderArchiveJobProgress(st, fallbackLabel = 'Procesando archivo...') {
+    const bar = document.getElementById('file-archive-job-bar');
+    const txt = document.getElementById('file-archive-job-text');
+    const pctEl = document.getElementById('file-archive-job-pct');
+    const fill = document.getElementById('file-archive-job-fill');
+    const meta = document.getElementById('file-archive-job-meta');
+    if (!bar) return;
+
+    bar.style.display = 'block';
+    const pct = Math.max(0, Math.min(100, Number(st.percent || 0)));
+    const op = st.op || '';
+    const archiveName = st.archive_name || '';
+    let label = fallbackLabel;
+    if (op === 'unzip' && archiveName) {
+      label = this.trf('t_file_unzipping_named', [archiveName], `Extrayendo "${archiveName}"...`);
+    } else if ((op === 'compress' || op === 'bulk-compress') && archiveName) {
+      label = this.trf('t_file_compressing_named', [archiveName], `Comprimiendo "${archiveName}"...`);
+    }
+
+    if (txt) txt.textContent = label;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (fill) fill.style.width = `${pct}%`;
+    if (meta) {
+      const parts = [];
+      if (st.total_files > 0) {
+        parts.push(`${Number(st.files_done || 0).toLocaleString()} / ${Number(st.total_files).toLocaleString()} archivos`);
+      }
+      if (st.total_bytes > 0) {
+        parts.push(`${this.formatBytes(st.bytes_done || 0)} / ${this.formatBytes(st.total_bytes)}`);
+      }
+      meta.textContent = parts.length > 0 ? parts.join(' • ') : this.tr('t_file_job_working', 'Preparando archivos en segundo plano...');
+    }
+  },
+
+  _hideArchiveJobProgress(delayMs = 0) {
+    const hide = () => {
+      const bar = document.getElementById('file-archive-job-bar');
+      if (bar) bar.style.display = 'none';
+    };
+    if (delayMs > 0) {
+      setTimeout(hide, delayMs);
+    } else {
+      hide();
+    }
+  },
+
+  async _pollFileArchiveJob(expectedJobId, actionLabel = 'Procesando archivo...') {
+    if (this._archiveJobPolling) {
+      return { ok: false, error: 'Ya se está monitoreando una operación en curso.' };
+    }
+    this._archiveJobPolling = true;
+    this._renderArchiveJobProgress({ percent: 2, op: '', archive_name: '' }, actionLabel);
+
+    let netErrors = 0;
+    try {
+      while (true) {
+        await new Promise(resolve => setTimeout(resolve, 850));
+        let st;
+        try {
+          const res = await fetch('/api/files/jobs/status');
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          st = await res.json();
+          netErrors = 0;
+        } catch (err) {
+          netErrors += 1;
+          if (netErrors >= 10) {
+            this._hideArchiveJobProgress(0);
+            return { ok: false, error: `Se perdió la conexión al consultar el estado (${err.message}).` };
+          }
+          continue;
+        }
+
+        if (expectedJobId && st.job_id && st.job_id !== expectedJobId) {
+          // Another job replaced it; stop polling for the old one
+          this._hideArchiveJobProgress(0);
+          return { ok: false, error: 'La operación fue reemplazada por otra tarea.' };
+        }
+
+        this._renderArchiveJobProgress(st, actionLabel);
+
+        if (!st.is_running) {
+          if (st.stage === 'completed') {
+            this._renderArchiveJobProgress({ ...st, percent: 100 }, actionLabel);
+            this._hideArchiveJobProgress(1400);
+            return { ok: true, data: st };
+          }
+          this._hideArchiveJobProgress(0);
+          return { ok: false, error: st.error || st.message || 'La operación falló en el servidor.' };
+        }
+      }
+    } finally {
+      this._archiveJobPolling = false;
+    }
+  },
+
+  async checkActiveArchiveJob() {
+    if (this._archiveJobPolling) return;
+    try {
+      const res = await fetch('/api/files/jobs/status');
+      if (!res.ok) return;
+      const st = await res.json();
+      if (st && st.is_running && st.job_id) {
+        const fallback = st.op === 'unzip'
+          ? this.tr('t_file_unzipping', 'Extrayendo archivo zip...')
+          : this.tr('t_file_bulk_compress', 'Comprimiendo archivo...');
+        const jobRes = await this._pollFileArchiveJob(st.job_id, fallback);
+        if (jobRes.ok) {
+          if (typeof App !== 'undefined' && App.showToast) {
+            const msg = st.op === 'unzip'
+              ? this.tr('t_file_unzip_done', 'Extracción completada')
+              : this.trf('t_file_compressed', [(jobRes.data && jobRes.data.archive_name) || st.archive_name || 'archive.zip'], `Archivo comprimido: "${(jobRes.data && jobRes.data.archive_name) || st.archive_name || 'archive.zip'}"`);
+            App.showToast(msg, 'success');
+          }
+          await this.loadDirectory(this.currentPath, { silent: true });
+        } else if (jobRes.error && typeof App !== 'undefined' && App.showToast) {
+          App.showToast(jobRes.error, 'danger');
+        }
+      }
+    } catch (_) {}
+  },
+
   async unzipFile(filePath) {
     this.hideContextMenu();
+    const label = this.tr('t_file_unzipping', 'Extrayendo archivo zip...');
     try {
-      if (typeof App !== 'undefined' && App.showToast) App.showToast(this.tr('t_file_unzipping', 'Extrayendo archivo zip...'), 'info');
+      if (typeof App !== 'undefined' && App.showToast) App.showToast(label, 'info');
       const res = await fetch('/api/files/unzip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: filePath, target_dir: this.currentPath })
+        body: JSON.stringify({ path: filePath, target_dir: this.currentPath, background: true })
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (typeof App !== 'undefined' && App.showToast) {
+          App.showToast(data.detail || this.tr('t_file_err_unzip', 'Error en la extracción'), 'danger');
+        }
+        return;
+      }
+
+      if (data.status === 'started' && data.job_id) {
+        const jobRes = await this._pollFileArchiveJob(data.job_id, label);
+        if (jobRes.ok) {
+          if (typeof App !== 'undefined' && App.showToast) App.showToast(this.tr('t_file_unzip_done', 'Extracción completada'), 'success');
+          await this.loadDirectory(this.currentPath, { silent: true });
+        } else if (typeof App !== 'undefined' && App.showToast) {
+          App.showToast(jobRes.error || this.tr('t_file_err_unzip', 'Error en la extracción'), 'danger');
+        }
+      } else {
         if (typeof App !== 'undefined' && App.showToast) App.showToast(this.tr('t_file_unzip_done', 'Extracción completada'), 'success');
         await this.loadDirectory(this.currentPath, { silent: true });
-      } else {
-        if (typeof App !== 'undefined' && App.showToast) App.showToast(this.tr('t_file_err_unzip', 'Error en la extracción'), 'danger');
       }
     } catch (e) {
       if (typeof App !== 'undefined' && App.showToast) App.showToast(e.message, 'danger');

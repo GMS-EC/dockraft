@@ -43,14 +43,11 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod 0755 /usr/local/bin/docker-entrypoint.sh \
     && groupadd -g 1000 dockraft \
     && useradd -u 1000 -g dockraft -m -d /home/dockraft -s /usr/sbin/nologin dockraft \
-    && mkdir -p /app/.dockraft_state /server_data /server_backups /server_instances \
-    && chown -R dockraft:dockraft /app /server_data /server_backups /server_instances \
-    && chmod 700 /app/.dockraft_state
+    && mkdir -p /server_data /server_backups \
+    && chown -R dockraft:dockraft /app /server_data /server_backups
 
 ENV DATA_DIR="/server_data"
 ENV BACKUPS_DIR="/server_backups"
-ENV INSTANCES_DIR="/server_instances"
-ENV DOCKRAFT_STATE_DIR="/app/.dockraft_state"
 ENV ADMIN_USER="admin"
 ENV HOST="0.0.0.0"
 ENV PORT="8000"

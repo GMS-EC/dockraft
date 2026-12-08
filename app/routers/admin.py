@@ -943,9 +943,10 @@ async def admin_create_instance(req: CreateInstanceRequest, admin: Dict[str, Any
         db.update_user(owner_id, password=temp_pwd)
 
     settings.instances_dir.mkdir(parents=True, exist_ok=True)
+    settings._default_backups_dir.mkdir(parents=True, exist_ok=True)
     inst_root = (settings.instances_dir / inst_id).resolve()
     data_dir = inst_root / "data"
-    backups_dir = inst_root / "backups"
+    backups_dir = (settings._default_backups_dir / inst_id).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     backups_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1273,13 +1274,18 @@ async def admin_delete_instance(
         db.set_meta("default_instance_deleted", "1")
 
     if delete_files:
+        instances_root = settings.instances_dir.resolve()
+        backups_root = settings._default_backups_dir.resolve()
         for path_str in (existing.get("data_dir"), existing.get("backups_dir")):
             if path_str:
                 p = Path(path_str).resolve()
-                if p.exists() and settings.instances_dir.resolve() in p.parents:
+                if p.exists() and (
+                    (p != instances_root and instances_root in p.parents)
+                    or (p != backups_root and backups_root in p.parents)
+                ):
                     shutil.rmtree(p, ignore_errors=True)
         inst_parent = (settings.instances_dir / instance_id).resolve()
-        if inst_parent.exists() and inst_parent.parent == settings.instances_dir.resolve():
+        if inst_parent.exists() and inst_parent.parent == instances_root:
             shutil.rmtree(inst_parent, ignore_errors=True)
 
     return {"status": "deleted", "instance_id": instance_id, "deleted_files": delete_files}

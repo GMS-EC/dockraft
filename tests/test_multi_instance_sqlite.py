@@ -56,24 +56,21 @@ def multi_env(tmp_path: Path):
     db.rebind(orig_db)
 
 
-def test_legacy_json_migration_idempotent(tmp_path: Path):
-    data_dir = tmp_path / "legacy_data"
-    backups_dir = tmp_path / "legacy_backups"
-    state_dir = tmp_path / "state"
+def test_bootstrap_idempotent_no_legacy_default(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    backups_dir = tmp_path / "backups"
+    state_dir = data_dir / ".dockraft_state"
     data_dir.mkdir(parents=True)
     backups_dir.mkdir(parents=True)
     state_dir.mkdir(parents=True)
 
-    (data_dir / "dockraft_config.json").write_text(json.dumps({"server_name": "MigratedCraft", "max_ram": "4G"}), encoding="utf-8")
-    (data_dir / "tasks.json").write_text(json.dumps([{"id": "t1", "name": "Backup", "action": "backup", "created_at": "2026-01-01 00:00:00"}]), encoding="utf-8")
-    (data_dir / "activity_logs.json").write_text(json.dumps([{"timestamp": "2026-01-01 00:00:00", "iso": "2026-01-01T00:00:00", "created_at": 1700000000.0, "category": "server", "action": "Boot", "details": "ok", "user": "admin", "status": "success"}]), encoding="utf-8")
-    (data_dir / "webhooks.json").write_text(json.dumps({"discord": {"enabled": True, "webhook_url": "https://example.com/hook"}}), encoding="utf-8")
-    (data_dir / "dockraft_players.json").write_text(json.dumps({"Steve": {"last_connection": "2026-01-01", "last_timestamp": 1700000000.0}}), encoding="utf-8")
-    (state_dir / ".revoked_tokens.json").write_text(json.dumps(["123:abc:def:sig"]), encoding="utf-8")
+    # Even if stray files exist in root data_dir, bootstrap must NOT auto-create a legacy 'default' server
+    (data_dir / "dockraft_config.json").write_text(json.dumps({"server_name": "Stray", "max_ram": "4G"}), encoding="utf-8")
+    (data_dir / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
 
     orig_db = db.db_path
     try:
-        db.rebind(tmp_path / "mig.db")
+        db.rebind(state_dir / "dockraft.db")
         fake_settings = types.SimpleNamespace(
             admin_user="admin",
             admin_password="pw",
@@ -83,19 +80,15 @@ def test_legacy_json_migration_idempotent(tmp_path: Path):
             backups_dir=backups_dir,
             panel_state_dir=state_dir,
             _default_runtime_config={"max_ram": "2G"},
-            get_instance_label=lambda: "MigratedCraft",
+            get_instance_label=lambda: "Dockraft",
             get_configured_mc_port=lambda: 25565,
         )
         db.bootstrap_and_migrate(fake_settings)
-        # Run a second time to verify idempotency
         db.bootstrap_and_migrate(fake_settings)
 
-        assert db.get_instance_runtime_config("default")["server_name"] == "MigratedCraft"
-        assert len(db.load_tasks("default")) == 1
-        assert len(db.load_activity_logs("default")) == 1
-        assert db.get_webhooks("default")["discord"]["enabled"] is True
-        assert "Steve" in db.load_players("default")
-        assert "123:abc:def:sig" in db.load_revoked_tokens()
+        assert db.get_user_by_username("admin") is not None
+        assert db.get_instance("default") is None
+        assert db.list_instances() == []
     finally:
         db.rebind(orig_db)
 
@@ -324,6 +317,15 @@ def test_hub_and_server_view_modes(tmp_path: Path):
         (settings._default_data_dir / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
         settings.admin_password = "HubPassword123!"
         db.bootstrap_and_migrate(settings)
+        admin_u = db.get_user_by_username("admin")
+        db.create_instance(
+            instance_id="default",
+            name="Hub Test Server",
+            owner_id=admin_u["id"],
+            data_dir=str(settings._default_data_dir),
+            backups_dir=str(settings._default_backups_dir),
+            mc_port=25565,
+        )
 
         # 1. MULTI_USER=false: Hub view hides Users tab, Server view activates console + back button
         settings.multi_user = False
@@ -419,93 +421,48 @@ def test_bootstrap_handles_none_mc_port(tmp_path: Path):
         assert db.get_instance("default") is None
         assert db.list_instances() == []
 
-        # Legacy upgrade (existing server.properties without server-port) migrates 'default' on port 25565
-        (data_dir / "server.properties").write_text("motd=Legacy\n", encoding="utf-8")
-        db.set_meta("legacy_json_migrated", "0")
+        # Even if server.properties exists at root data_dir, no legacy 'default' is auto-created
+        (data_dir / "server.properties").write_text("motd=Stray\n", encoding="utf-8")
         db.bootstrap_and_migrate(fake)
-        inst = db.get_instance("default")
-        assert inst is not None
-        assert inst["mc_port"] == 25565
+        assert db.get_instance("default") is None
+        assert db.list_instances() == []
     finally:
         db.rebind(orig_db)
 
 
-def test_v181_full_upgrade_migration_preserves_running_server_specs(tmp_path: Path):
-    import json as _json
-    import types as _types
-
-    orig_db = db.db_path
-    try:
-        db.rebind(tmp_path / "upgrade_v181.db")
-        data_dir = tmp_path / "server_data"
-        backups_dir = tmp_path / "server_backups"
-        state_dir = tmp_path / ".dockraft_state"
-        data_dir.mkdir()
-        backups_dir.mkdir()
-        state_dir.mkdir()
-
-        cfg_payload = {
-            "server_name": "Cobbleverse SMP",
-            "server_type": "fabric",
-            "server_version": "1.21.1",
-            "max_ram": "8G",
-            "cpu_cores": 4,
-            "disk_limit_gb": 40.0,
-            "backup_max_count": 10,
-        }
-        (data_dir / "dockraft_config.json").write_text(_json.dumps(cfg_payload), encoding="utf-8")
-        (data_dir / "server.properties").write_text("server-port=25567\nmotd=Cobbleverse\n", encoding="utf-8")
-        (data_dir / "tasks.json").write_text(
-            _json.dumps([
-                {"id": "t1", "name": "Restart", "action": "restart", "created_at": "2026-01-01 00:00:00"},
-                {"id": "t1", "name": "Restart Dup", "action": "restart", "created_at": "2026-01-01 00:00:00"},
-            ]),
-            encoding="utf-8",
+def test_two_volume_layout_places_instances_in_data_and_backups_in_backups(multi_env):
+    with TestClient(app) as admin_client:
+        assert admin_client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "AdminSecretPassword123!"},
+        ).status_code == 200
+        r_create = admin_client.post(
+            "/api/admin/instances",
+            json={
+                "name": "TwoVol SMP",
+                "mc_port": 25568,
+                "max_ram_mb": 2048,
+                "max_cpu_cores": 2,
+                "max_disk_gb": 10.0,
+            },
         )
-        (data_dir / "activity_logs.json").write_text(
-            _json.dumps([
-                {"timestamp": "2026-01-01 00:00:00", "iso": "2026-01-01T00:00:00", "created_at": None, "category": "server", "action": "Start", "details": "ok", "user": "admin", "status": "success"}
-            ]),
-            encoding="utf-8",
-        )
-        (data_dir / "webhooks.json").write_text(_json.dumps({"discord": {"enabled": True, "webhook_url": "https://example.com"}}), encoding="utf-8")
-        (data_dir / "dockraft_players.json").write_text(_json.dumps({"Marcus": {"last_connection": "2026-01-01", "last_timestamp": 1700000000.0}}), encoding="utf-8")
-        (state_dir / ".revoked_tokens.json").write_text(_json.dumps(["123:n:fp:sig"]), encoding="utf-8")
+        assert r_create.status_code == 201, r_create.text
+        inst_id = r_create.json()["instance"]["id"]
+        inst_row = db.get_instance(inst_id)
+        assert inst_row is not None
+        data_p = Path(inst_row["data_dir"]).resolve()
+        bk_p = Path(inst_row["backups_dir"]).resolve()
 
-        fake = _types.SimpleNamespace(
-            admin_user="admin",
-            admin_password="pw",
-            _default_data_dir=data_dir,
-            _default_backups_dir=backups_dir,
-            data_dir=data_dir,
-            backups_dir=backups_dir,
-            panel_state_dir=state_dir,
-            _default_runtime_config={"max_ram": "2G"},
-            get_instance_label=lambda: "Cobbleverse SMP",
-            get_configured_mc_port=lambda: None,
-        )
-        db.bootstrap_and_migrate(fake)
-        db.bootstrap_and_migrate(fake)
+        assert settings.instances_dir.resolve() in data_p.parents
+        assert settings._default_backups_dir.resolve() in bk_p.parents
+        assert data_p.is_dir()
+        assert bk_p.is_dir()
 
-        inst = db.get_instance("default")
-        assert inst["name"] == "Cobbleverse SMP"
-        assert inst["mc_port"] == 25567
-        assert inst["max_ram_mb"] == 8192
-        assert inst["max_cpu_cores"] == 4
-        assert inst["max_disk_gb"] == 40.0
-        assert inst["max_backups"] == 10
-        rt_cfg = db.get_instance_runtime_config("default")
-        assert rt_cfg["server_type"] == "fabric"
-        assert rt_cfg["max_ram"] == "8G"
-        assert len(db.load_tasks("default")) == 1
-        assert len(db.load_activity_logs("default")) == 1
-        assert db.get_webhooks("default")["discord"]["enabled"] is True
-        assert "Marcus" in db.load_players("default")
-        assert "123:n:fp:sig" in db.load_revoked_tokens()
-        # Non-destructive: legacy files remain intact
-        assert (data_dir / "dockraft_config.json").is_file()
-    finally:
-        db.rebind(orig_db)
+        # Deleting with delete_files=True removes both data_dir and backups_dir cleanly
+        r_del = admin_client.delete(f"/api/admin/instances/{inst_id}?delete_files=true")
+        assert r_del.status_code == 200
+        assert not data_p.exists()
+        assert not bk_p.exists()
 
 
 def test_scoped_manager_proxy_dict_preserves_attributes_on_monkeypatch_undo():
@@ -1892,9 +1849,12 @@ def test_v210_folder_zip_db_backup_payments_notif_logs_and_reset_email(multi_env
         assert r_wel.status_code == 200
         assert len(sent_emails) >= 3
 
-        # Verify docker-compose.yml pins INSTANCES_DIR=/server_instances inside container
+        # Verify docker-compose.yml uses only the 2 clean volumes (DATA_DIR + BACKUPS_DIR)
         compose_txt = (Path(__file__).resolve().parent.parent / "docker-compose.yml").read_text(encoding="utf-8")
-        assert "- INSTANCES_DIR=/server_instances" in compose_txt
+        assert "- DATA_DIR=/server_data" in compose_txt
+        assert "- BACKUPS_DIR=/server_backups" in compose_txt
+        assert "/server_instances" not in compose_txt
+        assert "/app/.dockraft_state" not in compose_txt
 
 
 def test_smtp_email_templates_jinja_preview_and_rbac(multi_env):

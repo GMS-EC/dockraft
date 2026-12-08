@@ -1,18 +1,131 @@
 import asyncio
 import os
+import secrets
 import tempfile
+import threading
+import time
 import zipfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from app.core.instance_context import get_current_instance_id, instance_scope
 from app.core.security import get_current_user
 from app.core.file_manager import file_manager
 
 router = APIRouter(tags=["files"])
+
+_FILE_JOBS_LOCK = threading.Lock()
+_FILE_ARCHIVE_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+def _set_file_job(instance_id: str, **updates: Any) -> Dict[str, Any]:
+    with _FILE_JOBS_LOCK:
+        cur = dict(_FILE_ARCHIVE_JOBS.get(instance_id) or {})
+        cur.update(updates)
+        cur["updated_at"] = time.time()
+        _FILE_ARCHIVE_JOBS[instance_id] = cur
+        return dict(cur)
+
+
+def _get_file_job(instance_id: str) -> Dict[str, Any]:
+    with _FILE_JOBS_LOCK:
+        st = _FILE_ARCHIVE_JOBS.get(instance_id)
+        if not st:
+            return {
+                "is_running": False,
+                "job_id": None,
+                "op": None,
+                "stage": "idle",
+                "percent": 0,
+                "files_done": 0,
+                "total_files": 0,
+                "bytes_done": 0,
+                "total_bytes": 0,
+                "archive_name": "",
+                "message": "",
+                "error": None,
+            }
+        return dict(st)
+
+
+def _start_file_archive_job(op: str, target_label: str, worker_fn: Callable[[Callable[..., None]], Dict[str, Any]]) -> Dict[str, Any]:
+    inst_id = get_current_instance_id()
+    cur = _get_file_job(inst_id)
+    if cur.get("is_running"):
+        raise HTTPException(status_code=409, detail="Ya hay una operación de compresión/extracción en curso.")
+
+    job_id = f"fjob_{secrets.token_hex(6)}"
+    _set_file_job(
+        inst_id,
+        is_running=True,
+        job_id=job_id,
+        op=op,
+        stage="running",
+        percent=2,
+        files_done=0,
+        total_files=0,
+        bytes_done=0,
+        total_bytes=0,
+        archive_name=target_label,
+        message="",
+        error=None,
+    )
+
+    def _on_progress(files_done: int, total_files: int, bytes_done: int, total_bytes: int) -> None:
+        ratio = (bytes_done / total_bytes) if total_bytes > 0 else (files_done / max(1, total_files))
+        pct = min(98, max(3, int(3 + ratio * 95)))
+        _set_file_job(
+            inst_id,
+            job_id=job_id,
+            stage="running",
+            percent=pct,
+            files_done=files_done,
+            total_files=total_files,
+            bytes_done=bytes_done,
+            total_bytes=total_bytes,
+        )
+
+    async def _runner() -> None:
+        def _scoped() -> None:
+            with instance_scope(inst_id):
+                try:
+                    res = worker_fn(_on_progress)
+                    _set_file_job(
+                        inst_id,
+                        is_running=False,
+                        job_id=job_id,
+                        stage="completed",
+                        percent=100,
+                        archive_name=str(res.get("archive_name") or target_label),
+                        message="ok",
+                        error=None,
+                    )
+                except HTTPException as he:
+                    _set_file_job(
+                        inst_id,
+                        is_running=False,
+                        job_id=job_id,
+                        stage="error",
+                        error=str(he.detail),
+                        message=str(he.detail),
+                    )
+                except Exception as exc:
+                    _set_file_job(
+                        inst_id,
+                        is_running=False,
+                        job_id=job_id,
+                        stage="error",
+                        error=str(exc),
+                        message=str(exc),
+                    )
+        await asyncio.to_thread(_scoped)
+
+    asyncio.create_task(_runner())
+    return {"status": "started", "job_id": job_id, "op": op}
 
 
 class FileSaveRequest(BaseModel):
@@ -27,6 +140,7 @@ class FolderCreateRequest(BaseModel):
 class UnzipRequest(BaseModel):
     path: str
     target_dir: str = ""
+    background: bool = False
 
 
 class FileRenameRequest(BaseModel):
@@ -40,6 +154,7 @@ class FileDuplicateRequest(BaseModel):
 
 class FileCompressRequest(BaseModel):
     path: str
+    background: bool = False
 
 
 class FileCreateRequest(BaseModel):
@@ -54,6 +169,7 @@ class BulkCompressRequest(BaseModel):
     paths: List[str]
     target_dir: Optional[str] = ""
     archive_name: Optional[str] = ""
+    background: bool = False
 
 
 @router.get("/api/files/list", dependencies=[Depends(get_current_user)])
@@ -106,8 +222,19 @@ async def file_upload_chunk_cancel(path: str = Query(""), upload_id: str = Query
     return await asyncio.to_thread(file_manager.cancel_upload_chunk, path, upload_id)
 
 
+@router.get("/api/files/jobs/status", dependencies=[Depends(get_current_user)])
+async def file_jobs_status():
+    return _get_file_job(get_current_instance_id())
+
+
 @router.post("/api/files/unzip", dependencies=[Depends(get_current_user)])
 async def file_unzip(req: UnzipRequest):
+    if req.background:
+        return _start_file_archive_job(
+            "unzip",
+            Path(req.path).name,
+            lambda cb: file_manager.extract_zip(req.path, req.target_dir, progress_callback=cb),
+        )
     return await asyncio.to_thread(file_manager.extract_zip, req.path, req.target_dir)
 
 
@@ -187,6 +314,12 @@ async def file_duplicate(req: FileDuplicateRequest):
 
 @router.post("/api/files/compress", dependencies=[Depends(get_current_user)])
 async def file_compress(req: FileCompressRequest):
+    if req.background:
+        return _start_file_archive_job(
+            "compress",
+            Path(req.path).name,
+            lambda cb: file_manager.compress_item(req.path, progress_callback=cb),
+        )
     return await asyncio.to_thread(file_manager.compress_item, req.path)
 
 
@@ -202,5 +335,13 @@ async def file_bulk_delete(req: BulkDeleteRequest):
 
 @router.post("/api/files/bulk-compress", dependencies=[Depends(get_current_user)])
 async def file_bulk_compress(req: BulkCompressRequest):
+    if req.background:
+        return _start_file_archive_job(
+            "bulk-compress",
+            (req.archive_name or "archive.zip").strip() or "archive.zip",
+            lambda cb: file_manager.bulk_compress(
+                req.paths, req.target_dir or "", req.archive_name or "", progress_callback=cb
+            ),
+        )
     return await asyncio.to_thread(file_manager.bulk_compress, req.paths, req.target_dir or "", req.archive_name or "")
 
