@@ -1172,13 +1172,19 @@ async def get_guided_config(user: Dict[str, Any] = Depends(get_current_user_info
     data_dir = Path(settings.data_dir)
 
     is_velocity = server_type == "velocity" or (data_dir / "velocity.toml").is_file()
+    is_paper_family = (not is_velocity) and (
+        server_type in ("paper", "purpur", "folia", "spigot")
+        or (data_dir / "config" / "paper-global.yml").is_file()
+        or (data_dir / "spigot.yml").is_file()
+    )
     payload: Dict[str, Any] = {
         "instance_id": inst_id,
         "server_type": server_type,
         "is_velocity": is_velocity,
+        "is_paper_family": is_paper_family,
         "velocity": read_velocity_config(data_dir) if is_velocity else None,
-        "paper_global": None if is_velocity else read_paper_global_config(data_dir),
-        "spigot": None if is_velocity else read_spigot_config(data_dir),
+        "paper_global": read_paper_global_config(data_dir) if is_paper_family else None,
+        "spigot": read_spigot_config(data_dir) if is_paper_family else None,
         "linkable_instances": [],
     }
 
