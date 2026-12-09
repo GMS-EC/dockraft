@@ -397,3 +397,62 @@ def test_chunked_server_import_with_wrapper_folder(tmp_path, monkeypatch):
     assert not (data_dir / f".dockraft_import_{upload_id}.part").exists()
 
 
+def test_import_fabric_server_jar_auto_detects_engine_version_and_java21(tmp_path, monkeypatch):
+    """Importing a Fabric pack whose launcher is named server.jar (like Cobbleverse) must detect fabric, MC 1.21.1, and Java 21."""
+    import io
+    import json as _json
+    import zipfile
+    from app.core.file_manager import file_manager
+    from app.core.java_manager import JavaManager
+    from app.core.process_manager import process_manager
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    file_manager.invalidate_quota_cache()
+    monkeypatch.setattr(process_manager._get_target(), "get_status", lambda: "OFFLINE")
+    monkeypatch.setattr(JavaManager, "get_available_java_majors", classmethod(lambda cls: [17, 21, 25]))
+    monkeypatch.setattr(
+        JavaManager,
+        "get_java_for_major",
+        classmethod(lambda cls, major, exact=False: f"/opt/java/java-{major}/bin/java" if major in (17, 21, 25) else None),
+    )
+
+    launcher_buf = io.BytesIO()
+    with zipfile.ZipFile(launcher_buf, "w") as jzf:
+        jzf.writestr("META-INF/MANIFEST.MF", "Main-Class: net.fabricmc.installer.ServerLauncher\nImplementation-Version: 1.1.2\n")
+        jzf.writestr("install.properties", "fabric-loader-version=0.19.5\ngameVersion=1.21.1\n")
+        jzf.writestr("net/fabricmc/installer/ServerLauncher.class", b"fake")
+
+    mod_buf = io.BytesIO()
+    with zipfile.ZipFile(mod_buf, "w") as mzf:
+        mzf.writestr(
+            "fabric.mod.json",
+            _json.dumps({"schemaVersion": 1, "id": "cobblemon", "version": "1.8.4+1.21.1", "depends": {"java": "21"}}),
+        )
+
+    pack_buf = io.BytesIO()
+    with zipfile.ZipFile(pack_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("server.jar", launcher_buf.getvalue())
+        zf.writestr("mods/cobblemon.jar", mod_buf.getvalue())
+        zf.writestr("server.properties", "motd=Cobbleverse\nserver-port=25565\n")
+
+    upload_id = "imp_cobble_java21_01"
+    raw_zip = pack_buf.getvalue()
+    r1 = client.post(
+        "/api/server/import/chunk",
+        data={"upload_id": upload_id, "filename": "cobbleverse.zip", "chunk_index": "0", "total_chunks": "1", "total_size": str(len(raw_zip)), "chunk_offset": "0"},
+        files={"file": ("cobbleverse.zip", raw_zip, "application/zip")},
+    )
+    assert r1.status_code == 200
+
+    fin = client.post("/api/server/import/finalize", json={"upload_id": upload_id, "accept_eula": True, "background": False})
+    assert fin.status_code == 200, fin.text
+    res = fin.json()
+    assert res["server_type"] == "fabric"
+    assert res["server_file"] == "server.jar"
+    assert settings.runtime_config["server_type"] == "fabric"
+    assert settings.runtime_config["server_version"] == "1.21.1"
+    assert settings.runtime_config["java_path"] == "/opt/java/java-21/bin/java"
+
+

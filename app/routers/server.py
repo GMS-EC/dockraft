@@ -307,6 +307,29 @@ async def update_config(config: RuntimeConfigUpdate, request: Request, response:
                         status_code=403,
                         detail=f"Máximo de respaldos asignado por el administrador: {max_bk}.",
                     )
+            if "custom_jvm_flags" in data:
+                cur_flags = str(settings.runtime_config.get("custom_jvm_flags") or "").strip()
+                new_flags = str(data.get("custom_jvm_flags") or "").strip()
+                if new_flags != cur_flags:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Los flags JVM personalizados solo pueden ser modificados por el administrador.",
+                    )
+                data.pop("custom_jvm_flags", None)
+            if "java_path" in data:
+                req_java = str(data.get("java_path") or "").strip()
+                cur_java = str(settings.runtime_config.get("java_path") or "java").strip()
+                if req_java and req_java != "java" and req_java != cur_java:
+                    detected_paths = {
+                        str(rt.get("path") or "").strip()
+                        for rt in JavaManager.detect_runtimes()
+                        if rt.get("path")
+                    }
+                    if req_java not in detected_paths:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Solo puedes seleccionar una versión de Java instalada en el servidor.",
+                        )
             data.pop("session_timeout_minutes", None)
 
     if "crash_max_retries" in data and data["crash_max_retries"] is not None:
@@ -666,50 +689,112 @@ def _finalize_server_import_sync(
             detected_type = "quilt"
             detected_file = "quilt-server-launch.jar"
         else:
-            for f in settings.data_dir.iterdir():
-                if f.is_file() and f.name.endswith(".jar"):
-                    fn = f.name.lower()
-                    if "velocity" in fn:
-                        detected_type = "velocity"
-                        detected_file = f.name
-                        break
-                    elif "neoforge" in fn:
-                        detected_type = "neoforge"
-                        detected_file = f.name
-                        break
-                    elif "forge" in fn:
-                        detected_type = "forge"
-                        detected_file = f.name
-                        break
-                    elif "quilt" in fn:
-                        detected_type = "quilt"
-                        detected_file = f.name
-                        break
-                    elif "fabric" in fn:
-                        detected_type = "fabric"
-                        detected_file = f.name
-                        break
-                    elif "purpur" in fn:
-                        detected_type = "purpur"
-                        detected_file = f.name
-                        break
-                    elif "paper" in fn:
-                        detected_type = "paper"
-                        detected_file = f.name
-                        break
-                    elif "server" in fn:
-                        detected_file = f.name
+            jar_candidates = [f for f in settings.data_dir.iterdir() if f.is_file() and f.name.endswith(".jar")]
+            explicit_match = False
+            for f in jar_candidates:
+                fn = f.name.lower()
+                if "velocity" in fn:
+                    detected_type = "velocity"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "neoforge" in fn:
+                    detected_type = "neoforge"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "forge" in fn:
+                    detected_type = "forge"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "quilt" in fn:
+                    detected_type = "quilt"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "fabric" in fn:
+                    detected_type = "fabric"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "purpur" in fn:
+                    detected_type = "purpur"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "paper" in fn:
+                    detected_type = "paper"
+                    detected_file = f.name
+                    explicit_match = True
+                    break
+                elif "server" in fn:
+                    detected_file = f.name
+
+            if not explicit_match:
+                if (settings.data_dir / ".fabric").is_dir() or (settings.data_dir / "fabric-server-launcher.properties").is_file():
+                    detected_type = "fabric"
+                elif (settings.data_dir / ".quilt").is_dir():
+                    detected_type = "quilt"
+                elif (settings.data_dir / "velocity.toml").is_file():
+                    detected_type = "velocity"
+                elif (settings.data_dir / detected_file).is_file():
+                    try:
+                        with zipfile.ZipFile(settings.data_dir / detected_file, "r") as jzf:
+                            jnames = jzf.namelist()
+                            if any(n.startswith("net/fabricmc/") for n in jnames) or "install.properties" in jnames:
+                                detected_type = "fabric"
+                            elif any(n.startswith("org/quiltmc/") for n in jnames):
+                                detected_type = "quilt"
+                            elif any(n.startswith("com/velocitypowered/") for n in jnames):
+                                detected_type = "velocity"
+                            elif any(n.startswith("org/purpurmc/") for n in jnames):
+                                detected_type = "purpur"
+                            elif any(n.startswith("io/papermc/") for n in jnames):
+                                detected_type = "paper"
+                    except Exception:
+                        pass
 
         if accept_eula and detected_type != "velocity":
             downloader.accept_eula()
 
         detected_version = downloader.detect_server_version(server_file=detected_file) or "importado"
 
-        settings.save_runtime_config({
+        cfg_updates: Dict[str, Any] = {
             "server_type": detected_type,
             "server_file": detected_file,
             "server_version": detected_version,
-        })
+        }
+
+        if detected_type != "bedrock":
+            auto_java_path: Optional[str] = None
+            mods_dir = settings.data_dir / "mods"
+            if detected_type in ("fabric", "quilt", "neoforge", "forge") and mods_dir.is_dir():
+                try:
+                    from app.core.modpack_manager import modpack_manager
+
+                    avail_majors = JavaManager.get_available_java_majors()
+                    pref_java = (
+                        JavaManager.get_recommended_java(detected_version)
+                        if detected_version and detected_version != "importado"
+                        else 21
+                    )
+                    target_major = modpack_manager.select_compatible_java_major(
+                        mods_dir, avail_majors, pref_java
+                    )
+                    if target_major:
+                        auto_java_path = JavaManager.get_java_for_major(target_major, exact=True)
+                except Exception:
+                    pass
+            if not auto_java_path:
+                if detected_version and detected_version != "importado":
+                    auto_java_path = JavaManager.get_best_java_path(detected_version)
+                elif detected_type in ("fabric", "quilt", "neoforge", "forge", "velocity"):
+                    auto_java_path = JavaManager.get_java_for_major(21, exact=True) or JavaManager.get_best_java_path("1.21.1")
+            if auto_java_path:
+                cfg_updates["java_path"] = auto_java_path
+
+        settings.save_runtime_config(cfg_updates)
         downloader.ensure_initial_config(sync_initial_defaults=False)
 
         result = {

@@ -1984,5 +1984,57 @@ def test_port_pool_spec_and_admin_availability(multi_env, monkeypatch):
         assert "port_pool" in ov_res.json()
 
 
+def test_client_cannot_set_custom_java_path_or_jvm_flags_in_multi_user(multi_env, monkeypatch):
+    from app.core.java_manager import JavaManager
+
+    monkeypatch.setattr(
+        JavaManager,
+        "detect_runtimes",
+        classmethod(lambda cls: [
+            {"name": "Java 21", "path": "/opt/java/java-21/bin/java", "version": 21, "is_default": False},
+            {"name": "Java 25", "path": "/opt/java/java-25/bin/java", "version": 25, "is_default": True},
+        ]),
+    )
+
+    with TestClient(app) as admin_client:
+        assert admin_client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "AdminSecretPassword123!"},
+        ).status_code == 200
+        u_res = admin_client.post(
+            "/api/admin/users",
+            json={"username": "jvmclient", "password": "ClientPassword123!", "role": "client"},
+        )
+        assert u_res.status_code == 201
+        uid = u_res.json()["user"]["id"]
+        inst_res = admin_client.post(
+            "/api/admin/instances",
+            json={"name": "ClientJVM", "owner_id": uid, "mc_port": 25569, "max_ram_mb": 2048},
+        )
+        assert inst_res.status_code == 201
+        inst_id = inst_res.json()["instance"]["id"]
+
+    with TestClient(app) as cli:
+        assert cli.post(
+            "/api/auth/login",
+            json={"username": "jvmclient", "password": "ClientPassword123!"},
+        ).status_code == 200
+        hdrs = {"X-Dockraft-Instance": inst_id}
+
+        # Client CAN choose an installed detected Java runtime
+        r_ok = cli.post("/api/config", headers=hdrs, json={"java_path": "/opt/java/java-21/bin/java"})
+        assert r_ok.status_code == 200
+        assert r_ok.json()["config"]["java_path"] == "/opt/java/java-21/bin/java"
+
+        # Client CANNOT set an arbitrary custom java_path outside detected runtimes
+        r_bad_java = cli.post("/api/config", headers=hdrs, json={"java_path": "/opt/java/java-8/bin/java"})
+        assert r_bad_java.status_code == 403
+
+        # Client CANNOT modify custom_jvm_flags
+        r_bad_flags = cli.post("/api/config", headers=hdrs, json={"custom_jvm_flags": "-Dfoo=bar"})
+        assert r_bad_flags.status_code == 403
+
+
+
 
 

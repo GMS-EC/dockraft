@@ -43,9 +43,13 @@ const Settings = {
     this.loadGuidedConfig();
   },
 
-  applyClientQuotaLocks() {
+  isClientMultiUser() {
     const ctx = window.__DOCKRAFT_CTX__;
-    if (!ctx || !ctx.multi_user || !ctx.user || ctx.user.role === 'admin') return;
+    return Boolean(ctx && ctx.multi_user && ctx.user && ctx.user.role !== 'admin');
+  },
+
+  applyClientQuotaLocks() {
+    if (!this.isClientMultiUser()) return;
     const lockedIds = [
       'setting-max-ram',
       'setting-min-ram',
@@ -68,6 +72,10 @@ const Settings = {
         el.title = hint;
       }
     });
+    const customFlagsGroup = document.getElementById('setting-custom-flags-group');
+    if (customFlagsGroup) customFlagsGroup.style.display = 'none';
+    const customJavaGroup = document.getElementById('setting-java-custom-group');
+    if (customJavaGroup) customJavaGroup.style.display = 'none';
   },
 
   setupEvents() {
@@ -545,6 +553,8 @@ const Settings = {
 
     let matched = (currentPath === 'java' || currentPath === '');
 
+    const isClient = this.isClientMultiUser();
+
     // Add detected runtimes
     if (Array.isArray(this.javaRuntimes)) {
       this.javaRuntimes.forEach(rt => {
@@ -552,7 +562,9 @@ const Settings = {
         const opt = document.createElement('option');
         opt.value = rt.path;
         const isRec = rt.version === 21 ? this._t('t_setting_rec_suffix', ' (Recomendado)') : '';
-        opt.textContent = `${rt.name || ('Java ' + rt.version)} (${rt.path})${isRec}`;
+        opt.textContent = isClient
+          ? `${rt.name || ('Java ' + rt.version)}${isRec}`
+          : `${rt.name || ('Java ' + rt.version)} (${rt.path})${isRec}`;
         if (rt.path === currentPath) {
           opt.selected = true;
           matched = true;
@@ -561,14 +573,19 @@ const Settings = {
       });
     }
 
-    // Custom path option
-    const optCustom = document.createElement('option');
-    optCustom.value = 'custom';
-    optCustom.textContent = this._t('t_setting_opt_custom_path', 'Otra ruta personalizada...');
-    select.appendChild(optCustom);
+    if (!isClient) {
+      // Custom path option (admin only in multi-user mode)
+      const optCustom = document.createElement('option');
+      optCustom.value = 'custom';
+      optCustom.textContent = this._t('t_setting_opt_custom_path', 'Otra ruta personalizada...');
+      select.appendChild(optCustom);
+    }
 
     if (matched) {
       select.value = currentPath || 'java';
+      if (customGroup) customGroup.style.display = 'none';
+    } else if (isClient) {
+      select.value = 'java';
       if (customGroup) customGroup.style.display = 'none';
     } else {
       select.value = 'custom';
@@ -889,6 +906,7 @@ const Settings = {
     const parsedTimeout = timeoutEl ? parseInt(timeoutEl.value, 10) : NaN;
     const sessionTimeout = !isNaN(parsedTimeout) && parsedTimeout >= 0 ? parsedTimeout : (this.runtimeConfig.session_timeout_minutes ?? 60);
 
+    const isClient = this.isClientMultiUser();
     const payload = {
       ...this.runtimeConfig,
       server_name: serverName,
@@ -896,7 +914,6 @@ const Settings = {
       max_ram: maxRam,
       java_path: javaPath,
       aikar_flags: aikar,
-      custom_jvm_flags: customFlags ? customFlags.value.trim() : (this.runtimeConfig.custom_jvm_flags || ''),
       cpu_cores: cpuCores,
       disk_limit_gb: diskLimit,
       autostart_server: autostart,
@@ -906,6 +923,11 @@ const Settings = {
       crash_restart_delay_seconds: crashDelay,
       session_timeout_minutes: sessionTimeout
     };
+    if (!isClient) {
+      payload.custom_jvm_flags = customFlags ? customFlags.value.trim() : (this.runtimeConfig.custom_jvm_flags || '');
+    } else {
+      delete payload.custom_jvm_flags;
+    }
 
     try {
       const res = await fetch('/api/config', {
