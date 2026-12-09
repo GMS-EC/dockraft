@@ -1054,8 +1054,27 @@ class ProcessManager:
                 server_type=server_type,
             )
 
-        # Auto-heal any missing required mod dependencies in mods/ before launching JVM
-        if str(server_type).lower() in ("fabric", "quilt", "neoforge", "forge") and (settings.data_dir / "mods").is_dir():
+        # Auto-correct legacy/misclassified imported Fabric servers (e.g. launcher named server.jar)
+        if str(server_type).lower() == "paper" and (
+            (settings.data_dir / ".fabric").is_dir()
+            or (settings.data_dir / "fabric-server-launcher.properties").is_file()
+        ):
+            from app.core.downloader import downloader as _dl
+            fix_updates: Dict[str, Any] = {"server_type": "fabric"}
+            det_v = _dl.detect_server_version(server_file=str(cfg.get("server_file") or "server.jar"))
+            if det_v and str(cfg.get("server_version") or "").strip().lower() in ("", "importado", "1.1.2"):
+                fix_updates["server_version"] = det_v
+            settings.save_runtime_config(fix_updates)
+            cfg = settings.runtime_config
+            server_type = "fabric"
+
+        # Auto-heal any missing required mod dependencies & Java version before launching JVM
+        is_modded_runtime = str(server_type).lower() in ("fabric", "quilt", "neoforge", "forge") or (
+            str(server_type).lower() != "bedrock"
+            and (settings.data_dir / "mods").is_dir()
+            and any((settings.data_dir / "mods").glob("*.jar"))
+        )
+        if is_modded_runtime and (settings.data_dir / "mods").is_dir():
             try:
                 from app.core.modpack_manager import modpack_manager
 

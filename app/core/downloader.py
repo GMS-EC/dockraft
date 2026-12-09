@@ -1017,7 +1017,7 @@ class DownloadManager:
                         line = lf.readline()
                         if not line:
                             break
-                        m = re.search(r'Starting minecraft server version ([0-9]+\.[0-9]+(?:\.[0-9]+)?)', line, re.IGNORECASE)
+                        m = re.search(r'(?:Starting minecraft server version|Loading Minecraft)\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)', line, re.IGNORECASE)
                         if m:
                             return m.group(1)
                         m2 = re.search(r'\(MC:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)\)', line)
@@ -1025,6 +1025,18 @@ class DownloadManager:
                             return m2.group(1)
             except Exception:
                 pass
+
+        # 2b. Check Fabric/Vanilla bundler directories (.fabric/remappedJars & versions/<mc_ver>)
+        for sub_rel in (".fabric/remappedJars", "versions"):
+            sub_dir = dir_path / sub_rel
+            if sub_dir.is_dir():
+                try:
+                    for entry in sorted(sub_dir.iterdir(), reverse=True):
+                        m_ver = re.search(r'(?:^|minecraft-)([0-9]+\.[0-9]+(?:\.[0-9]+)?)', entry.name)
+                        if m_ver:
+                            return m_ver.group(1)
+                except Exception:
+                    pass
 
         # 3. Check candidate jar files
         candidates = []
@@ -1047,8 +1059,16 @@ class DownloadManager:
             # Check inside jar archive
             try:
                 with zipfile.ZipFile(jar_path, 'r') as zf:
+                    names = set(zf.namelist())
+                    # Check install.properties (Fabric Server Launcher stores gameVersion=1.21.1)
+                    if "install.properties" in names:
+                        inst_props = zf.read("install.properties").decode("utf-8", errors="ignore")
+                        m_gv = re.search(r'gameVersion\s*=\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', inst_props)
+                        if m_gv:
+                            return m_gv.group(1)
+
                     # Check version.json (Mojang Vanilla / Fabric)
-                    if "version.json" in zf.namelist():
+                    if "version.json" in names:
                         import json
                         v_data = json.loads(zf.read("version.json").decode("utf-8", errors="ignore"))
                         if "id" in v_data:
@@ -1056,15 +1076,16 @@ class DownloadManager:
                             if re.fullmatch(r'[0-9A-Za-z.\-_]{1,32}', vid):
                                 return vid
 
-                    # Check META-INF/MANIFEST.MF
-                    if "META-INF/MANIFEST.MF" in zf.namelist():
+                    # Check META-INF/MANIFEST.MF (skip Fabric installer launcher whose version is 1.x.x, not MC)
+                    if "META-INF/MANIFEST.MF" in names:
                         mf = zf.read("META-INF/MANIFEST.MF").decode("utf-8", errors="ignore")
-                        m = re.search(r'Specification-Version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', mf)
-                        if m:
-                            return m.group(1)
-                        m2 = re.search(r'Implementation-Version:\s*.*?([0-9]+\.[0-9]+(?:\.[0-9]+)?)', mf)
-                        if m2:
-                            return m2.group(1)
+                        if "net.fabricmc.installer.ServerLauncher" not in mf:
+                            m = re.search(r'Specification-Version:\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)', mf)
+                            if m:
+                                return m.group(1)
+                            m2 = re.search(r'Implementation-Version:\s*.*?([0-9]+\.[0-9]+(?:\.[0-9]+)?)', mf)
+                            if m2:
+                                return m2.group(1)
             except Exception:
                 pass
 
