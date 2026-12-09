@@ -2,6 +2,8 @@ from typing import Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from app.core.activity_manager import activity_manager
+from app.core.instance_context import get_current_user_ctx
 from app.core.security import get_current_user
 from app.core.task_scheduler import task_scheduler
 
@@ -49,7 +51,13 @@ async def list_tasks():
 
 @router.post("/api/tasks", dependencies=[Depends(get_current_user)])
 async def create_task(req: TaskCreateRequest):
-    return task_scheduler.create_task(req.model_dump())
+    t = task_scheduler.create_task(req.model_dump())
+    try:
+        u = get_current_user_ctx() or {}
+        activity_manager.log("tasks", "Tarea creada", f"{req.name} ({req.action})", user=str(u.get("username") or "admin"), status="success")
+    except Exception:
+        pass
+    return t
 
 
 @router.get("/api/tasks/{task_id}", dependencies=[Depends(get_current_user)])
@@ -70,9 +78,16 @@ async def update_task(task_id: str, req: TaskUpdateRequest):
 
 @router.delete("/api/tasks/{task_id}", dependencies=[Depends(get_current_user)])
 async def delete_task(task_id: str):
+    existing = task_scheduler.get_task(task_id)
     success = task_scheduler.delete_task(task_id)
     if not success:
         raise HTTPException(status_code=404, detail="Tarea no encontrada")
+    try:
+        u = get_current_user_ctx() or {}
+        tname = (existing or {}).get("name") or task_id
+        activity_manager.log("tasks", "Tarea eliminada", f"{tname}", user=str(u.get("username") or "admin"), status="info")
+    except Exception:
+        pass
     return {"status": "deleted", "id": task_id}
 
 
@@ -88,7 +103,14 @@ async def toggle_task(task_id: str, req: Optional[TaskToggleRequest] = None):
 @router.post("/api/tasks/{task_id}/run", dependencies=[Depends(get_current_user)])
 async def run_task(task_id: str):
     try:
-        return await task_scheduler.run_task_now(task_id)
+        t = task_scheduler.get_task(task_id)
+        res = await task_scheduler.run_task_now(task_id)
+        try:
+            u = get_current_user_ctx() or {}
+            activity_manager.log("tasks", "Tarea ejecutada manualmente", str((t or {}).get("name") or task_id), user=str(u.get("username") or "admin"), status="success")
+        except Exception:
+            pass
+        return res
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

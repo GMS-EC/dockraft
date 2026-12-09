@@ -80,8 +80,12 @@ const Logs = {
     const cat = this.currentCategory;
 
     const filtered = this.logs.filter(item => {
-      // Category filter
-      if (cat !== 'all' && item.category !== cat) return false;
+      // Category filter ("errors" matches both category === 'errors' and any entry with status/level === 'error')
+      if (cat === 'errors') {
+        if (item.category !== 'errors' && (item.status || item.level) !== 'error') return false;
+      } else if (cat !== 'all' && item.category !== cat) {
+        return false;
+      }
 
       // Text search filter
       if (q) {
@@ -240,6 +244,10 @@ const Logs = {
     switch (cat) {
       case 'console':
         return `<span class="badge" style="background: rgba(163, 113, 247, 0.15); border: 1px solid #8957e5; color: #d2a8ff; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>${escapeHtml(this._t('logs_cat_console', 'Consola'))}</span>`;
+      case 'players':
+        return `<span class="badge" style="background: rgba(56, 189, 248, 0.15); border: 1px solid #38bdf8; color: #7dd3fc; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>${escapeHtml(this._t('logs_cat_players', 'Jugadores'))}</span>`;
+      case 'errors':
+        return `<span class="badge" style="background: rgba(248, 81, 73, 0.18); border: 1px solid #f85149; color: #fca5a5; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>${escapeHtml(this._t('logs_cat_errors', 'Errores'))}</span>`;
       case 'server':
         return `<span class="badge" style="background: rgba(46, 160, 67, 0.15); border: 1px solid #2ea043; color: #3fb950; font-size: 0.74rem; display: inline-flex; align-items: center; gap: 4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>${escapeHtml(this._t('logs_cat_server', 'Servidor'))}</span>`;
       case 'backup':
@@ -305,7 +313,14 @@ const Logs = {
       'Copia eliminada': 'Backup deleted',
       'Actualización aplicada': 'Update applied',
       'Tarea programada': 'Scheduled task',
-      'Comando ejecutado': 'Command executed'
+      'Comando ejecutado': 'Command executed',
+      'Comando in-game': 'In-game command',
+      'Jugador conectado': 'Player joined',
+      'Jugador desconectado': 'Player left',
+      'Error del servidor': 'Server error',
+      'Diagnóstico de caída': 'Crash diagnostic',
+      'Configuración actualizada': 'Configuration updated',
+      'server.properties actualizado': 'server.properties updated'
     };
     if (exactMap[raw]) return exactMap[raw];
     let out = raw;

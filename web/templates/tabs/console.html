@@ -117,8 +117,9 @@
 
     <!-- Terminal Input Bar -->
     <div class="terminal-input-bar">
+      <div id="terminal-autocomplete-box" class="terminal-autocomplete-box" style="display: none;" role="listbox" aria-label="Sugerencias de comandos"></div>
       <span class="terminal-prompt">></span>
-      <input type="text" class="terminal-input" id="terminal-cmd-input" placeholder="Escribe un comando de Minecraft" data-i18n-placeholder="cmd_placeholder" autocomplete="off" spellcheck="false">
+      <input type="text" class="terminal-input" id="terminal-cmd-input" placeholder="Escribe un comando de Minecraft (Tab para autocompletar)" data-i18n-placeholder="cmd_placeholder" autocomplete="off" spellcheck="false">
       <button class="btn btn-primary" onclick="Console.sendCurrentCommand()" style="padding: 6px 16px;"><span data-i18n="cmd_send">Enviar</span></button>
     </div>
   </div>

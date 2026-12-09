@@ -13,6 +13,15 @@ const Console = {
   _hasConnectedOnce: false,
   followEnabled: true,
   userScrolledAway: false,
+  onlinePlayerNames: [],
+  knownPlayerNames: [],
+  customCommands: [],
+  serverType: 'paper',
+  _acMatches: [],
+  _acIndex: -1,
+  _acCycling: false,
+  _acCycleBase: '',
+  _acCyclePrefix: '',
 
   _t(key, fallback) {
     if (typeof I18n !== 'undefined' && I18n.t) return I18n.t(key, fallback);
@@ -45,6 +54,7 @@ const Console = {
     this.setupEvents();
     this.setupAutoScroll();
     this.pollStatus();
+    this.loadCommandSuggestions();
 
     window.addEventListener('dockraft:language_changed', () => {
       if (this.lastStats) this.updateStatsUI(this.lastStats);
@@ -203,6 +213,14 @@ const Console = {
         } else if (msg.type === 'stats') {
           this.updateStatsUI(msg.data);
           this.checkInstalled(msg.data);
+          if (msg.data) {
+            if (Array.isArray(msg.data.online_player_names)) {
+              this.onlinePlayerNames = msg.data.online_player_names;
+            }
+            if (msg.data.server_type) {
+              this.serverType = String(msg.data.server_type).toLowerCase();
+            }
+          }
           if (msg.data && msg.data.tps) {
             this.updateTpsUI(msg.data.tps);
           }
@@ -260,18 +278,49 @@ const Console = {
   setupEvents() {
     const input = document.getElementById('terminal-cmd-input');
     if (input) {
+      input.addEventListener('input', () => {
+        this._acCycling = false;
+        this.historyIndex = -1;
+        this.updateAutocompleteUI();
+      });
+
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          this.handleAutocompleteTab(e.shiftKey);
+        } else if (e.key === 'Escape') {
+          if (this._acMatches.length > 0) {
+            e.preventDefault();
+            this.hideAutocomplete();
+          }
+        } else if (e.key === 'Enter') {
+          this.hideAutocomplete();
           this.sendCurrentCommand();
         } else if (e.key === 'ArrowUp') {
+          if (this._acMatches.length > 0 && this.historyIndex === -1 && input.value.trim() !== '') {
+            e.preventDefault();
+            this._acIndex = (this._acIndex <= 0) ? this._acMatches.length - 1 : this._acIndex - 1;
+            this._acArrowSelected = true;
+            this._renderAutocompleteBox();
+            return;
+          }
           e.preventDefault();
+          this.hideAutocomplete();
           if (this.history.length > 0) {
             if (this.historyIndex === -1) this.historyIndex = this.history.length - 1;
             else if (this.historyIndex > 0) this.historyIndex--;
             input.value = this.history[this.historyIndex] || '';
           }
         } else if (e.key === 'ArrowDown') {
+          if (this._acMatches.length > 0 && this.historyIndex === -1 && input.value.trim() !== '') {
+            e.preventDefault();
+            this._acIndex = (this._acIndex + 1) % this._acMatches.length;
+            this._acArrowSelected = true;
+            this._renderAutocompleteBox();
+            return;
+          }
           e.preventDefault();
+          this.hideAutocomplete();
           if (this.historyIndex !== -1) {
             if (this.historyIndex < this.history.length - 1) {
               this.historyIndex++;
@@ -281,6 +330,12 @@ const Console = {
               input.value = '';
             }
           }
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('.terminal-input-bar')) {
+          this.hideAutocomplete();
         }
       });
     }
@@ -340,12 +395,361 @@ const Console = {
     const cmd = input.value.trim();
     if (!cmd) return;
 
+    this.hideAutocomplete();
     this.sendCommand(cmd);
+    const head = cmd.split(/\s+/)[0].replace(/^\/+/, '');
+    if (head && !this.customCommands.includes(head)) {
+      this.customCommands.push(head);
+    }
     this.history.push(cmd);
     // Bound the in-memory command history of long-lived panel sessions.
     if (this.history.length > 100) this.history.shift();
     this.historyIndex = -1;
     input.value = '';
+  },
+
+  async loadCommandSuggestions() {
+    try {
+      const res = await fetch('/api/server/commands', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.server_type) this.serverType = String(data.server_type).toLowerCase();
+      if (Array.isArray(data.online_players)) this.onlinePlayerNames = data.online_players;
+      if (Array.isArray(data.known_players)) this.knownPlayerNames = data.known_players;
+      if (Array.isArray(data.custom_commands)) this.customCommands = data.custom_commands;
+    } catch (_) {}
+  },
+
+  _getCommandCatalog() {
+    const st = (this.serverType || 'paper').toLowerCase();
+    if (st === 'velocity') {
+      return [
+        { cmd: 'velocity', hint: 'velocity <info|plugins|reload|dump>', args: [['info', 'plugins', 'reload', 'dump']] },
+        { cmd: 'glist', hint: 'glist [all]', args: [['all']] },
+        { cmd: 'server', hint: 'server [nombre]', args: [] },
+        { cmd: 'send', hint: 'send <jugador|all> <servidor>', args: [['all', '@player']] },
+        { cmd: 'alert', hint: 'alert <mensaje>', args: [] },
+        { cmd: 'plugins', hint: 'Lista de plugins en Velocity', args: [] },
+        { cmd: 'shutdown', hint: 'Detener proxy Velocity limpiamente', args: [] },
+        { cmd: 'end', hint: 'Detener proxy Velocity', args: [] }
+      ];
+    }
+
+    const GAMERULES = [
+      'keepInventory', 'doDaylightCycle', 'doWeatherCycle', 'mobGriefing', 'pvp',
+      'doMobSpawning', 'doFireTick', 'fallDamage', 'fireDamage', 'drowningDamage',
+      'naturalRegeneration', 'playersSleepingPercentage', 'showDeathMessages',
+      'announceAdvancements', 'doInsomnia', 'forgiveDeadPlayers', 'universalAnger',
+      'commandBlockOutput', 'sendCommandFeedback', 'randomTickSpeed', 'spawnRadius',
+      'doImmediateRespawn', 'reducedDebugInfo', 'spectatorsGenerateChunks'
+    ];
+    const EFFECTS = [
+      'minecraft:speed', 'minecraft:slowness', 'minecraft:haste', 'minecraft:strength',
+      'minecraft:instant_health', 'minecraft:regeneration', 'minecraft:resistance',
+      'minecraft:fire_resistance', 'minecraft:water_breathing', 'minecraft:invisibility',
+      'minecraft:night_vision', 'minecraft:health_boost', 'minecraft:absorption',
+      'minecraft:saturation', 'minecraft:glowing', 'minecraft:slow_falling',
+      'minecraft:hero_of_the_village', 'minecraft:conduit_power'
+    ];
+    const ITEMS = [
+      'minecraft:diamond', 'minecraft:netherite_ingot', 'minecraft:iron_ingot',
+      'minecraft:gold_ingot', 'minecraft:emerald', 'minecraft:golden_apple',
+      'minecraft:enchanted_golden_apple', 'minecraft:totem_of_undying', 'minecraft:elytra',
+      'minecraft:firework_rocket', 'minecraft:cooked_beef', 'minecraft:torch',
+      'minecraft:ender_pearl', 'minecraft:obsidian', 'minecraft:shulker_box',
+      'minecraft:command_block', 'minecraft:experience_bottle'
+    ];
+
+    if (st === 'bedrock') {
+      return [
+        { cmd: 'allowlist', hint: 'allowlist <add|remove|list|on|off|reload> [jugador]', args: [['add', 'remove', 'list', 'on', 'off', 'reload'], ['@player']] },
+        { cmd: 'gamemode', hint: 'gamemode <survival|creative|adventure|default> [jugador]', args: [['survival', 'creative', 'adventure', 'spectator'], ['@player']] },
+        { cmd: 'difficulty', hint: 'difficulty <peaceful|easy|normal|hard>', args: [['peaceful', 'easy', 'normal', 'hard']] },
+        { cmd: 'time', hint: 'time <set|add|query> <day|noon|sunset|night|midnight>', args: [['set', 'add', 'query'], ['day', 'noon', 'sunset', 'night', 'midnight', 'sunrise']] },
+        { cmd: 'weather', hint: 'weather <clear|rain|thunder>', args: [['clear', 'rain', 'thunder']] },
+        { cmd: 'gamerule', hint: 'gamerule <regla> <true|false>', args: [GAMERULES, ['true', 'false']] },
+        { cmd: 'tp', hint: 'tp <jugador> <destino>', args: [['@player'], ['@player']] },
+        { cmd: 'give', hint: 'give <jugador> <objeto> [cantidad]', args: [['@player'], ITEMS] },
+        { cmd: 'kick', hint: 'kick <jugador> [motivo]', args: [['@player']] },
+        { cmd: 'op', hint: 'op <jugador>', args: [['@player']] },
+        { cmd: 'deop', hint: 'deop <jugador>', args: [['@player']] },
+        { cmd: 'list', hint: 'Mostrar jugadores conectados', args: [] },
+        { cmd: 'say', hint: 'say <mensaje>', args: [] },
+        { cmd: 'tell', hint: 'tell <jugador> <mensaje>', args: [['@player']] },
+        { cmd: 'effect', hint: 'effect <jugador> <efecto|clear>', args: [['@player'], ['clear', ...EFFECTS]] },
+        { cmd: 'xp', hint: 'xp <cantidad> [jugador]', args: [[], ['@player']] },
+        { cmd: 'kill', hint: 'kill [jugador|objetivo]', args: [['@player']] },
+        { cmd: 'clear', hint: 'clear [jugador]', args: [['@player']] },
+        { cmd: 'setworldspawn', hint: 'setworldspawn [x y z]', args: [] },
+        { cmd: 'spawnpoint', hint: 'spawnpoint [jugador]', args: [['@player']] },
+        { cmd: 'save', hint: 'save <hold|query|resume>', args: [['hold', 'query', 'resume']] },
+        { cmd: 'changesetting', hint: 'changesetting <allow-cheats|difficulty> <valor>', args: [['allow-cheats', 'difficulty'], ['true', 'false', 'peaceful', 'easy', 'normal', 'hard']] },
+        { cmd: 'permission', hint: 'permission <list|reload>', args: [['list', 'reload']] },
+        { cmd: 'stop', hint: 'Detener servidor Bedrock', args: [] },
+        { cmd: 'help', hint: 'Mostrar ayuda de comandos', args: [] }
+      ];
+    }
+
+    const baseJava = [
+      { cmd: 'gamemode', hint: 'gamemode <survival|creative|adventure|spectator> [jugador]', args: [['survival', 'creative', 'adventure', 'spectator'], ['@player']] },
+      { cmd: 'defaultgamemode', hint: 'defaultgamemode <survival|creative|adventure|spectator>', args: [['survival', 'creative', 'adventure', 'spectator']] },
+      { cmd: 'difficulty', hint: 'difficulty <peaceful|easy|normal|hard>', args: [['peaceful', 'easy', 'normal', 'hard']] },
+      { cmd: 'time', hint: 'time <set|add|query> <day|noon|sunset|night|midnight>', args: [['set', 'add', 'query'], ['day', 'noon', 'sunset', 'night', 'midnight', 'sunrise', 'daytime', 'gametime']] },
+      { cmd: 'weather', hint: 'weather <clear|rain|thunder> [duración]', args: [['clear', 'rain', 'thunder']] },
+      { cmd: 'gamerule', hint: 'gamerule <regla> <true|false>', args: [GAMERULES, ['true', 'false']] },
+      { cmd: 'tp', hint: 'tp <jugador> <destino>', args: [['@player'], ['@player']] },
+      { cmd: 'teleport', hint: 'teleport <jugador> <destino>', args: [['@player'], ['@player']] },
+      { cmd: 'give', hint: 'give <jugador> <objeto> [cantidad]', args: [['@player'], ITEMS] },
+      { cmd: 'clear', hint: 'clear [jugador] [objeto]', args: [['@player'], ITEMS] },
+      { cmd: 'effect', hint: 'effect <give|clear> <jugador> [efecto]', args: [['give', 'clear'], ['@player'], EFFECTS] },
+      { cmd: 'enchant', hint: 'enchant <jugador> <encantamiento> [nivel]', args: [['@player']] },
+      { cmd: 'xp', hint: 'xp <add|set|query> <jugador> [cantidad]', args: [['add', 'set', 'query'], ['@player']] },
+      { cmd: 'experience', hint: 'experience <add|set|query> <jugador> [cantidad]', args: [['add', 'set', 'query'], ['@player']] },
+      { cmd: 'op', hint: 'op <jugador>', args: [['@player']] },
+      { cmd: 'deop', hint: 'deop <jugador>', args: [['@player']] },
+      { cmd: 'whitelist', hint: 'whitelist <add|remove|list|on|off|reload> [jugador]', args: [['add', 'remove', 'list', 'on', 'off', 'reload'], ['@player']] },
+      { cmd: 'kick', hint: 'kick <jugador> [motivo]', args: [['@player']] },
+      { cmd: 'ban', hint: 'ban <jugador> [motivo]', args: [['@player']] },
+      { cmd: 'ban-ip', hint: 'ban-ip <ip|jugador> [motivo]', args: [['@player']] },
+      { cmd: 'banlist', hint: 'banlist [ips|players]', args: [['ips', 'players']] },
+      { cmd: 'pardon', hint: 'pardon <jugador>', args: [['@player']] },
+      { cmd: 'pardon-ip', hint: 'pardon-ip <ip>', args: [] },
+      { cmd: 'say', hint: 'say <mensaje>', args: [] },
+      { cmd: 'tell', hint: 'tell <jugador> <mensaje>', args: [['@player']] },
+      { cmd: 'msg', hint: 'msg <jugador> <mensaje>', args: [['@player']] },
+      { cmd: 'w', hint: 'w <jugador> <mensaje>', args: [['@player']] },
+      { cmd: 'list', hint: 'list [uuids]', args: [['uuids']] },
+      { cmd: 'kill', hint: 'kill [objetivo]', args: [['@player']] },
+      { cmd: 'summon', hint: 'summon <entidad> [x y z]', args: [] },
+      { cmd: 'locate', hint: 'locate <structure|biome|poi> <id>', args: [['structure', 'biome', 'poi']] },
+      { cmd: 'setworldspawn', hint: 'setworldspawn [x y z]', args: [] },
+      { cmd: 'spawnpoint', hint: 'spawnpoint [jugador] [x y z]', args: [['@player']] },
+      { cmd: 'worldborder', hint: 'worldborder <set|add|center|get|warning> ...', args: [['set', 'add', 'center', 'get', 'warning', 'damage']] },
+      { cmd: 'forceload', hint: 'forceload <add|remove|query>', args: [['add', 'remove', 'query']] },
+      { cmd: 'datapack', hint: 'datapack <enable|disable|list>', args: [['enable', 'disable', 'list']] },
+      { cmd: 'scoreboard', hint: 'scoreboard <objectives|players> ...', args: [['objectives', 'players']] },
+      { cmd: 'team', hint: 'team <add|remove|join|leave|list|modify> ...', args: [['add', 'remove', 'join', 'leave', 'list', 'modify']] },
+      { cmd: 'title', hint: 'title <jugador> <title|subtitle|actionbar|clear>', args: [['@player'], ['title', 'subtitle', 'actionbar', 'clear', 'reset']] },
+      { cmd: 'advancement', hint: 'advancement <grant|revoke> <jugador> <everything|only>', args: [['grant', 'revoke'], ['@player'], ['everything', 'only', 'from', 'through', 'until']] },
+      { cmd: 'tick', hint: 'tick <query|rate|freeze|unfreeze|step|sprint>', args: [['query', 'rate', 'freeze', 'unfreeze', 'step', 'sprint']] },
+      { cmd: 'seed', hint: 'Muestra la semilla del mundo', args: [] },
+      { cmd: 'save-all', hint: 'save-all [flush]', args: [['flush']] },
+      { cmd: 'save-on', hint: 'Activa el autoguardado del mundo', args: [] },
+      { cmd: 'save-off', hint: 'Pausa el autoguardado del mundo', args: [] },
+      { cmd: 'reload', hint: 'Recarga datapacks / configuración', args: [] },
+      { cmd: 'stop', hint: 'Guarda y detiene el servidor limpiamente', args: [] },
+      { cmd: 'tps', hint: 'Muestra los TPS actuales del servidor', args: [] },
+      { cmd: 'spark', hint: 'spark <tps|profiler|health|gc|tickmonitor>', args: [['tps', 'profiler', 'health', 'gc', 'tickmonitor']] },
+      { cmd: 'plugins', hint: 'Lista los plugins instalados', args: [] },
+      { cmd: 'version', hint: 'Muestra la versión del servidor', args: [] },
+      { cmd: 'help', hint: 'help [comando]', args: [] }
+    ];
+
+    const seen = new Set(baseJava.map(c => c.cmd.toLowerCase()));
+    const moddedPlayerArgCmds = new Set(['pokegive', 'pokeheal', 'pokeedit', 'givepokemon', 'pc', 'friendship', 'levelup', 'teach', 'heal', 'fly', 'god', 'tpa']);
+    (this.customCommands || []).forEach((cname) => {
+      const clean = String(cname || '').trim();
+      if (!clean || seen.has(clean.toLowerCase())) return;
+      seen.add(clean.toLowerCase());
+      baseJava.push({
+        cmd: clean,
+        hint: moddedPlayerArgCmds.has(clean.toLowerCase()) ? `${clean} <jugador> ...` : 'Mod / Plugin',
+        args: moddedPlayerArgCmds.has(clean.toLowerCase()) ? [['@player']] : []
+      });
+    });
+
+    return baseJava;
+  },
+
+  _getPlayerCandidates() {
+    const online = Array.isArray(this.onlinePlayerNames) ? this.onlinePlayerNames : [];
+    const known = Array.isArray(this.knownPlayerNames) ? this.knownPlayerNames : [];
+    const seen = new Set();
+    const out = [];
+    online.forEach(p => {
+      if (p && !seen.has(p.toLowerCase())) {
+        seen.add(p.toLowerCase());
+        out.push({ value: p, hint: 'Online' });
+      }
+    });
+    known.forEach(p => {
+      if (p && !seen.has(p.toLowerCase())) {
+        seen.add(p.toLowerCase());
+        out.push({ value: p, hint: 'Jugador' });
+      }
+    });
+    ['@a', '@p', '@r', '@s', '@e'].forEach(sel => {
+      out.push({ value: sel, hint: 'Selector' });
+    });
+    return out;
+  },
+
+  _computeAutocomplete(rawValue) {
+    const hasLeadingSlash = rawValue.startsWith('/');
+    const stripped = hasLeadingSlash ? rawValue.slice(1) : rawValue;
+    const trailingSpace = /\s$/.test(stripped);
+    const parts = stripped.trim().length ? stripped.trim().split(/\s+/) : [];
+    const catalog = this._getCommandCatalog();
+
+    // Case 1: Completing command name (0 or 1 token with no trailing space)
+    if (parts.length === 0 || (parts.length === 1 && !trailingSpace)) {
+      const q = (parts[0] || '').toLowerCase();
+      const prefix = hasLeadingSlash ? '/' : '';
+      const matches = catalog
+        .filter(item => !q || item.cmd.toLowerCase().startsWith(q))
+        .sort((a, b) => a.cmd.localeCompare(b.cmd))
+        .slice(0, 14)
+        .map(item => ({
+          insert: `${prefix}${item.cmd}${item.args && item.args.length ? ' ' : ''}`,
+          display: `${prefix}${item.cmd}`,
+          hint: item.hint || '',
+          tokenValue: item.cmd
+        }));
+      return { basePrefix: prefix, matches };
+    }
+
+    // Case 2: Completing argument N of a known command
+    const cmdName = parts[0].toLowerCase();
+    const spec = catalog.find(item => item.cmd.toLowerCase() === cmdName);
+    if (!spec || !spec.args || spec.args.length === 0) {
+      return { basePrefix: '', matches: [] };
+    }
+
+    const argIdx = trailingSpace ? (parts.length - 1) : (parts.length - 2);
+    if (argIdx < 0 || argIdx >= spec.args.length) {
+      return { basePrefix: '', matches: [] };
+    }
+
+    const currentToken = trailingSpace ? '' : parts[parts.length - 1];
+    const q = currentToken.toLowerCase();
+    const baseTokens = trailingSpace ? parts : parts.slice(0, -1);
+    const basePrefix = `${hasLeadingSlash ? '/' : ''}${baseTokens.join(' ')} `;
+    const hasMoreArgs = (argIdx + 1) < spec.args.length;
+
+    const rawCandidates = spec.args[argIdx] || [];
+    const expanded = [];
+    rawCandidates.forEach(entry => {
+      if (entry === '@player') {
+        this._getPlayerCandidates().forEach(pc => expanded.push(pc));
+      } else {
+        expanded.push({ value: entry, hint: '' });
+      }
+    });
+
+    const matches = expanded
+      .filter(c => !q || c.value.toLowerCase().startsWith(q))
+      .slice(0, 14)
+      .map(c => ({
+        insert: `${basePrefix}${c.value}${hasMoreArgs ? ' ' : ''}`,
+        display: c.value,
+        hint: c.hint || spec.hint || '',
+        tokenValue: c.value
+      }));
+
+    return { basePrefix, matches };
+  },
+
+  updateAutocompleteUI(forceOpen = false) {
+    const input = document.getElementById('terminal-cmd-input');
+    if (!input) return;
+    const raw = input.value;
+    if (!forceOpen && raw.trim() === '') {
+      this.hideAutocomplete();
+      return;
+    }
+    const { matches } = this._computeAutocomplete(raw);
+    this._acMatches = matches;
+    this._acIndex = matches.length > 0 ? 0 : -1;
+    this._renderAutocompleteBox();
+  },
+
+  _renderAutocompleteBox() {
+    const box = document.getElementById('terminal-autocomplete-box');
+    if (!box) return;
+    if (!this._acMatches || this._acMatches.length === 0) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+
+    box.innerHTML = this._acMatches.map((m, idx) => {
+      const isAct = idx === this._acIndex;
+      return `<div class="cmd-ac-item${isAct ? ' active' : ''}" data-ac-idx="${idx}" onmousedown="event.preventDefault(); Console.applyAutocompleteItem(${idx});">
+        <span class="cmd-ac-main">${this.escapeHtml(m.display)}</span>
+        <span class="cmd-ac-hint">${this.escapeHtml(m.hint)}</span>
+        ${isAct ? '<span class="cmd-ac-key">Tab</span>' : ''}
+      </div>`;
+    }).join('');
+    box.style.display = 'block';
+
+    const activeEl = box.querySelector('.cmd-ac-item.active');
+    if (activeEl && activeEl.scrollIntoView) {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  },
+
+  applyAutocompleteItem(idx) {
+    const input = document.getElementById('terminal-cmd-input');
+    const item = this._acMatches[idx];
+    if (!input || !item) return;
+    input.value = item.insert;
+    input.focus();
+    this._acCycling = false;
+    // Immediately refresh suggestions for the next argument if a trailing space was added
+    if (item.insert.endsWith(' ')) {
+      this.updateAutocompleteUI(true);
+    } else {
+      this.hideAutocomplete();
+    }
+  },
+
+  handleAutocompleteTab(reverse = false) {
+    const input = document.getElementById('terminal-cmd-input');
+    if (!input) return;
+
+    if (this._acArrowSelected && this._acIndex >= 0 && this._acMatches[this._acIndex]) {
+      this._acArrowSelected = false;
+      this.applyAutocompleteItem(this._acIndex);
+      return;
+    }
+
+    if (!this._acCycling || this._acMatches.length === 0) {
+      const { matches } = this._computeAutocomplete(input.value);
+      if (matches.length === 0) {
+        this.hideAutocomplete();
+        return;
+      }
+      this._acMatches = matches;
+      if (matches.length === 1) {
+        this.applyAutocompleteItem(0);
+        return;
+      }
+      this._acCycling = true;
+      this._acIndex = reverse ? (matches.length - 1) : 0;
+    } else {
+      const len = this._acMatches.length;
+      this._acIndex = reverse ? ((this._acIndex - 1 + len) % len) : ((this._acIndex + 1) % len);
+    }
+
+    const chosen = this._acMatches[this._acIndex];
+    if (chosen) {
+      const cleanVal = chosen.insert.replace(/\s+$/, '');
+      input.value = cleanVal;
+      input.focus();
+      this._renderAutocompleteBox();
+    }
+  },
+
+  hideAutocomplete() {
+    this._acMatches = [];
+    this._acIndex = -1;
+    this._acCycling = false;
+    this._acArrowSelected = false;
+    const box = document.getElementById('terminal-autocomplete-box');
+    if (box) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+    }
   },
 
   sendCommand(cmd) {

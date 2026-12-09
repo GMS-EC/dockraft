@@ -5,6 +5,38 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.2.1] - 2026-12-08
+
+### Añadido (Added)
+- **Autocompletado de Comandos con `Tab` en Consola (`app/routers/server.py`, `app/core/process_manager.py`, `web/templates/tabs/console.html`, `web/static/js/console.js`, `web/static/css/style.css`):**
+  - Nuevo endpoint `GET /api/server/commands` y lista en vivo de jugadores conectados (`online_player_names`) en los stats de WebSocket para sugerencias contextuales en tiempo real.
+  - Desplegable flotante sobre la barra de consola estilo Minecraft: `Tab` / `Shift+Tab` para completar y ciclar comandos y argumentos (con o sin `/`), soporte para Java, Bedrock y Velocity, detección automática de comandos de `plugins/*.jar` (`plugin.yml`), mods populares (`Cobblemon`, `Spark`, `LuckPerms`, `FTB`, `WorldEdit`, `Chunky`, etc.) e historial reciente, además de autocompletado de jugadores online/conocidos, selectores (`@a`, `@p`, `@r`, `@s`, `@e`), modos de juego, `gamerule`, `effect`, `time`, `weather`, `whitelist`/`allowlist` y objetos en `give`.
+- **Registros de Auditoría Ampliados (`app/core/process_manager.py`, `app/routers/players.py`, `app/routers/server.py`, `app/routers/tasks.py`, `web/templates/tabs/logs.html`, `web/static/js/logs.js`, `web/static/js/i18n.js`):**
+  - Registro automático de conexiones y desconexiones de jugadores (`players`), comandos ejecutados in-game (`issued server command`), acciones de moderación (`kick`, `ban`, `pardon`, `op`, `deop`, `whitelist`), cambios de configuración (`config`, `server.properties`, eliminación de servidor), tareas creadas/eliminadas/ejecutadas y errores/caídas en consola (`errors`, con deduplicación y rate-limit).
+  - Nuevos filtros rápidos **Jugadores** y **Errores** en la pestaña **Registros**.
+- **Subida Fragmentada (4 MB) y Operaciones de Archivo en Segundo Plano (`app/routers/server.py`, `app/routers/files.py`, `app/core/file_manager.py`, `app/core/fs_utils.py`, `web/static/js/installer.js`, `web/static/js/files.js`, `web/templates/tabs/files.html`, `web/templates/components/modals.html`):**
+  - Subida por fragmentos idempotentes de **4 MB** (`chunk_offset`, timeout 90s y hasta 4 reintentos) compatible con Cloudflare/Nginx para archivos `.zip` de varios GB tanto en **Importar Servidor** como en **Archivos**.
+  - Extracción y compresión (`unzip`, `compress`, `bulk-compress` e importación de servidor) ejecutadas en hilos dedicados con barra de progreso en vivo (`GET /api/server/import/status` y `GET /api/files/jobs/status`), reconexión automática al volver a la pestaña, aplanado automático de subcarpeta contenedora, límite de `500,000` entradas y `max_ratio=500.0` compatible con archivos de región `.mca`.
+  - Modal de **Importar Servidor** adaptado dinámicamente a la edición de la instancia (`Java`, `Bedrock`, `Geyser`) con barra de progreso, velocidad y ETA.
+- **Detección Automática de Motor, Versión de Minecraft y Java al Importar/Arrancar (`app/routers/server.py`, `app/core/downloader.py`, `app/core/process_manager.py`):**
+  - Reconoce automáticamente servidores **Fabric**, **Quilt**, **Velocity**, **Paper** y **Purpur** incluso cuando el lanzador se llama `server.jar` (inspeccionando `.fabric/`, `install.properties`, `versions/` y metadatos internos del `.jar`) y selecciona el runtime de **Java compatible** (Java 17 / 21 / 25 según versión de Minecraft y requisitos de mods en `mods/`), incluyendo auto-corrección al arrancar instancias previamente importadas.
+
+### Cambiado (Changed)
+- **Arquitectura Simplificada de 2 Volúmenes Docker (`docker-compose.yml`, `Dockerfile`, `docker-entrypoint.sh`, `app/config.py`, `app/core/database.py`, `app/routers/admin.py`, `app/core/billing_lifecycle.py`, `.env.example`, `README.md`):**
+  - Dockraft ahora requiere únicamente **2 volúmenes**: principal (`./data:/server_data`, donde gestiona internamente `.dockraft_state/` e `instances/<id>/data/`) y respaldos (`./backups:/server_backups`, organizados por `<id>/`), eliminando los volúmenes extra y la creación automática de la instancia heredada `default`.
+  - Protección reforzada en `FileManager` bloqueando (`403`) y ocultando `.dockraft_state/`.
+- **Restricciones JVM para Clientes en Multi-Usuario y Ajustes Contextuales (`app/routers/server.py`, `web/templates/tabs/settings.html`, `web/static/js/settings.js`, `web/templates/tabs/installer.html`):**
+  - En `MULTI_USER=true`, las cuentas `client` solo pueden elegir entre los runtimes Java instalados (ocultando y bloqueando `403` la ruta personalizada de Java y `custom_jvm_flags`).
+  - Los editores guiados de **Velocity** y **Paper/Spigot** en **Ajustes** se muestran únicamente cuando el motor de la instancia corresponde (`velocity` o familia `paper`/`purpur`/`folia`/`spigot`).
+  - El Instalador muestra los recursos asignados de la instancia en formato limpio de solo lectura (sin campos duplicados editables).
+
+### Corregido (Fixed)
+- **Encabezado `X-Dockraft-Instance` en `XMLHttpRequest` (`web/static/js/app.js`):** Interceptor global de `XMLHttpRequest` para que las subidas fragmentadas de importación y archivos siempre apunten a la instancia activa en entornos multi-servidor.
+- **Flag `-XX:MaxDirectMemorySize` con entero (`app/core/process_manager.py`):** Corregido el valor flotante (`1536.0M` → `1536M`) que impedía iniciar la JVM.
+- **Caché PWA actualizada** a `dockraft-v21` en `web/static/sw.js`.
+
+---
+
 ## [2.2.0] - 2026-12-07
 
 ### Añadido (Added)

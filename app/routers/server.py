@@ -16,6 +16,7 @@ from app.config import settings
 from app.core.database import db, VALID_INSTANCE_PERMISSIONS
 from app.core.instance_context import get_current_instance_id, get_current_user_ctx, instance_scope
 from app.core.security import get_current_user, get_current_user_info
+from app.core.activity_manager import activity_manager
 from app.core.process_manager import process_manager
 from app.core.downloader import downloader
 from app.core.file_manager import file_manager
@@ -208,6 +209,17 @@ async def delete_server():
             except OSError:
                 pass
 
+        try:
+            u = get_current_user_ctx() or {}
+            activity_manager.log(
+                category="server",
+                action="Servidor eliminado",
+                details=f"Archivos del servidor eliminados ({deleted_count} elementos)",
+                user=str(u.get("username") or "admin"),
+                status="warning",
+            )
+        except Exception:
+            pass
         return {
             "status": "success",
             "message": "Servidor eliminado correctamente. Las copias de seguridad se han conservado.",
@@ -219,7 +231,119 @@ async def delete_server():
 
 @router.post("/api/server/command", dependencies=[Depends(get_current_user)])
 async def server_command(req: CommandRequest):
-    return await process_manager.send_command(req.command)
+    u = get_current_user_ctx() or {}
+    return await process_manager.send_command(req.command, user=str(u.get("username") or "admin"))
+
+
+def _discover_custom_server_commands(data_dir: Path) -> List[str]:
+    """Scans installed plugins (plugin.yml), well-known mods, and recent command history for autocomplete."""
+    discovered: set[str] = set()
+
+    # 1. Scan Paper/Spigot/Purpur plugin.yml command keys
+    plugins_dir = data_dir / "plugins"
+    if plugins_dir.is_dir():
+        try:
+            import yaml
+            for jar_p in list(plugins_dir.glob("*.jar"))[:60]:
+                try:
+                    with zipfile.ZipFile(jar_p, "r") as zf:
+                        yml_name = "plugin.yml" if "plugin.yml" in zf.namelist() else (
+                            "paper-plugin.yml" if "paper-plugin.yml" in zf.namelist() else None
+                        )
+                        if not yml_name:
+                            continue
+                        raw = zf.read(yml_name).decode("utf-8", errors="ignore")
+                        parsed = yaml.safe_load(raw)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("commands"), dict):
+                            for cname in parsed["commands"].keys():
+                                clean = str(cname or "").strip().lstrip("/")
+                                if clean and re.fullmatch(r"[A-Za-z0-9_:-]{1,40}", clean):
+                                    discovered.add(clean)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    # 2. Detect popular modded commands from installed mod jar names
+    mods_dir = data_dir / "mods"
+    if mods_dir.is_dir():
+        try:
+            mod_names = " ".join(p.name.lower() for p in mods_dir.glob("*.jar"))
+            if "cobblemon" in mod_names:
+                discovered.update({
+                    "pokegive", "pokespawn", "pokeheal", "pokeedit", "spawnpokemon",
+                    "spawnpokemonat", "givepokemon", "checkspawn", "friendship",
+                    "levelup", "teach", "pc", "helditem", "cobblemon",
+                })
+            if "spark" in mod_names:
+                discovered.add("spark")
+            if "luckperms" in mod_names:
+                discovered.update({"lp", "luckperms"})
+            if "worldedit" in mod_names:
+                discovered.update({"/wand", "/set", "/undo", "/redo", "/copy", "/paste", "/pos1", "/pos2"})
+            if "ftb-essentials" in mod_names or "ftbessentials" in mod_names:
+                discovered.update({"home", "sethome", "tpa", "tpaccept", "spawn", "warp", "back", "rtp", "fly", "god", "heal"})
+            if "ftb-chunks" in mod_names or "ftbchunks" in mod_names:
+                discovered.add("ftbchunks")
+            if "ftb-teams" in mod_names or "ftbteams" in mod_names:
+                discovered.add("ftbteams")
+            if "chunky" in mod_names:
+                discovered.add("chunky")
+            if "geyser" in mod_names:
+                discovered.update({"geyser", "floodgate"})
+            if "waystones" in mod_names:
+                discovered.add("waystones")
+        except Exception:
+            pass
+
+    return sorted(discovered)
+
+
+@router.get("/api/server/commands", dependencies=[Depends(get_current_user)])
+async def get_server_commands():
+    """Returns server type, live/known players, and discovered custom commands for Console Tab autocomplete."""
+    from app.core.player_manager import player_manager
+
+    data_dir = Path(settings.data_dir)
+    server_type = str(settings.runtime_config.get("server_type") or "paper").strip().lower()
+    online_players = sorted(process_manager.online_players)
+
+    known_players: List[str] = []
+    try:
+        pdata = await asyncio.to_thread(player_manager.get_all_data)
+        raw_players = pdata.get("players") or []
+        known_players = sorted({
+            str(p.get("name") or "").strip()
+            for p in raw_players
+            if isinstance(p, dict) and p.get("name")
+        })[:100]
+    except Exception:
+        pass
+
+    custom_cmds = await asyncio.to_thread(_discover_custom_server_commands, data_dir)
+
+    # Include recently executed console commands so custom mod/plugin commands stay suggested
+    recent_cmds: set[str] = set()
+    try:
+        logs_res = activity_manager.get_logs(limit=150)
+        log_entries = logs_res.get("logs", []) if isinstance(logs_res, dict) else (logs_res or [])
+        for entry in log_entries:
+            if isinstance(entry, dict) and entry.get("category") == "console":
+                det = str(entry.get("details") or "").strip()
+                if det:
+                    head = det.split()[0].lstrip("/")
+                    if head and re.fullmatch(r"[A-Za-z0-9_:-]{1,40}", head):
+                        recent_cmds.add(head)
+    except Exception:
+        pass
+
+    merged_custom = sorted(set(custom_cmds) | recent_cmds)
+    return {
+        "server_type": server_type,
+        "online_players": online_players,
+        "known_players": known_players,
+        "custom_commands": merged_custom,
+    }
 
 
 @router.get("/api/server/eula", dependencies=[Depends(get_current_user)])
@@ -341,6 +465,19 @@ async def update_config(config: RuntimeConfigUpdate, request: Request, response:
     if "session_timeout_minutes" in data:
         data["_last_env_session_timeout_minutes"] = settings.session_timeout_minutes
     settings.save_runtime_config(data)
+    try:
+        u = get_current_user_ctx() or {}
+        changed_keys = [k for k in data.keys() if not k.startswith("_")]
+        if changed_keys:
+            activity_manager.log(
+                category="server",
+                action="Configuración actualizada",
+                details=f"Parámetros modificados: {', '.join(changed_keys[:8])}",
+                user=str(u.get("username") or "admin"),
+                status="info",
+            )
+    except Exception:
+        pass
     if "session_timeout_minutes" in data and settings.admin_password:
         try:
             from app.core.security import create_session_token, get_all_tokens_from_request, get_session_max_age, mark_token_refreshed, revoke_token
@@ -462,6 +599,17 @@ async def save_properties(new_props: Dict[str, str]):
     if saved_port_raw.isdigit() and 1 <= int(saved_port_raw) <= 65535:
         update_env_mc_port(settings.instance_dir, int(saved_port_raw))
 
+    try:
+        u = get_current_user_ctx() or {}
+        activity_manager.log(
+            category="server",
+            action="server.properties actualizado",
+            details=f"{len(to_save)} propiedades guardadas",
+            user=str(u.get("username") or "admin"),
+            status="info",
+        )
+    except Exception:
+        pass
     return {"status": "success", "server_type": server_type}
 
 
