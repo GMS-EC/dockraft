@@ -128,3 +128,18 @@ def test_velocity_link_wizard_and_guided_config_editors(proxy_env: Path):
         sp_yaml = yaml.safe_load((pap_dir / "spigot.yml").read_text(encoding="utf-8"))
         assert sp_yaml["world-settings"]["default"]["mob-spawn-range"] == 6
         assert sp_yaml["world-settings"]["default"]["merge-radius"]["item"] == 4.0
+
+        # 5. Fabric/Vanilla servers must NOT report is_velocity or is_paper_family
+        r_fab = client.post("/api/admin/instances", json={"name": "FabricPack", "mc_port": 25568})
+        assert r_fab.status_code == 201
+        fab_id = r_fab.json()["instance"]["id"]
+        db.update_instance(fab_id, runtime_config={"server_type": "fabric", "server_file": "server.jar"})
+        instance_registry.get(fab_id).runtime_config["server_type"] = "fabric"
+        r_fab_gc = client.get("/api/server/guided-config", headers={"X-Dockraft-Instance": fab_id})
+        assert r_fab_gc.status_code == 200
+        fab_gc = r_fab_gc.json()
+        assert fab_gc["is_velocity"] is False
+        assert fab_gc["is_paper_family"] is False
+        assert fab_gc["velocity"] is None
+        assert fab_gc["paper_global"] is None
+        assert fab_gc["spigot"] is None

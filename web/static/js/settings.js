@@ -302,6 +302,10 @@ const Settings = {
       if (emptyState) emptyState.style.display = 'block';
       if (bedrockContainer) bedrockContainer.style.display = 'none';
       if (javaContainer) javaContainer.style.display = 'none';
+      const wizCardEmpty = document.getElementById('card-velocity-wizard');
+      const cfgCardEmpty = document.getElementById('card-guided-config');
+      if (wizCardEmpty) wizCardEmpty.classList.add('d-none');
+      if (cfgCardEmpty) cfgCardEmpty.classList.add('d-none');
       return;
     }
 
@@ -1110,7 +1114,14 @@ const Settings = {
     const cfgCard = document.getElementById('card-guided-config');
     const velPane = document.getElementById('guided-velocity-pane');
     const javaPane = document.getElementById('guided-java-pane');
+    const subtitleEl = document.getElementById('guided-cfg-subtitle');
     if (!cfgCard) return;
+
+    if (!this.serverStatus || !this.serverStatus.is_installed) {
+      if (wizCard) wizCard.classList.add('d-none');
+      cfgCard.classList.add('d-none');
+      return;
+    }
 
     try {
       const res = await fetch('/api/server/guided-config', { cache: 'no-store' });
@@ -1118,7 +1129,10 @@ const Settings = {
       const data = await res.json();
       this._guidedConfigState = data;
 
-      if (data.server_type === 'bedrock') {
+      const isVel = Boolean(data.is_velocity);
+      const isPaperFamily = Boolean(data.is_paper_family);
+
+      if (!isVel && !isPaperFamily) {
         if (wizCard) wizCard.classList.add('d-none');
         cfgCard.classList.add('d-none');
         return;
@@ -1128,7 +1142,13 @@ const Settings = {
       const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
       const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
 
-      if (data.is_velocity) {
+      if (isVel) {
+        if (subtitleEl) {
+          subtitleEl.textContent = this._t(
+            'guided_cfg_desc_velocity',
+            'Ajusta opciones clave de velocity.toml sin editar archivos manualmente.'
+          );
+        }
         if (velPane) velPane.style.display = 'block';
         if (javaPane) javaPane.style.display = 'none';
         const v = data.velocity || {};
@@ -1168,6 +1188,12 @@ const Settings = {
           }
         }
       } else {
+        if (subtitleEl) {
+          subtitleEl.textContent = this._t(
+            'guided_cfg_desc_paper',
+            'Ajusta opciones clave de config/paper-global.yml y spigot.yml sin editar archivos manualmente.'
+          );
+        }
         if (wizCard) wizCard.classList.add('d-none');
         if (velPane) velPane.style.display = 'none';
         if (javaPane) javaPane.style.display = 'block';
