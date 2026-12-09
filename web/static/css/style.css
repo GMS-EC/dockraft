@@ -565,12 +565,79 @@ body {
 }
 
 .terminal-input-bar {
+  position: relative;
   display: flex;
   background-color: var(--bg-card);
   border-top: 1px solid var(--border-color);
   padding: 8px 12px;
   gap: 8px;
   align-items: center;
+}
+
+.terminal-autocomplete-box {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 10px;
+  right: 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  background: rgba(13, 17, 23, 0.97);
+  border: 1px solid rgba(88, 166, 255, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.55);
+  z-index: 40;
+  padding: 4px;
+  backdrop-filter: blur(8px);
+}
+
+.cmd-ac-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: #c9d1d9;
+  transition: background 0.1s ease;
+}
+
+.cmd-ac-item:hover,
+.cmd-ac-item.active {
+  background: rgba(56, 139, 253, 0.22);
+  color: #f0f6fc;
+}
+
+.cmd-ac-main {
+  font-weight: 600;
+  color: #79c0ff;
+  white-space: nowrap;
+}
+
+.cmd-ac-item.active .cmd-ac-main {
+  color: #93c5fd;
+}
+
+.cmd-ac-hint {
+  color: #8b949e;
+  font-size: 0.74rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  text-align: right;
+}
+
+.cmd-ac-key {
+  font-size: 0.68rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(121, 192, 255, 0.35);
+  color: #79c0ff;
+  background: rgba(56, 139, 253, 0.12);
+  flex-shrink: 0;
 }
 
 .terminal-prompt {

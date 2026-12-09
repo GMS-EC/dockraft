@@ -1,5 +1,5 @@
 // Dockraft Service Worker for PWA
-const CACHE_NAME = 'dockraft-v20';
+const CACHE_NAME = 'dockraft-v21';
 const STATIC_ASSETS = [
   '/static/img/dockraft_logo.svg',
   '/static/img/dockraft_mark.svg'

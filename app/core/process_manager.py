@@ -103,6 +103,8 @@ class ProcessManager:
         self._reader_task: Optional[asyncio.Task] = None
         self._supervisor_task: Optional[asyncio.Task] = None
         self._restart_task: Optional[asyncio.Task] = None
+        self._last_error_log_ts: float = 0.0
+        self._recent_error_msgs: Dict[str, float] = {}
 
     def format_uptime(self, seconds: int) -> str:
         """Formats seconds into human-readable Spanish e.g. '2 horas, 27 minutos y 8 segundos'."""
@@ -545,6 +547,7 @@ class ProcessManager:
             "uptime_clock": uptime_clock,
             "timezone": tz_name,
             "online_players": online_players_count,
+            "online_player_names": sorted(self.online_players),
             "max_players": max_players,
             "cpu_affinity_cores": list(self._cpu_affinity_cores),
             "quota_stop_reason": self._last_quota_stop_reason,
@@ -598,6 +601,21 @@ class ProcessManager:
                 await asyncio.to_thread(player_manager.record_connection, clean_player)
             else:
                 await asyncio.to_thread(player_manager.record_disconnection, clean_player)
+        except Exception:
+            pass
+
+        try:
+            activity_manager.log(
+                category="players",
+                action="Jugador conectado" if joined else "Jugador desconectado",
+                details=(
+                    f"{clean_player} ingresó al servidor ({len(self.online_players)} online)"
+                    if joined
+                    else f"{clean_player} salió del servidor ({len(self.online_players)} online)"
+                ),
+                user=clean_player,
+                status="success" if joined else "info",
+            )
         except Exception:
             pass
 
@@ -808,6 +826,60 @@ class ProcessManager:
                     except Exception:
                         pass
 
+                # Capture in-game player commands (e.g. "Steve issued server command: /gamemode creative")
+                if not is_chat and not suppress_console:
+                    cmd_m = re.search(
+                        r'(?:\]:\s*|\s)([A-Za-z0-9_.-]{2,32})\s+issued server command:\s*(.+)$',
+                        clean_ansi,
+                    )
+                    if cmd_m:
+                        cmd_player = cmd_m.group(1).strip()
+                        cmd_issued = cmd_m.group(2).strip()
+                        if cmd_issued and not (
+                            (now_ts - self._silent_list_time) < 4.0 and cmd_issued.lstrip("/").lower() == "list"
+                        ):
+                            try:
+                                activity_manager.log(
+                                    category="console",
+                                    action="Comando in-game",
+                                    details=cmd_issued[:240],
+                                    user=cmd_player,
+                                    status="info",
+                                )
+                            except Exception:
+                                pass
+
+                # Capture notable runtime server errors (rate-limited & deduplicated)
+                if not is_chat and not suppress_console:
+                    is_err_line = bool(
+                        re.search(
+                            r'/(?:ERROR|FATAL)\]:|\[(?:ERROR|FATAL)\]|Exception in server tick loop|OutOfMemoryError|Incompatible mods found!|Failed to bind to port|Encountered an unexpected exception',
+                            clean_ansi,
+                        )
+                    )
+                    if is_err_line:
+                        err_clean = re.sub(r'^\[[^\]]+\]\s*(?:\[[^\]]+\]:\s*)?', '', clean_ansi).strip() or clean_ansi.strip()
+                        err_key = err_clean[:120].lower()
+                        last_seen = self._recent_error_msgs.get(err_key, 0.0)
+                        if (now_ts - self._last_error_log_ts) >= 3.0 and (now_ts - last_seen) >= 30.0:
+                            self._last_error_log_ts = now_ts
+                            self._recent_error_msgs[err_key] = now_ts
+                            if len(self._recent_error_msgs) > 80:
+                                cutoff_err = now_ts - 60.0
+                                self._recent_error_msgs = {
+                                    k: v for k, v in self._recent_error_msgs.items() if v >= cutoff_err
+                                }
+                            try:
+                                activity_manager.log(
+                                    category="errors",
+                                    action="Error del servidor",
+                                    details=err_clean[:260],
+                                    user="sistema",
+                                    status="error",
+                                )
+                            except Exception:
+                                pass
+
                 # Broadcast line to connected WebSocket clients if not suppressed
                 if not suppress_console:
                     self._append_log(line)
@@ -855,6 +927,16 @@ class ProcessManager:
                 )
                 if diag.get("has_issue"):
                     await self.broadcast_message({"type": "crash_diagnostics", "data": diag})
+                    try:
+                        activity_manager.log(
+                            category="errors",
+                            action="Diagnóstico de caída",
+                            details=str(diag.get("title") or diag.get("summary") or f"Caída con código {exit_code}")[:260],
+                            user="sistema",
+                            status="error",
+                        )
+                    except Exception:
+                        pass
             except Exception:
                 pass
 

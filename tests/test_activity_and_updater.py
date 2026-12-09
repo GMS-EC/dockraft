@@ -485,3 +485,68 @@ async def test_download_manager_complete_on_finish_false_and_progress_active_fla
     assert dl.progress["is_active"] is True
     assert dl.progress["is_downloading"] is False
 
+
+@pytest.mark.asyncio
+async def test_activity_logs_players_commands_and_errors_and_commands_endpoint(tmp_path, client, monkeypatch):
+    import asyncio
+    import zipfile
+    from app.core.activity_manager import ActivityManager
+    from app.core.process_manager import ProcessManager
+
+    # 1. Test /api/server/commands discovery (plugins + Cobblemon mods + live online players)
+    plugins_dir = tmp_path / "plugins"
+    mods_dir = tmp_path / "mods"
+    plugins_dir.mkdir()
+    mods_dir.mkdir()
+
+    with zipfile.ZipFile(plugins_dir / "CustomShop.jar", "w") as zf:
+        zf.writestr("plugin.yml", "name: CustomShop\ncommands:\n  myshop:\n    description: Open shop\n")
+    (mods_dir / "Cobblemon-fabric-1.8.4.jar").write_bytes(b"fake")
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    from app.core.process_manager import process_manager as pm_proxy
+    pm_target = pm_proxy._get_target()
+    orig_online = set(pm_target.online_players)
+    try:
+        pm_target.online_players = {"Marcus", "Alex"}
+        r_cmds = client.get("/api/server/commands")
+        assert r_cmds.status_code == 200
+        cdata = r_cmds.json()
+        assert "Marcus" in cdata["online_players"]
+        assert "Alex" in cdata["online_players"]
+        assert "myshop" in cdata["custom_commands"]
+        assert "pokegive" in cdata["custom_commands"]
+    finally:
+        pm_target.online_players = orig_online
+
+    # 2. Test player join/leave, in-game command, and server error capture into ActivityManager
+    am = ActivityManager(log_file=tmp_path / "act.json")
+    pm = ProcessManager(instance_id="default")
+    with patch("app.core.process_manager.activity_manager", am), \
+         patch("app.core.player_manager.player_manager.record_connection"), \
+         patch("app.core.player_manager.player_manager.record_disconnection"), \
+         patch("app.core.webhook_manager.webhook_manager.dispatch"):
+        await pm._handle_player_event("Marcus", joined=True)
+        await pm._handle_player_event("Marcus", joined=False)
+
+        # Feed stream with in-game command and server error lines
+        stream = asyncio.StreamReader()
+        stream.feed_data(
+            b"[20:01:01] [Server thread/INFO]: Marcus issued server command: /gamemode creative\n"
+            b"[20:01:02] [Server thread/ERROR]: Encountered an unexpected exception: NullPointerException\n"
+            b"[20:01:03] [Server thread/ERROR]: Encountered an unexpected exception: NullPointerException\n"
+        )
+        stream.feed_eof()
+        await pm._read_stream(stream)
+
+    logs_res = am.get_logs(limit=50)
+    logs = logs_res["logs"] if isinstance(logs_res, dict) else logs_res
+    cats_actions = [(e["category"], e["action"], e["user"]) for e in logs]
+    assert ("players", "Jugador conectado", "Marcus") in cats_actions
+    assert ("players", "Jugador desconectado", "Marcus") in cats_actions
+    assert ("console", "Comando in-game", "Marcus") in cats_actions
+    err_entries = [e for e in logs if e["category"] == "errors"]
+    # Duplicate error within 30s must be deduplicated to 1 entry
+    assert len(err_entries) == 1
+    assert "NullPointerException" in err_entries[0]["details"]
+
