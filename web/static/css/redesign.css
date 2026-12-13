@@ -1750,11 +1750,59 @@ textarea.form-input:focus {
   width: 100%;
 }
 @media (max-width: 1140px) {
+  .nav-tabs {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    box-sizing: border-box;
+  }
+
   .nav-group {
     flex-direction: row;
     align-items: center;
     gap: 4px;
+    width: max-content;
+    flex-shrink: 0;
+  }
+
+  .header {
+    max-width: 100%;
+    padding: 10px 12px 6px 12px;
+    gap: 8px 10px;
+  }
+
+  .logo-container {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .header-status {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 58%;
+    gap: 6px;
+  }
+
+  .header-status .user-role-pill {
+    min-width: 0;
+    max-width: 150px;
+    overflow: hidden;
+    padding: 5px 9px;
+    font-size: 0.78rem;
+  }
+
+  .user-pill-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .instance-switcher-select {
     width: auto;
+    max-width: 185px;
+    flex-shrink: 0;
   }
 }
 .nav-btn-back {
@@ -2012,6 +2060,8 @@ textarea.form-input:focus {
 @media (max-width: 1140px) {
   .sidebar-connect-box {
     width: auto;
+    max-width: 210px;
+    flex-shrink: 0;
     margin-bottom: 0;
     padding: 4px 8px;
   }
@@ -2188,11 +2238,241 @@ textarea.form-input:focus {
   color: var(--text-muted);
 }
 
-/* Mobile polish for Hub, Notifications, Billing, Modals, Alerts & Toasts */
+/* Mobile polish for Hub, Console, Settings, Installer, Modals, Alerts & Toasts */
+@media (max-width: 768px) {
+  .main-container {
+    padding: 12px 10px calc(28px + env(safe-area-inset-bottom, 12px)) 10px;
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .tab-pane {
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .card {
+    padding: 14px 12px;
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .card-title {
+    font-size: 0.94rem;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-bottom: 10px;
+  }
+
+  .stat-box {
+    padding: 12px 13px;
+    min-width: 0;
+  }
+
+  .stat-label {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .grid-2 {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  /* Console & Terminal — compact mobile readability */
+  .terminal-wrapper {
+    height: 380px;
+    max-height: 55vh;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .terminal-header {
+    padding: 8px 10px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .terminal-header .terminal-title {
+    font-size: 0.74rem;
+  }
+
+  .terminal-actions {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 5px !important;
+  }
+
+  .terminal-actions .chip-btn {
+    padding: 4px 8px;
+    font-size: 0.7rem;
+  }
+
+  .terminal-body {
+    font-size: 0.72rem;
+    line-height: 1.42;
+    padding: 8px 10px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .terminal-input-bar {
+    padding: 6px 8px;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .terminal-input {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .terminal-send-btn {
+    padding: 6px 12px !important;
+    font-size: 0.82rem;
+    flex-shrink: 0;
+  }
+
+  .terminal-jump-bottom {
+    right: 10px;
+    bottom: 8px;
+    width: 30px;
+    height: 30px;
+  }
+
+  .terminal-autocomplete-box {
+    left: 6px;
+    right: 6px;
+    max-height: 180px;
+  }
+
+  .cmd-ac-item {
+    padding: 6px 8px;
+    gap: 8px;
+    font-size: 0.75rem;
+  }
+
+  /* Search inputs & toolbars */
+  .file-breadcrumbs,
+  #file-breadcrumbs,
+  .file-search-container,
+  .logs-search-wrap,
+  #logs-search-input,
+  #tasks-search-input,
+  .tasks-search-box {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+  }
+
+  .tasks-search-box {
+    flex-wrap: wrap;
+  }
+
+  .tasks-pagination-btns {
+    flex-wrap: wrap;
+  }
+
+  /* Admin & Footer & Modals */
+  .admin-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .admin-stat-val {
+    font-size: 0.94rem;
+    overflow-wrap: anywhere;
+  }
+
+  .app-footer {
+    padding: 16px 12px calc(24px + env(safe-area-inset-bottom, 12px));
+  }
+
+  .modal-box {
+    width: 100% !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: 92dvh !important;
+  }
+
+  .modal-header,
+  #task-modal .modal-header {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .modal-body,
+  #task-modal .modal-body {
+    padding: 14px;
+  }
+
+  #task-modal .modal-body {
+    gap: 12px;
+  }
+
+  .modal-footer,
+  #task-modal .modal-footer {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
 @media (max-width: 640px) {
+  .header-status .user-role-pill {
+    max-width: 110px;
+    padding: 4px 7px;
+    font-size: 0.72rem;
+  }
+
+  .sidebar-instance-badge {
+    max-width: 96px;
+  }
+
+  .btn-logout {
+    padding: 5px 8px;
+  }
+
+  .grid-4 {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .cmd-ac-key {
+    display: none;
+  }
+
+  .channel-pills,
+  .modpack-mode-pills {
+    width: 100%;
+  }
+
+  .channel-pill-btn,
+  .modpack-pill-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    text-align: center;
+  }
+
+  #btn-install-server {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .modpack-panel {
+    padding: 12px;
+  }
+
   .hub-servers-grid {
     grid-template-columns: 1fr;
     gap: 12px;
+  }
+
+  .admin-header-row > div:last-child {
+    width: 100%;
   }
 
   .admin-collapsible-summary {
@@ -2213,6 +2493,13 @@ textarea.form-input:focus {
     max-width: 100%;
   }
 
+  .banner-suspended-alert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
   .toast-container {
     left: 12px !important;
     right: 12px !important;
@@ -2222,7 +2509,7 @@ textarea.form-input:focus {
   }
 
   .modal-box {
-    max-width: calc(100vw - 20px) !important;
+    max-width: calc(100vw - 16px) !important;
   }
 }
 
@@ -2235,5 +2522,70 @@ textarea.form-input:focus {
   .installer-client-plan-grid,
   .member-perms-grid {
     grid-template-columns: 1fr !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .header {
+    padding: 8px 10px 6px 10px;
+    gap: 6px 8px;
+  }
+
+  .sidebar-instance-badge {
+    max-width: 82px;
+  }
+
+  .header-status .user-role-pill {
+    max-width: 90px;
+  }
+
+  .main-container {
+    padding: 8px 8px calc(24px + env(safe-area-inset-bottom, 10px)) 8px;
+    gap: 10px;
+  }
+
+  .card {
+    padding: 12px 10px;
+  }
+
+  .terminal-wrapper {
+    height: 340px;
+    max-height: 52vh;
+  }
+
+  .terminal-body {
+    font-size: 0.67rem;
+    line-height: 1.36;
+    padding: 7px 8px;
+  }
+
+  .dockraft-login-card {
+    padding: 24px 18px;
+  }
+
+  .crash-loop-inputs-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .task-sched-options {
+    grid-template-columns: 1fr;
+  }
+
+  .build-compare-grid {
+    grid-template-columns: 1fr !important;
+    text-align: center;
+  }
+
+  .build-compare-grid > div:nth-child(2) svg {
+    transform: rotate(90deg);
+  }
+
+  .admin-stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .modal-footer .btn {
+    flex: 1 1 120px;
+    justify-content: center;
   }
 }

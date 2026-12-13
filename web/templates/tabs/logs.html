@@ -28,7 +28,7 @@
 
     <div class="stat-box" style="justify-content: center;">
       <div style="display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px;">
-        <div style="display: flex; gap: 8px; width: 100%;">
+        <div style="display: flex; gap: 8px; width: 100%; flex-wrap: wrap;">
           <button class="btn btn-outline" id="btn-export-logs" onclick="Logs.exportLogs('csv')" style="flex: 1; padding: 6px 10px; font-size: 0.8rem; display: inline-flex; align-items: center; justify-content: center; gap: 6px;" title="Descargar registros como CSV">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span>Exportar CSV</span>
@@ -50,7 +50,7 @@
         <span data-i18n="logs_title">Registro de Auditoría y Comandos de Consola</span>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
         <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-muted); cursor: pointer;">
           <input type="checkbox" id="logs-auto-refresh" checked onchange="Logs.toggleAutoRefresh(this.checked)">
           <span data-i18n="logs_auto_refresh">Auto-actualizar (5s)</span>
@@ -96,7 +96,7 @@
       </div>
 
       <!-- Search Input -->
-      <div style="position: relative; min-width: 240px; flex: 1; max-width: 380px;">
+      <div class="logs-search-wrap" style="position: relative; min-width: min(100%, 240px); flex: 1; max-width: 380px;">
         <input type="text" id="logs-search-input" class="form-input" data-i18n-placeholder="logs_search_placeholder" placeholder="Buscar por comando, acción o detalle..." oninput="Logs.handleSearch(this.value)" style="padding-left: 32px; font-size: 0.83rem;">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-dim); pointer-events: none;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       </div>
@@ -110,7 +110,7 @@
     </div>
 
     <!-- Logs Table -->
-    <div style="overflow-x: auto;">
+    <div class="table-responsive" style="overflow-x: auto; max-width: 100%;">
       <table class="data-table" id="logs-table" style="width: 100%; border-collapse: collapse;">
         <thead>
           <tr>
@@ -143,7 +143,7 @@
         </div>
       </div>
 
-      <div id="logs-pagination-controls" style="display: flex; align-items: center; gap: 4px;">
+      <div id="logs-pagination-controls" style="display: flex; align-items: center; flex-wrap: wrap; gap: 4px;">
         <!-- Populated dynamically by logs.js -->
       </div>
     </div>

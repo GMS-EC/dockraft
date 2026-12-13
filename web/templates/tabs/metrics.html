@@ -13,7 +13,7 @@
     </div>
 
     <!-- Actions: Live status & Reset -->
-    <div style="display: flex; align-items: center; gap: 10px;">
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
       <button class="btn btn-outline" id="btn-metrics-live-toggle" onclick="Metrics.toggleLivePolling()" style="padding: 6px 12px; font-size: 0.82rem; display: inline-flex; align-items: center; gap: 6px;">
         <span class="status-dot" style="background-color: #34d399; width: 8px; height: 8px; box-shadow: 0 0 6px #34d399;" id="metrics-live-dot"></span>
         <span id="metrics-live-label" data-i18n="t_metric_live_active">En Vivo (10s)</span>
@@ -103,8 +103,8 @@
         <span style="font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-dim);" data-i18n="t_metric_kpi_uptime">Tiempo Activo</span>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
       </div>
-      <div style="display: flex; align-items: baseline; gap: 6px;">
-        <span id="metric-kpi-uptime-val" style="font-size: 1.5rem; font-weight: 700; color: #f0f6fc; font-family: var(--font-mono); letter-spacing: 0.5px; white-space: nowrap;">--</span>
+      <div style="display: flex; align-items: baseline; gap: 6px; min-width: 0;">
+        <span id="metric-kpi-uptime-val" style="font-size: clamp(1.05rem, 4vw, 1.45rem); font-weight: 700; color: #f0f6fc; font-family: var(--font-mono); letter-spacing: 0.3px; overflow-wrap: anywhere;">--</span>
       </div>
       <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 4px;">
         <span data-i18n="t_metric_status">Estado:</span> <span id="metric-kpi-status-badge" class="badge" style="background: rgba(46, 160, 67, 0.15); color: #3fb950;">OFFLINE</span>
@@ -189,7 +189,7 @@
       </div>
 
       <!-- Empty / Gathering Data Overlay -->
-      <div id="metrics-empty-overlay" style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(13, 17, 23, 0.75); color: var(--text-dim); font-size: 0.88rem;">
+      <div id="metrics-empty-overlay" style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; text-align: center; background: rgba(13, 17, 23, 0.75); color: var(--text-dim); font-size: 0.88rem;">
         <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom: 8px; opacity: 0.6;"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
         <span data-i18n="t_metric_gathering">Recopilando telemetría del servidor en memoria...</span>
       </div>

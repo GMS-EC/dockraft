@@ -8,7 +8,7 @@
       — Eliminación programada: {{ billing_banner_info.delete_scheduled_date }}. Aún puedes descargar tus respaldos y archivos antes de esa fecha.
     </span>
     {% endif %}
-    <span style="display:inline-flex; gap:6px; margin-left:10px;">
+    <span style="display:inline-flex; flex-wrap:wrap; gap:6px; margin-left:4px;">
       <button type="button" class="btn btn-outline btn-xs" onclick="if(window.App)App.switchTab('files')" data-i18n="nav_files">Archivos</button>
       <button type="button" class="btn btn-outline btn-xs" onclick="if(window.App)App.switchTab('backups')" data-i18n="nav_backups">Respaldos</button>
     </span>

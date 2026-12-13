@@ -43,7 +43,7 @@
   <!-- Backup Progress -->
   <div id="backup-progress-box" style="display: none; margin-bottom: 16px;">
     <div class="card" style="padding: 12px 16px; border-color: var(--accent);">
-      <div style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; font-size: 0.85rem; margin-bottom: 6px;">
+      <div style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 0.85rem; margin-bottom: 6px;">
         <span style="color: var(--accent); display: inline-flex; align-items: center; gap: 6px; font-weight: 600;">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="spin-icon"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>
           <span id="backup-progress-label" data-i18n="t_backup_progress_compressing">Comprimiendo archivos del servidor...</span>
@@ -98,7 +98,7 @@
       <p style="font-size: 0.82rem; margin-top: 4px;" data-i18n="t_backup_empty_desc">Pulsa "Crear Copia Ahora" o programa una tarea automática.</p>
     </div>
 
-    <div style="overflow-x: auto;">
+    <div class="table-responsive" style="overflow-x: auto; max-width: 100%;">
       <table class="data-table" id="backups-table" style="width: 100%; border-collapse: collapse; margin-top: 10px;">
         <thead>
           <tr>
