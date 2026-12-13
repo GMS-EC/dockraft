@@ -5,6 +5,20 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ---
 
+## [2.2.2] - 2026-12-13
+
+### Corregido (Fixed)
+- **Interfaz Móvil Completa y Lectura de Consola (`web/static/css/redesign.css`, `web/static/css/style.css`, `web/templates/tabs/console.html`):**
+  - Corregida la cascada en `redesign.css` que sobrescribía las reglas responsive de `style.css` en pantallas `≤ 768px` y `≤ 480px`, restaurando padding compacto en `.main-container`, `.card`, `.stat-box` y `.app-footer`, así como rejillas seguras (`minmax(min(100%, ...), 1fr)`) en `.grid-2` y `.grid-4` para eliminar recortes horizontales.
+  - Ajustado el tamaño de texto de la consola en móviles (`.terminal-body` a `0.72rem` en `≤ 768px` y `0.67rem` en `≤ 480px` con `word-break: break-word; overflow-wrap: anywhere`), añadida envoltura en `.terminal-actions` y `#console-crash-alert`, `min-width: 0` en `.terminal-input` para no desplazar el botón **Enviar**, y optimización del autocompletado (`.terminal-autocomplete-box`, ocultando la insignia `Tab` en `≤ 640px`).
+  - Ajustada la cabecera móvil (`≤ 1140px`, `≤ 640px`, `≤ 480px`) para truncar nombres de instancia/usuario largos sin cortar el botón de cierre de sesión, y compactado el card de `/login` (`.dockraft-login-card`) en pantallas pequeñas.
+- **Responsividad en Pestañas y Modales (`web/templates/tabs/{metrics,files,logs,backups,webhooks,settings,installer}.html`, `web/templates/components/{banner,modals}.html`):**
+  - Eliminado `white-space: nowrap` en `#metric-kpi-uptime-val` usando `clamp(...)` y `overflow-wrap: anywhere` para evitar desbordes de uptime; centrado de `#metrics-empty-overlay`.
+  - Añadido `flex-wrap: wrap` y anchos seguros (`min-width: min(100%, ...)`) en buscadores y barras de **Archivos**, **Registros**, **Tareas**, **Respaldos**, **Webhooks**, **Instalador** (`.channel-pills`, `.modpack-mode-pills`, chips de RAM y botón `#btn-install-server` al 100% en móviles), **Ajustes** (`.crash-loop-inputs-grid` apilada en `≤ 480px`), banner de suspensión y todos los `.modal-footer` y modales (`.build-compare-grid`, Passkeys/2FA y diagnóstico).
+- **Caché PWA actualizada** a `dockraft-v22` en `web/static/sw.js` (y aserción en `tests/test_tasks_and_cache.py`).
+
+---
+
 ## [2.2.1] - 2026-12-08
 
 ### Añadido (Added)
