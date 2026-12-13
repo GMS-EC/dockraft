@@ -79,7 +79,7 @@
       <!-- Block 1: Engine Build (Patches & Fixes) -->
       <div id="installer-build-card" class="{{ '' if (is_installed and server_type|lower in ['paper', 'purpur', 'folia', 'velocity']) else 'd-none' }}" style="background: rgba(13, 17, 23, 0.7); border: 1px solid #30363d; border-radius: 8px; padding: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
-          <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 260px;">
+          <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: min(100%, 260px);">
             <div style="width: 38px; height: 38px; border-radius: 8px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px;">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
@@ -127,7 +127,7 @@
       <!-- Block 1B: Installed Modpack Updater (Prism / CurseForge Style) -->
       <div id="installer-modpack-update-card" class="d-none" style="background: rgba(13, 17, 23, 0.7); border: 1px solid #30363d; border-radius: 8px; padding: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
-          <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: 240px;">
+          <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1; min-width: min(100%, 240px);">
             <img id="modpack-upd-icon" src="" alt="" class="modpack-card-icon" style="display: none;">
             <div>
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -145,7 +145,7 @@
               <input type="checkbox" id="modpack-upd-allow-beta">
               <span data-i18n="t_install_mp_include_betas">Incluir betas</span>
             </label>
-            <select class="form-select" id="modpack-update-version-select" style="width: auto; min-width: 200px;"></select>
+            <select class="form-select" id="modpack-update-version-select" style="width: auto; min-width: min(100%, 200px); flex: 1;"></select>
             <button type="button" class="btn btn-primary" id="btn-apply-modpack-update" onclick="Installer.startModpackUpdate()" style="display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
               <span data-i18n="t_install_mp_btn_update_pack">Actualizar Modpack</span>
@@ -202,7 +202,7 @@
 
         <!-- Channel Pills -->
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
-          <div class="channel-pills" style="display: inline-flex; background: #0d1117; padding: 3px; border-radius: 8px; border: 1px solid var(--border-color); gap: 4px;">
+          <div class="channel-pills" style="display: inline-flex; flex-wrap: wrap; max-width: 100%; background: #0d1117; padding: 3px; border-radius: 8px; border: 1px solid var(--border-color); gap: 4px;">
             <button type="button" class="channel-pill-btn active" id="btn-channel-stable" onclick="Installer.switchUpdateChannel('stable')" style="background: var(--accent-primary); border: none; color: #fff; padding: 5px 12px; border-radius: 6px; font-size: 0.8rem; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 6px;">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
               <span data-i18n="t_install_update_channel_stable">Versiones Estables (Recomendado)</span>
@@ -216,14 +216,14 @@
 
         <!-- Version Select & Action Button -->
         <div style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;">
-          <div class="form-group" id="update-group-stable" style="flex: 1; min-width: 240px; margin-bottom: 0;">
+          <div class="form-group" id="update-group-stable" style="flex: 1; min-width: min(100%, 240px); margin-bottom: 0;">
             <label class="form-label" for="update-version-select-stable" style="font-size: 0.82rem; margin-bottom: 4px;" data-i18n="t_install_update_select_stable">Selecciona Versión Estable:</label>
             <select class="form-select" id="update-version-select-stable" onchange="Installer.onVersionSelectChange('stable')">
               <option value="" data-i18n="t_install_update_loading_stable">Cargando versiones estables...</option>
             </select>
           </div>
 
-          <div class="form-group" id="update-group-beta" style="display: none; flex: 1; min-width: 240px; margin-bottom: 0;">
+          <div class="form-group" id="update-group-beta" style="display: none; flex: 1; min-width: min(100%, 240px); margin-bottom: 0;">
             <label class="form-label" for="update-version-select-beta" style="color: #e3b341; font-size: 0.82rem; margin-bottom: 4px;" data-i18n="t_install_update_select_beta">Selecciona Versión Beta / Snapshot:</label>
             <select class="form-select" id="update-version-select-beta" style="border-color: rgba(210, 153, 34, 0.4);" onchange="Installer.onVersionSelectChange('beta')">
               <option value="" data-i18n="t_install_update_loading_beta">Cargando versiones beta...</option>
@@ -414,7 +414,7 @@
           <div class="card-title" style="margin-bottom: 2px;" data-i18n="t_install_modpack_panel_title">Catálogo de Modpacks y Mods (Modrinth)</div>
           <div style="font-size: 0.82rem; color: var(--text-muted);" data-i18n="t_install_modpack_panel_desc">Dockraft detectará e instalará automáticamente la versión de Minecraft, el cargador (Fabric / NeoForge / Forge / Quilt), las dependencias obligatorias y la configuración del servidor.</div>
         </div>
-        <div class="modpack-mode-pills" role="tablist">
+        <div class="modpack-mode-pills" role="tablist" style="flex-wrap: wrap; max-width: 100%;">
           <button type="button" class="modpack-pill-btn active" id="btn-mp-mode-modpack" data-mp-type="modpack" data-i18n="t_install_mp_mode_pack">Modpacks (.mrpack)</button>
           <button type="button" class="modpack-pill-btn" id="btn-mp-mode-mod" data-mp-type="mod" data-i18n="t_install_mp_mode_stack">Servidor con Mods (Personalizado)</button>
         </div>
@@ -443,10 +443,10 @@
       </div>
 
       <div class="modpack-toolbar">
-        <div style="flex: 1 1 260px; min-width: 200px;">
+        <div style="flex: 1 1 260px; min-width: min(100%, 200px);">
           <input type="text" class="form-input" id="modpack-search-input" placeholder="Buscar en Modrinth (ej: Cobblemon, Create, Better MC)..." data-i18n-placeholder="t_install_mp_search_ph">
         </div>
-        <select class="form-select" id="modpack-loader-filter" style="width: auto; min-width: 155px;">
+        <select class="form-select" id="modpack-loader-filter" style="width: auto; min-width: min(100%, 155px);">
           <option value="" data-i18n="t_install_mp_loader_all">Todos los loaders</option>
           <option value="fabric">Fabric</option>
           <option value="neoforge">NeoForge</option>
@@ -514,7 +514,7 @@
             <label class="form-label" for="modpack-version-select" data-i18n="t_install_mp_version_label">Versión a Instalar:</label>
             <select class="form-select" id="modpack-version-select"></select>
           </div>
-          <div style="display: flex; gap: 10px;">
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
             <div class="form-group" id="modpack-mod-loader-group" style="flex: 1; margin-bottom: 0; display: none;">
               <label class="form-label" for="modpack-mod-loader-select" data-i18n="t_install_mp_loader_label">Cargador (Loader):</label>
               <select class="form-select" id="modpack-mod-loader-select"></select>
@@ -661,7 +661,7 @@
               </div>
             </div>
             <input type="text" class="form-input" id="install-max-ram" value="{{ _plan_max_ram }}" placeholder="ej: 2G o 2048M" data-i18n-placeholder="t_install_max_ram_ph" disabled>
-            <div style="display: flex; gap: 8px; margin-top: 6px;">
+            <div style="display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
               <button type="button" class="chip-btn ram-chip" data-ram="1G">1 GB</button>
               <button type="button" class="chip-btn ram-chip" data-ram="2G">2 GB</button>
               <button type="button" class="chip-btn ram-chip" data-ram="4G">4 GB</button>
